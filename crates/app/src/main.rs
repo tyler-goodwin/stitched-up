@@ -1,7 +1,7 @@
 //! Desktop editor for stitched-up.
 //!
 //! ```text
-//! stitched-up-app [project.json] [--select N] [--view design|stitches|both]
+//! stitched-up-app [project.json] [--select N[,N...]] [--view design|stitches|both]
 //!                  [--render out.png [--size WxH]]
 //! ```
 //! `--render` paints the UI to a PNG with a software rasterizer and exits. It never opens a
@@ -40,11 +40,11 @@ fn parse_args() -> Result<Args, String> {
                     .ok_or("--size needs WIDTHxHEIGHT, e.g. 1360x860")?;
             }
             "--select" => {
-                args.select = Some(
-                    value("--select")?
-                        .parse()
-                        .map_err(|_| "--select needs a number")?,
-                )
+                args.select = value("--select")?
+                    .split(',')
+                    .map(|n| n.trim().parse())
+                    .collect::<Result<_, _>>()
+                    .map_err(|_| "--select needs numbers, e.g. 1 or 0,2")?;
             }
             "--view" => {
                 args.mode = Some(match value("--view")?.as_str() {

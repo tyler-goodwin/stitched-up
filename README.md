@@ -17,7 +17,8 @@ Janome thread color for each, and see the stitches rendered live. Save projects 
 export a `.jef` from the File menu. Scroll to zoom, middle- or right-drag (or drag empty space
 with the Select tool) to pan, Ctrl+Z / Ctrl+Y to undo and redo. Select a shape to get handles: drag
 a corner or edge to resize, drag a polyline point to reshape it, double-click a segment to add a
-point, Ctrl+click a point to delete it. Edit > Center design in hoop recenters everything.
+point, Ctrl+click a point to delete it. Shift+click (or Ctrl+A) selects several objects to move, delete, duplicate or recolor together;
+Ctrl+C / X / V copy, cut and paste. Edit > Center design in hoop recenters everything.
 
 ## Command line
 

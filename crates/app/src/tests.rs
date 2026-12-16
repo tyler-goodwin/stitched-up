@@ -561,3 +561,142 @@ fn selecting_an_object_shows_how_to_edit_it() {
     make_rect(&mut h, [-20.0, -10.0], [20.0, 10.0]);
     assert!(h.app.tool_hint().unwrap().contains("handle to resize"));
 }
+
+impl Harness {
+    fn chord(&mut self, key: Key, modifiers: Modifiers) {
+        self.frame(vec![Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }]);
+        self.frame(vec![]);
+    }
+
+    fn shift_click(&mut self, at: Pos2) {
+        self.runner.modifiers = Modifiers::SHIFT;
+        self.click(at);
+        self.runner.modifiers = Modifiers::NONE;
+    }
+}
+
+/// Two rects well apart: object 0 at the left, object 1 at the right.
+fn two_rects(h: &mut Harness) {
+    make_rect(h, [-40.0, -10.0], [-20.0, 10.0]);
+    make_rect(h, [20.0, -10.0], [40.0, 10.0]);
+}
+
+#[test]
+fn shift_click_builds_a_group_and_toggles_members() {
+    let mut h = Harness::new();
+    two_rects(&mut h);
+    h.click(h.at([-30.0, 0.0]));
+    assert_eq!(h.app.all_selected(), vec![0]);
+    h.shift_click(h.at([30.0, 0.0]));
+    assert_eq!(h.app.all_selected(), vec![0, 1]);
+    h.shift_click(h.at([-30.0, 0.0]));
+    assert_eq!(
+        h.app.all_selected(),
+        vec![1],
+        "shift-click again removes it"
+    );
+    h.click(h.at([-30.0, 0.0]));
+    assert_eq!(
+        h.app.all_selected(),
+        vec![0],
+        "a plain click replaces the selection"
+    );
+}
+
+#[test]
+fn dragging_a_group_moves_every_member_as_one_undo_step() {
+    let mut h = Harness::new();
+    two_rects(&mut h);
+    let (a0, b0) = (rect_of(&h.app, 0), rect_of(&h.app, 1));
+    h.app.select_all();
+    h.frame(vec![]);
+    h.drag(h.at([-30.0, 0.0]), h.at([-20.0, 6.0]));
+    let (a1, b1) = (rect_of(&h.app, 0), rect_of(&h.app, 1));
+    for (before, after) in [(a0, a1), (b0, b1)] {
+        assert!((after.0 - before.0 - 10.0).abs() < 1.0 && (after.1 - before.1 - 6.0).abs() < 1.0);
+    }
+    assert_eq!(h.app.all_selected(), vec![0, 1], "the group stays selected");
+    h.app.undo();
+    h.frame(vec![]);
+    assert_eq!((rect_of(&h.app, 0), rect_of(&h.app, 1)), (a0, b0));
+}
+
+#[test]
+fn group_delete_and_duplicate_apply_to_all() {
+    let mut h = Harness::new();
+    two_rects(&mut h);
+    h.app.select_all();
+    h.app.duplicate_selected();
+    h.frame(vec![]);
+    assert_eq!(h.app.project.objects.len(), 4);
+    assert_eq!(h.app.all_selected(), vec![2, 3], "the copies are selected");
+    h.chord(Key::Delete, Modifiers::NONE);
+    assert_eq!(h.app.project.objects.len(), 2);
+    assert!(h.app.all_selected().is_empty());
+}
+
+#[test]
+fn ctrl_a_selects_everything_and_hides_handles() {
+    let mut h = Harness::new();
+    two_rects(&mut h);
+    h.chord(Key::A, Modifiers::COMMAND);
+    assert_eq!(h.app.all_selected(), vec![0, 1]);
+    assert_eq!(
+        h.app.tool_hint().as_deref(),
+        Some("Drag to move the group. Shift+click to add or remove objects.")
+    );
+    // Pressing where a corner handle of a lone selection would be moves the group, not resizes.
+    let before = (rect_of(&h.app, 0), rect_of(&h.app, 1));
+    h.drag(h.at([-20.0, 10.0]), h.at([-15.0, 10.0]));
+    let after = (rect_of(&h.app, 0), rect_of(&h.app, 1));
+    assert_eq!(
+        (after.0.2, after.0.3),
+        (before.0.2, before.0.3),
+        "size unchanged"
+    );
+}
+
+#[test]
+fn copy_paste_and_cut() {
+    let mut h = Harness::new();
+    two_rects(&mut h);
+    h.app.select_all();
+    h.chord(Key::C, Modifiers::COMMAND);
+    assert_eq!(h.app.clipboard.len(), 2);
+    h.chord(Key::V, Modifiers::COMMAND);
+    assert_eq!(h.app.project.objects.len(), 4);
+    let (orig, pasted) = (rect_of(&h.app, 0), rect_of(&h.app, 2));
+    assert!(
+        (pasted.0 - orig.0 - 5.0).abs() < 1e-6,
+        "first paste is offset 5 mm"
+    );
+    assert_eq!(h.app.all_selected(), vec![2, 3]);
+    h.chord(Key::V, Modifiers::COMMAND);
+    assert_eq!(h.app.project.objects.len(), 6);
+    assert!(
+        (rect_of(&h.app, 4).0 - orig.0 - 10.0).abs() < 1e-6,
+        "second paste goes further"
+    );
+
+    // Cut removes the selection and puts it on the clipboard.
+    h.app.select_only(Some(0));
+    h.chord(Key::X, Modifiers::COMMAND);
+    assert_eq!(h.app.project.objects.len(), 5);
+    assert_eq!(h.app.clipboard.len(), 1);
+    h.chord(Key::V, Modifiers::COMMAND);
+    assert_eq!(h.app.project.objects.len(), 6);
+}
+
+#[test]
+fn pasting_with_an_empty_clipboard_does_nothing() {
+    let mut h = Harness::new();
+    two_rects(&mut h);
+    h.chord(Key::V, Modifiers::COMMAND);
+    assert_eq!(h.app.project.objects.len(), 2);
+}

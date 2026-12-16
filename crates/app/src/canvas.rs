@@ -74,6 +74,7 @@ impl App {
                 .input(|i| i.pointer.press_origin())
                 .unwrap_or(rect.center());
             let w = world_at(self, origin);
+            let shift = ui.input(|i| i.modifiers.shift || i.modifiers.command);
             let grabbed = (self.tool == Tool::Select)
                 .then(|| self.handle_at(rect, origin))
                 .flatten();
@@ -86,7 +87,12 @@ impl App {
                 }
                 Tool::Select => match edit::hit(&self.project, w, tol) {
                     Some(i) => {
-                        self.selected = Some(i);
+                        // Dragging a member of a group moves the whole group.
+                        if !self.is_selected(i) && !shift {
+                            self.select_only(Some(i));
+                        } else if !self.is_selected(i) {
+                            self.toggle_selected(i);
+                        }
                         Drag::Move
                     }
                     None => Drag::Pan,
@@ -114,10 +120,10 @@ impl App {
                     }
                 }
                 Drag::Move => {
-                    if let Some(obj) = self.selected.and_then(|i| self.project.objects.get_mut(i)) {
-                        let d = response.drag_delta();
-                        obj.geometry
-                            .translate(d.x as f64 / self.view.zoom, d.y as f64 / self.view.zoom);
+                    let d = response.drag_delta();
+                    let (dx, dy) = (d.x as f64 / self.view.zoom, d.y as f64 / self.view.zoom);
+                    for i in self.all_selected() {
+                        self.project.objects[i].geometry.translate(dx, dy);
                     }
                 }
                 _ => {}
@@ -142,7 +148,16 @@ impl App {
             let removed = self.tool == Tool::Select && ctrl && self.remove_point_at(rect, p);
             if !removed {
                 match self.tool {
-                    Tool::Select => self.selected = edit::hit(&self.project, w, tol),
+                    Tool::Select => match (
+                        edit::hit(&self.project, w, tol),
+                        ui.input(|i| i.modifiers.shift),
+                    ) {
+                        (Some(i), true) => self.toggle_selected(i),
+                        (hit, true) => {
+                            let _ = hit;
+                        }
+                        (hit, false) => self.select_only(hit),
+                    },
                     Tool::Polyline => self.pending.push(w),
                     Tool::Text => self.add_text_at(w),
                     _ => {}
@@ -170,6 +185,9 @@ impl App {
 
     /// The handle of the selected object under screen position `s`, if any.
     fn handle_at(&self, rect: Rect, s: Pos2) -> Option<edit::Handle> {
+        if !self.extra.is_empty() {
+            return None; // a group has no handles
+        }
         let g = self.selected_geometry()?;
         edit::handles(g)
             .into_iter()
@@ -396,7 +414,14 @@ impl App {
     }
 
     fn paint_selection(&self, painter: &egui::Painter, rect: Rect) {
-        let Some(obj) = self.selected.and_then(|i| self.project.objects.get(i)) else {
+        let all = self.all_selected();
+        for &i in &all {
+            self.paint_selected_object(painter, rect, i, all.len() == 1);
+        }
+    }
+
+    fn paint_selected_object(&self, painter: &egui::Painter, rect: Rect, i: usize, handles: bool) {
+        let Some(obj) = self.project.objects.get(i) else {
             return;
         };
         let (mut pts, closed) = self.outline_screen(rect, &obj.geometry);
@@ -409,7 +434,7 @@ impl App {
         }
         painter.add(Shape::line(pts, Stroke::new(2.0, with_alpha(ACCENT, 200))));
         painter.rect_stroke(bbox, 2.0, Stroke::new(1.0, ACCENT), StrokeKind::Outside);
-        for (_, p) in edit::handles(&obj.geometry) {
+        for (_, p) in edit::handles(&obj.geometry).into_iter().filter(|_| handles) {
             let r = Rect::from_center_size(self.view.to_screen(rect, p), Vec2::splat(8.0));
             painter.rect_filled(r, 1.0, Color32::WHITE);
             painter.rect_stroke(r, 1.0, Stroke::new(1.5, ACCENT), StrokeKind::Middle);

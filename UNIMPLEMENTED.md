@@ -72,8 +72,11 @@ selecting and moving, per-object stitch and color settings, undo/redo, project s
 JEF export, and asks before discarding unsaved changes. Missing:
 
 - **More canvas editing.** Shapes can be moved and resized by handles, and polyline points
-  can be dragged, inserted (double-click a segment) and deleted (Ctrl+click). Missing: rotation,
-  snapping, multi-select, copy/paste, groups, and aligning/distributing objects.
+  can be dragged, inserted (double-click a segment) and deleted (Ctrl+click). Shift/Ctrl-click or
+  Ctrl+A selects several objects, which move, delete, duplicate, recolor, copy, cut and paste
+  together. Missing: rotation and resizing a multi-selection, drag-box (marquee) selection,
+  snapping, persistent groups, aligning/distributing objects, and copying to or from the system
+  clipboard (the clipboard is internal to the running app).
 - **Concave shapes in the shapes view.** egui only fills convex polygons, so concave polylines
   (like the star in `hello.json`) show as outlines; rects and ellipses are filled.
 - **Stitch preview performance.** Stitches are drawn as immediate-mode lines with only

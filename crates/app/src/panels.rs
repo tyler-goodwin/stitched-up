@@ -123,6 +123,9 @@ impl App {
     /// What the active drawing tool expects next, shown in the status bar.
     pub fn tool_hint(&self) -> Option<String> {
         match self.tool {
+            Tool::Select if !self.extra.is_empty() => {
+                Some("Drag to move the group. Shift+click to add or remove objects.".into())
+            }
             Tool::Select => match self.selected.and_then(|i| self.project.objects.get(i)).map(|o| &o.geometry) {
                 Some(Geometry::Polyline { .. }) => Some(
                     "Drag a point to reshape. Double-click a segment to add a point. Ctrl+click a point to delete it."
@@ -287,11 +290,13 @@ impl App {
                                     Stroke::new(1.0, Color32::from_gray(90)),
                                     StrokeKind::Inside,
                                 );
-                                if ui
-                                    .selectable_label(self.selected == Some(i), label)
-                                    .clicked()
-                                {
-                                    self.selected = Some(i);
+                                if ui.selectable_label(self.is_selected(i), label).clicked() {
+                                    if ui.input(|inp| inp.modifiers.shift || inp.modifiers.command)
+                                    {
+                                        self.toggle_selected(i);
+                                    } else {
+                                        self.select_only(Some(i));
+                                    }
                                 }
                             });
                         }
@@ -299,10 +304,11 @@ impl App {
                 ui.separator();
                 ui.horizontal(|ui| {
                     let has = self.selected.is_some();
-                    if ui.add_enabled(has, egui::Button::new("Up")).clicked() {
+                    let single = has && self.extra.is_empty();
+                    if ui.add_enabled(single, egui::Button::new("Up")).clicked() {
                         self.move_selected(false);
                     }
-                    if ui.add_enabled(has, egui::Button::new("Down")).clicked() {
+                    if ui.add_enabled(single, egui::Button::new("Down")).clicked() {
                         self.move_selected(true);
                     }
                     if ui
@@ -414,6 +420,17 @@ impl App {
 
     fn object_section(&mut self, ui: &mut Ui) {
         ui.heading("Selected object");
+        if !self.extra.is_empty() {
+            ui.label(format!("{} objects selected.", self.all_selected().len()));
+            ui.label(
+                RichText::new(
+                    "Drag to move them together. Delete, Duplicate, Ctrl+C / X / V and the color swatches apply to all.",
+                )
+                .small()
+                .weak(),
+            );
+            return;
+        }
         let Some(i) = self.selected.filter(|&i| i < self.project.objects.len()) else {
             ui.label(RichText::new("Nothing selected.").weak());
             return;
@@ -631,8 +648,8 @@ impl App {
         });
         if let Some(index) = picked {
             self.color = index;
-            if let Some(obj) = self.selected.and_then(|i| self.project.objects.get_mut(i)) {
-                obj.color = ColorSpec::Jef { jef: index };
+            for i in self.all_selected() {
+                self.project.objects[i].color = ColorSpec::Jef { jef: index };
             }
         }
     }

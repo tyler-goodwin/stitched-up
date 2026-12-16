@@ -72,7 +72,8 @@ pub struct Args {
     pub render: Option<PathBuf>,
     /// Size for `render`, in pixels.
     pub size: Option<(usize, usize)>,
-    pub select: Option<usize>,
+    /// Objects to select at startup (`--select 0,2`); the last is the primary one.
+    pub select: Vec<usize>,
     pub mode: Option<ViewMode>,
 }
 
@@ -88,7 +89,15 @@ pub struct App {
     /// Set when the project was replaced wholesale (undo, open, new), which must not be
     /// recorded as an edit.
     suppress_history: bool,
+    /// The primary selected object (shown in the inspector and given handles).
     pub selected: Option<usize>,
+    /// Further selected objects beyond `selected` (Shift/Ctrl-click). Empty for a single
+    /// selection; anything else treats the selection as a group.
+    pub extra: std::collections::BTreeSet<usize>,
+    /// Objects copied with Ctrl+C / Ctrl+X, pasted with Ctrl+V.
+    pub clipboard: Vec<stitched_up_core::model::Object>,
+    /// How many times the current clipboard has been pasted (each paste is offset further).
+    paste_count: u32,
     pub tool: Tool,
     pub mode: ViewMode,
     pub show_grid: bool,
@@ -140,6 +149,9 @@ impl App {
             in_gesture: false,
             suppress_history: false,
             selected: None,
+            extra: Default::default(),
+            clipboard: Vec::new(),
+            paste_count: 0,
             tool: Tool::Select,
             mode: args.mode.unwrap_or(ViewMode::Both),
             show_grid: true,
@@ -161,7 +173,10 @@ impl App {
         if let Some(file) = &args.file {
             app.open_path(file);
         }
-        app.selected = args.select.filter(|&i| i < app.project.objects.len());
+        let n = app.project.objects.len();
+        let mut picks: Vec<usize> = args.select.iter().copied().filter(|&i| i < n).collect();
+        app.selected = picks.pop();
+        app.extra = picks.into_iter().collect();
         app
     }
 
@@ -169,7 +184,7 @@ impl App {
 
     fn replace_project(&mut self, project: Project) {
         self.project = project;
-        self.selected = None;
+        self.select_only(None);
         self.pending.clear();
         self.suppress_history = true;
     }
@@ -208,6 +223,13 @@ impl App {
             .is_some_and(|i| i >= self.project.objects.len())
         {
             self.selected = None;
+        }
+        let len = self.project.objects.len();
+        self.extra.retain(|&i| i < len);
+        if self.selected.is_none()
+            && let Some(i) = self.extra.pop_last()
+        {
+            self.selected = Some(i);
         }
     }
 
@@ -481,6 +503,32 @@ impl App {
         if ctx.egui_wants_keyboard_input() {
             return;
         }
+        let (copy, cut, paste, select_all) = ctx.input_mut(|i| {
+            let has = |i: &egui::InputState, f: fn(&egui::Event) -> bool| i.events.iter().any(f);
+            let (ec, ex, ep) = (
+                has(i, |e| matches!(e, egui::Event::Copy)),
+                has(i, |e| matches!(e, egui::Event::Cut)),
+                has(i, |e| matches!(e, egui::Event::Paste(_))),
+            );
+            (
+                ec | i.consume_shortcut(&cmd(Key::C)),
+                ex | i.consume_shortcut(&cmd(Key::X)),
+                ep | i.consume_shortcut(&cmd(Key::V)),
+                i.consume_shortcut(&cmd(Key::A)),
+            )
+        });
+        if cut {
+            self.copy_selected();
+            self.delete_selected();
+        } else if copy {
+            self.copy_selected();
+        }
+        if paste {
+            self.paste();
+        }
+        if select_all {
+            self.select_all();
+        }
         let (delete, escape, enter, home) = ctx.input(|i| {
             (
                 i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace),
@@ -506,30 +554,124 @@ impl App {
 
     // ---- object operations -----------------------------------------------------------
 
+    /// Every selected object index, ascending.
+    pub fn all_selected(&self) -> Vec<usize> {
+        let n = self.project.objects.len();
+        let mut v: Vec<usize> = self
+            .selected
+            .into_iter()
+            .chain(self.extra.iter().copied())
+            .collect();
+        v.retain(|&i| i < n);
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
+
+    pub fn is_selected(&self, i: usize) -> bool {
+        self.selected == Some(i) || self.extra.contains(&i)
+    }
+
+    /// Select just `i` (or nothing).
+    pub fn select_only(&mut self, i: Option<usize>) {
+        self.selected = i;
+        self.extra.clear();
+    }
+
+    /// Shift/Ctrl-click: add `i` to the selection, or remove it if already there.
+    pub fn toggle_selected(&mut self, i: usize) {
+        let mut all = self.all_selected();
+        match all.iter().position(|&k| k == i) {
+            Some(at) => {
+                all.remove(at);
+            }
+            None => all.push(i),
+        }
+        self.selected = all.pop();
+        self.extra = all.into_iter().collect();
+    }
+
+    pub fn select_all(&mut self) {
+        let n = self.project.objects.len();
+        self.selected = n.checked_sub(1);
+        self.extra = (0..n.saturating_sub(1)).collect();
+    }
+
     pub fn delete_selected(&mut self) {
-        if let Some(i) = self.selected.take()
-            && i < self.project.objects.len()
-        {
+        let all = self.all_selected();
+        for &i in all.iter().rev() {
             self.project.objects.remove(i);
         }
+        self.select_only(None);
     }
 
     pub fn duplicate_selected(&mut self) {
-        if let Some(i) = self.selected {
-            let mut copy = self.project.objects[i].clone();
-            copy.geometry.translate(5.0, 5.0);
-            copy.id = None;
-            self.project.objects.insert(i + 1, copy);
-            self.selected = Some(i + 1);
+        let all = self.all_selected();
+        match all.as_slice() {
+            [] => {}
+            &[i] => {
+                let mut copy = self.project.objects[i].clone();
+                copy.geometry.translate(5.0, 5.0);
+                copy.id = None;
+                self.project.objects.insert(i + 1, copy);
+                self.select_only(Some(i + 1));
+            }
+            _ => {
+                let copies: Vec<_> = all
+                    .iter()
+                    .map(|&i| self.project.objects[i].clone())
+                    .collect();
+                self.add_objects(copies, 5.0);
+            }
         }
     }
 
+    /// Copy the selection to the app clipboard.
+    pub fn copy_selected(&mut self) {
+        let all = self.all_selected();
+        if all.is_empty() {
+            return;
+        }
+        self.clipboard = all
+            .iter()
+            .map(|&i| self.project.objects[i].clone())
+            .collect();
+        self.paste_count = 0;
+        self.say(format!("Copied {} object(s)", all.len()), false);
+    }
+
+    /// Paste the clipboard, offset a little further each time so copies don't hide each other.
+    pub fn paste(&mut self) {
+        if self.clipboard.is_empty() {
+            return;
+        }
+        self.paste_count += 1;
+        let objects = self.clipboard.clone();
+        self.add_objects(objects, 5.0 * self.paste_count as f64);
+    }
+
+    /// Append `objects` (shifted by `offset` mm each way, ids cleared) and select them all.
+    fn add_objects(&mut self, objects: Vec<stitched_up_core::model::Object>, offset: f64) {
+        let first = self.project.objects.len();
+        for mut o in objects {
+            o.geometry.translate(offset, offset);
+            o.id = None;
+            self.project.objects.push(o);
+        }
+        let n = self.project.objects.len();
+        self.selected = n.checked_sub(1);
+        self.extra = (first..n.saturating_sub(1)).collect();
+        self.tool = Tool::Select;
+    }
+
     pub fn move_selected(&mut self, down: bool) {
-        let Some(i) = self.selected else { return };
+        let Some(i) = self.selected.filter(|_| self.extra.is_empty()) else {
+            return;
+        };
         let j = if down { i + 1 } else { i.wrapping_sub(1) };
         if j < self.project.objects.len() {
             self.project.objects.swap(i, j);
-            self.selected = Some(j);
+            self.select_only(Some(j));
         }
     }
 
@@ -537,7 +679,7 @@ impl App {
         self.project
             .objects
             .push(edit::new_object(geometry, self.color));
-        self.selected = Some(self.project.objects.len() - 1);
+        self.select_only(Some(self.project.objects.len() - 1));
         self.tool = Tool::Select;
     }
 
