@@ -595,6 +595,57 @@ mod tests {
         assert_eq!(colored_squares(false, &layout, 20.0).stats.color_changes, 2);
     }
 
+    fn extent(c: &Compiled) -> (f64, f64) {
+        let pts = needle_points(c);
+        let xs = pts.iter().map(|p| p[0]);
+        let ys = pts.iter().map(|p| p[1]);
+        (
+            xs.clone().fold(f64::MIN, f64::max) - xs.fold(f64::MAX, f64::min),
+            ys.clone().fold(f64::MIN, f64::max) - ys.fold(f64::MAX, f64::min),
+        )
+    }
+
+    fn with_pull(stitch: &str, pull: f64) -> Compiled {
+        compile(
+            &Project::from_json(&format!(
+                r##"{{"settings":{{"pull_compensation_mm":{pull},"lock_stitches":false}},"objects":[
+                {{"geometry":{{"type":"rect","x":0,"y":0,"width":20,"height":10}},"stitch":{stitch},"color":{{"jef":1}}}}]}}"##
+            ))
+            .unwrap(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn pull_compensation_lengthens_fill_rows_and_widens_satin() {
+        let base = extent(&with_pull(r#"{"type":"fill"}"#, 0.0));
+        let more = extent(&with_pull(r#"{"type":"fill"}"#, 0.4));
+        assert!((more.0 - base.0 - 0.8).abs() < 0.25, "{base:?} {more:?}");
+        assert!(
+            (more.1 - base.1).abs() < 0.25,
+            "rows are horizontal; height is unchanged"
+        );
+        let less = extent(&with_pull(r#"{"type":"fill"}"#, -0.4));
+        assert!(less.0 < base.0 - 0.5, "{base:?} {less:?}");
+        let sb = extent(&with_pull(r#"{"type":"satin","width_mm":3}"#, 0.0));
+        let sw = extent(&with_pull(r#"{"type":"satin","width_mm":3}"#, 0.5));
+        assert!(sw.0 + sw.1 > sb.0 + sb.1 + 0.8, "{sb:?} {sw:?}");
+    }
+
+    #[test]
+    fn pull_compensation_is_validated_and_off_by_default() {
+        assert_eq!(
+            Project::from_json(r#"{"objects":[]}"#)
+                .unwrap()
+                .settings
+                .pull_compensation_mm,
+            0.0
+        );
+        let bad = Project::from_json(r#"{"settings":{"pull_compensation_mm":9},"objects":[
+            {"geometry":{"type":"rect","x":0,"y":0,"width":5,"height":5},"stitch":{"type":"fill"},"color":{"jef":1}}]}"#).unwrap();
+        assert!(compile(&bad).is_err());
+    }
+
     #[test]
     fn grouping_is_off_by_default() {
         let p = Project::from_json(r#"{"objects":[]}"#).unwrap();

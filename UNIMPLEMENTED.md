@@ -39,7 +39,10 @@ Entries are roughly ordered by importance within each section.
   (`underlay: true`), both unverified on fabric. Missing: edge-run and zig-zag underlay,
   per-object spacing (spacing and length are project-wide settings), and automatic underlay
   for wide satins.
-- **Pull compensation.** Shapes are not widened to offset fabric pull.
+- **Pull compensation limits.** `settings.pull_compensation_mm` (default 0) lengthens fill rows
+  and widens satin columns/borders, one value for the whole design. Not done: per-object values,
+  compensation across the rows' direction for fills (only along them), running stitch and satin
+  lettering. Values are not tuned to any fabric.
 - **Fill travel.** Runs within a fill are visited nearest-first, and a gap of up to 3 mm that
   stays inside the shape is sewn as a travel stitch instead of a jump (longer ones showed as
   diagonals across the fill, so they stay jumps). Every other break (concave shapes, separate

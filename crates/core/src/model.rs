@@ -138,6 +138,11 @@ pub struct Settings {
     /// Sew objects of the same thread together where their areas can't overlap, to save color
     /// changes. Pairs that could overlap keep their order, so the result looks the same.
     pub group_colors: bool,
+    /// Pull compensation: fabric pulls stitches inward, so fills come out narrower and satin
+    /// columns thinner than drawn. Positive values lengthen every fill row by this much at each
+    /// end and widen satin columns (and satin borders) by this much on each side. Negative values
+    /// inset fills instead. Does not apply to running stitch or satin lettering.
+    pub pull_compensation_mm: f64,
 }
 
 impl Default for Settings {
@@ -154,6 +159,7 @@ impl Default for Settings {
             knockout: false,
             knockout_overlap_mm: 0.3,
             group_colors: false,
+            pull_compensation_mm: 0.0,
         }
     }
 }

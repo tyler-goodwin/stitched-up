@@ -81,6 +81,12 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
             "settings.max_stitch_mm must be greater than 0.5".into(),
         ));
     }
+    if !st.pull_compensation_mm.is_finite() || st.pull_compensation_mm.abs() > 3.0 {
+        return Err(Error::Invalid(
+            "settings.pull_compensation_mm must be between -3 and 3".into(),
+        ));
+    }
+    let pull = st.pull_compensation_mm;
     if !(st.knockout_overlap_mm >= 0.0) || !st.knockout_overlap_mm.is_finite() {
         return Err(Error::Invalid(
             "settings.knockout_overlap_mm must be zero or positive".into(),
@@ -206,7 +212,7 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
                         if underlay {
                             runs.push(satin_underlay(r, project.settings.satin_underlay_length_mm));
                         }
-                        runs.push(satin(r, width_mm, density_mm));
+                        runs.push(satin(r, (width_mm + 2.0 * pull).max(0.2), density_mm));
                     }
                     runs
                 }
@@ -239,7 +245,13 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
                     );
                     runs.extend(join_inside(order_runs(under), target));
                 }
-                let top = order_runs(fill(target, density_mm, angle_deg, stitch_length_mm));
+                let top = order_runs(fill_pulled(
+                    target,
+                    density_mm,
+                    angle_deg,
+                    stitch_length_mm,
+                    pull,
+                ));
                 runs.extend(join_inside(top, target));
                 if outline {
                     let from = runs.last().and_then(|r| r.last()).copied();
@@ -253,7 +265,7 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
                                 pts: r.pts.clone(),
                                 closed: true,
                             };
-                            satin(&closed, border_mm, density_mm)
+                            satin(&closed, (border_mm + 2.0 * pull).max(0.2), density_mm)
                         })
                         .collect();
                     runs.extend(order_runs(columns));
@@ -652,6 +664,18 @@ fn rot(p: Pt, t: f64) -> Pt {
 /// overlapping intervals of neighbouring rows into serpentine runs. Rows that
 /// cannot be chained (concave shapes) start a new run, which becomes a jump.
 fn fill(rings: &[Ring], density: f64, angle_deg: f64, stitch_len: f64) -> Vec<Vec<Pt>> {
+    fill_pulled(rings, density, angle_deg, stitch_len, 0.0)
+}
+
+/// [`fill`] with pull compensation: every row is lengthened by `pull` mm at each end (shortened
+/// if negative; rows that would vanish are dropped).
+fn fill_pulled(
+    rings: &[Ring],
+    density: f64,
+    angle_deg: f64,
+    stitch_len: f64,
+    pull: f64,
+) -> Vec<Vec<Pt>> {
     let angle = angle_deg.to_radians();
     let polys: Vec<Vec<Pt>> = rings
         .iter()
@@ -685,10 +709,10 @@ fn fill(rings: &[Ring], density: f64, angle_deg: f64, stitch_len: f64) -> Vec<Ve
             .as_chunks::<2>()
             .0
             .iter()
-            .filter(|c| c[1] - c[0] > 0.05)
+            .filter(|c| c[1] - c[0] + 2.0 * pull > 0.05)
             .map(|c| Interval {
-                a: c[0],
-                b: c[1],
+                a: c[0] - pull,
+                b: c[1] + pull,
                 used: false,
             })
             .collect();

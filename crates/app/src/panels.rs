@@ -617,6 +617,13 @@ impl App {
                             .suffix(" mm"),
                     );
                     ui.end_row();
+                    mm_range(
+                        ui,
+                        "Pull compensation",
+                        &mut self.project.settings.pull_compensation_mm,
+                        -1.0,
+                        2.0,
+                    );
                     ui.label("Group colors");
                     ui.checkbox(&mut self.project.settings.group_colors, "Fewer color changes")
                         .on_hover_text(
