@@ -1452,3 +1452,36 @@ fn a_click_with_the_measure_tool_leaves_nothing_behind() {
     h.click(h.at([5.0, 5.0]));
     assert!(h.app.measure.is_none());
 }
+
+// ---- align and distribute ---------------------------------------------------------------
+
+#[test]
+fn aligning_the_selection_uses_every_selected_object_and_nothing_else() {
+    let mut h = Harness::new();
+    three_rects(&mut h); // left edges -40, -10, 20; all 10 wide, y -10..0
+    // Move the third one down so top-alignment has something to do.
+    h.app.project.objects[2].geometry.translate(0.0, 30.0);
+    h.app.select_set(vec![1, 2]);
+    h.app.arrange_selected(crate::edit::Arrange::AlignTop);
+    h.frame(vec![]);
+    let tops: Vec<f64> = h
+        .app
+        .project
+        .objects
+        .iter()
+        .map(|o| o.geometry.bounds().unwrap().0[1])
+        .collect();
+    assert!(
+        (tops[1] - tops[2]).abs() < 1e-6,
+        "the two selected objects line up"
+    );
+    assert!(
+        (tops[0] + 10.0).abs() < 1e-3,
+        "the unselected one is untouched"
+    );
+    // With a single object selected there is nothing to align to.
+    h.app.select_set(vec![0]);
+    let before = h.app.project.clone();
+    h.app.arrange_selected(crate::edit::Arrange::AlignLeft);
+    assert_eq!(h.app.project, before);
+}

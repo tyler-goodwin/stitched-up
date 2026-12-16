@@ -47,6 +47,86 @@ pub fn point_in_rings(p: [f64; 2], rings: &[Vec<[f64; 2]>]) -> bool {
     rings.iter().filter(|r| point_in_polygon(p, r)).count() % 2 == 1
 }
 
+/// How to line up a group of objects with each other.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Arrange {
+    AlignLeft,
+    AlignCenter,
+    AlignRight,
+    AlignTop,
+    AlignMiddle,
+    AlignBottom,
+    /// Equal gaps between objects, left to right.
+    DistributeH,
+    /// Equal gaps between objects, top to bottom.
+    DistributeV,
+}
+
+fn union_box(boxes: &[([f64; 2], [f64; 2])]) -> Option<([f64; 2], [f64; 2])> {
+    boxes.iter().copied().reduce(|(lo, hi), (l, h)| {
+        (
+            [lo[0].min(l[0]), lo[1].min(l[1])],
+            [hi[0].max(h[0]), hi[1].max(h[1])],
+        )
+    })
+}
+
+/// Line up the objects at `indices` with each other (aligning to the group's overall box) or
+/// space them evenly (the two outermost stay where they are). Needs two objects to align and
+/// three to distribute; otherwise does nothing.
+pub fn arrange(project: &mut Project, indices: &[usize], how: Arrange) {
+    let mut items: Vec<(usize, [f64; 2], [f64; 2])> = indices
+        .iter()
+        .filter_map(|&i| {
+            let (lo, hi) = project.objects.get(i)?.geometry.bounds()?;
+            Some((i, lo, hi))
+        })
+        .collect();
+    items.dedup_by_key(|t| t.0);
+    let needed = if matches!(how, Arrange::DistributeH | Arrange::DistributeV) {
+        3
+    } else {
+        2
+    };
+    if items.len() < needed {
+        return;
+    }
+    let boxes: Vec<_> = items.iter().map(|&(_, lo, hi)| (lo, hi)).collect();
+    let (glo, ghi) = union_box(&boxes).unwrap();
+    let mut shifts: Vec<(usize, [f64; 2])> = Vec::new();
+    match how {
+        Arrange::DistributeH | Arrange::DistributeV => {
+            let axis = usize::from(how == Arrange::DistributeV);
+            items.sort_by(|a, b| a.1[axis].total_cmp(&b.1[axis]));
+            let sizes: f64 = items.iter().map(|(_, lo, hi)| hi[axis] - lo[axis]).sum();
+            let gap = ((ghi[axis] - glo[axis]) - sizes) / (items.len() - 1) as f64;
+            let mut at = glo[axis];
+            for (i, lo, hi) in &items {
+                let mut d = [0.0, 0.0];
+                d[axis] = at - lo[axis];
+                shifts.push((*i, d));
+                at += (hi[axis] - lo[axis]) + gap;
+            }
+        }
+        _ => {
+            for (i, lo, hi) in &items {
+                let d = match how {
+                    Arrange::AlignLeft => [glo[0] - lo[0], 0.0],
+                    Arrange::AlignRight => [ghi[0] - hi[0], 0.0],
+                    Arrange::AlignCenter => [(glo[0] + ghi[0]) / 2.0 - (lo[0] + hi[0]) / 2.0, 0.0],
+                    Arrange::AlignTop => [0.0, glo[1] - lo[1]],
+                    Arrange::AlignBottom => [0.0, ghi[1] - hi[1]],
+                    _ => [0.0, (glo[1] + ghi[1]) / 2.0 - (lo[1] + hi[1]) / 2.0],
+                };
+                shifts.push((*i, d));
+            }
+        }
+    }
+    for (i, d) in shifts {
+        project.objects[i].geometry.translate(d[0], d[1]);
+    }
+}
+
 /// `v` snapped to the nearest of `guides` within `tol`, else to the multiple of `grid` (if any).
 fn snap_axis(v: f64, grid: Option<f64>, guides: impl Iterator<Item = f64>, tol: f64) -> f64 {
     let near = guides
@@ -599,6 +679,111 @@ mod tests {
 
     fn order(p: &Project) -> Vec<String> {
         p.objects.iter().map(|o| o.id.clone().unwrap()).collect()
+    }
+
+    fn boxes_at(xs: &[(f64, f64, f64, f64)]) -> Project {
+        let mut p = numbered(0);
+        for (k, &(x, y, w, h)) in xs.iter().enumerate() {
+            p.objects.push(Object {
+                id: Some(format!("o{k}")),
+                geometry: Geometry::Rect {
+                    x,
+                    y,
+                    width: w,
+                    height: h,
+                },
+                stitch: default_fill(),
+                color: ColorSpec::Jef { jef: 1 },
+            });
+        }
+        p
+    }
+
+    fn bounds_of(p: &Project, i: usize) -> ([f64; 2], [f64; 2]) {
+        p.objects[i].geometry.bounds().unwrap()
+    }
+
+    #[test]
+    fn aligning_lines_objects_up_with_the_groups_box() {
+        let rects = [
+            (0.0, 0.0, 10.0, 10.0),
+            (30.0, 20.0, 20.0, 4.0),
+            (12.0, -6.0, 6.0, 6.0),
+        ];
+        for (how, check) in [
+            (Arrange::AlignLeft, (0usize, 0.0)),
+            (Arrange::AlignRight, (0, 50.0)),
+            (Arrange::AlignTop, (1, -6.0)),
+            (Arrange::AlignBottom, (1, 24.0)),
+        ] {
+            let mut p = boxes_at(&rects);
+            arrange(&mut p, &[0, 1, 2], how);
+            for i in 0..3 {
+                let (lo, hi) = bounds_of(&p, i);
+                let edge = match how {
+                    Arrange::AlignLeft => lo[0],
+                    Arrange::AlignRight => hi[0],
+                    Arrange::AlignTop => lo[1],
+                    _ => hi[1],
+                };
+                assert!((edge - check.1).abs() < 1e-9, "{how:?} object {i}: {edge}");
+            }
+        }
+        // Centers: all share the group's center line, and sizes are unchanged.
+        let mut p = boxes_at(&rects);
+        arrange(&mut p, &[0, 1, 2], Arrange::AlignCenter);
+        for i in 0..3 {
+            let (lo, hi) = bounds_of(&p, i);
+            assert!(((lo[0] + hi[0]) / 2.0 - 25.0).abs() < 1e-9);
+        }
+        assert_eq!(bounds_of(&p, 1).1[1] - bounds_of(&p, 1).0[1], 4.0);
+        let mut p = boxes_at(&rects);
+        arrange(&mut p, &[0, 1, 2], Arrange::AlignMiddle);
+        for i in 0..3 {
+            let (lo, hi) = bounds_of(&p, i);
+            assert!(((lo[1] + hi[1]) / 2.0 - 9.0).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn distributing_makes_equal_gaps_and_keeps_the_ends() {
+        // Widths 10, 4, 6 between x=0 and x=60: gaps (60-20)/2 = 20.
+        let mut p = boxes_at(&[
+            (0.0, 0.0, 10.0, 5.0),
+            (50.0, 0.0, 6.0, 5.0),
+            (12.0, 0.0, 4.0, 5.0),
+        ]);
+        arrange(&mut p, &[0, 1, 2], Arrange::DistributeH);
+        let mut spans: Vec<_> = (0..3)
+            .map(|i| bounds_of(&p, i))
+            .map(|(l, h)| (l[0], h[0]))
+            .collect();
+        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert_eq!(spans[0].0, 0.0, "the left end stays");
+        assert!((spans[2].1 - 56.0).abs() < 1e-9, "the right end stays");
+        let (g1, g2) = (spans[1].0 - spans[0].1, spans[2].0 - spans[1].1);
+        assert!((g1 - g2).abs() < 1e-9 && g1 > 0.0, "gaps {g1} {g2}");
+        // Vertical works the same way.
+        let mut p = boxes_at(&[
+            (0.0, 0.0, 5.0, 10.0),
+            (0.0, 7.0, 5.0, 4.0),
+            (0.0, 40.0, 5.0, 10.0),
+        ]);
+        arrange(&mut p, &[0, 1, 2], Arrange::DistributeV);
+        let (a, b, c) = (bounds_of(&p, 0), bounds_of(&p, 1), bounds_of(&p, 2));
+        assert!((b.0[1] - a.1[1] - (c.0[1] - b.1[1])).abs() < 1e-9);
+    }
+
+    #[test]
+    fn arranging_needs_enough_objects() {
+        let before = boxes_at(&[(0.0, 0.0, 5.0, 5.0), (20.0, 9.0, 5.0, 5.0)]);
+        let mut p = before.clone();
+        arrange(&mut p, &[0, 1], Arrange::DistributeH);
+        assert_eq!(p, before, "two objects can't be distributed");
+        arrange(&mut p, &[1], Arrange::AlignLeft);
+        assert_eq!(p, before, "one object has nothing to align with");
+        arrange(&mut p, &[0, 1, 9], Arrange::AlignLeft);
+        assert_eq!(bounds_of(&p, 1).0[0], 0.0, "unknown indices are ignored");
     }
 
     #[test]

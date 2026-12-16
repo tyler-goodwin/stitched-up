@@ -117,7 +117,7 @@ JEF export, and asks before discarding unsaved changes. Missing:
   only what the box fully contains,
   snapping to other objects' edges and centers (View > Snap snaps drawing, moving, resizing and
   polyline points to the visible grid and to ruler guides; Alt bypasses it), persistent groups,
-  and aligning/distributing objects. Guides are straight horizontal/vertical lines only (no
+  and aligning/distributing relative to the hoop (selections align to each other). Guides are straight horizontal/vertical lines only (no
   angled guides, no numeric entry), and the measure tool is not kept in the project.
 - **Concave shapes in the shapes view.** egui only fills convex polygons, so concave polylines
   (like the star in `hello.json`) show as outlines; rects and ellipses are filled.

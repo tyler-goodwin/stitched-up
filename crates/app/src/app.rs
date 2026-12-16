@@ -862,6 +862,12 @@ impl App {
 
     /// Rotate or mirror the selected objects about the center of their combined bounding box.
     /// Text rotates but can't be mirrored; mirroring leaves it alone (with a message).
+    /// Align or distribute the selected objects (see `edit::arrange`).
+    pub fn arrange_selected(&mut self, how: edit::Arrange) {
+        let all = self.all_selected();
+        edit::arrange(&mut self.project, &all, how);
+    }
+
     pub fn transform_selected(&mut self, t: Transform) {
         let all = self.all_selected();
         let boxes = all

@@ -37,6 +37,17 @@ const TRANSFORMS: [(&str, Transform); 4] = [
     ("Flip vertical", Transform::FlipVertical),
 ];
 
+const ARRANGE: [(&str, edit::Arrange); 8] = [
+    ("Align left", edit::Arrange::AlignLeft),
+    ("Align center", edit::Arrange::AlignCenter),
+    ("Align right", edit::Arrange::AlignRight),
+    ("Align top", edit::Arrange::AlignTop),
+    ("Align middle", edit::Arrange::AlignMiddle),
+    ("Align bottom", edit::Arrange::AlignBottom),
+    ("Distribute horizontally", edit::Arrange::DistributeH),
+    ("Distribute vertically", edit::Arrange::DistributeV),
+];
+
 /// Widget id of the hex color box (so tests can focus it).
 pub const HEX_INPUT_ID: &str = "hex_input";
 
@@ -139,6 +150,16 @@ impl App {
                                 ui.close();
                             }
                         }
+                    });
+                    ui.add_enabled_ui(self.all_selected().len() >= 2, |ui| {
+                        ui.menu_button("Align and distribute", |ui| {
+                            for (label, how) in ARRANGE {
+                                if ui.button(label).clicked() {
+                                    self.arrange_selected(how);
+                                    ui.close();
+                                }
+                            }
+                        });
                     });
                     ui.separator();
                     if ui
@@ -588,6 +609,29 @@ impl App {
                 self.transform_selected(Transform::FlipVertical);
             }
         });
+        let count = self.all_selected().len();
+        if count >= 2 {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Align");
+                for (label, how) in &ARRANGE[..6] {
+                    let short = label.trim_start_matches("Align ");
+                    if ui.button(short).on_hover_text(*label).clicked() {
+                        self.arrange_selected(*how);
+                    }
+                }
+            });
+            ui.add_enabled_ui(count >= 3, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Space evenly");
+                    if ui.button("Across").clicked() {
+                        self.arrange_selected(edit::Arrange::DistributeH);
+                    }
+                    if ui.button("Down").clicked() {
+                        self.arrange_selected(edit::Arrange::DistributeV);
+                    }
+                });
+            });
+        }
     }
 
     fn object_section(&mut self, ui: &mut Ui) {
