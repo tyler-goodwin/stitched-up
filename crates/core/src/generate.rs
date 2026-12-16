@@ -80,7 +80,7 @@ pub fn plan(project: &Project) -> Result<Vec<Block>, Error> {
                 if rings.iter().any(|r| r.pts.len() < 3) {
                     return invalid(i, "a fill needs at least 3 points per outline");
                 }
-                fill(&rings, density_mm, angle_deg, stitch_length_mm)
+                order_runs(fill(&rings, density_mm, angle_deg, stitch_length_mm))
             }
         };
         let mut runs: Vec<Run> = runs
@@ -105,6 +105,38 @@ pub fn plan(project: &Project) -> Result<Vec<Block>, Error> {
         }
     }
     Ok(blocks)
+}
+
+/// Reorder runs so the needle travels less between them: starting from the first run, repeatedly
+/// go to the run whose nearer end is closest to where we are, reversing it if we enter at its end.
+/// Every point is kept; only run order and direction change.
+fn order_runs(mut runs: Vec<Vec<Pt>>) -> Vec<Vec<Pt>> {
+    if runs.len() < 3 {
+        return runs;
+    }
+    let mut out = Vec::with_capacity(runs.len());
+    let mut current = runs.remove(0);
+    loop {
+        let end = *current.last().expect("runs are non-empty");
+        out.push(current);
+        if runs.is_empty() {
+            return out;
+        }
+        let mut best = (0, f64::INFINITY, false);
+        for (i, r) in runs.iter().enumerate() {
+            let (to_start, to_end) = (dist(end, r[0]), dist(end, *r.last().unwrap()));
+            if to_start < best.1 {
+                best = (i, to_start, false);
+            }
+            if to_end < best.1 {
+                best = (i, to_end, true);
+            }
+        }
+        current = runs.swap_remove(best.0);
+        if best.2 {
+            current.reverse();
+        }
+    }
 }
 
 fn rings(index: usize, g: &Geometry) -> Result<Vec<Ring>, Error> {
@@ -428,6 +460,58 @@ mod tests {
                 assert!(!inside(mid, &hole), "stitch {w:?} crosses the hole");
             }
         }
+    }
+
+    fn travel(runs: &[Vec<Pt>]) -> f64 {
+        runs.windows(2)
+            .map(|w| dist(*w[0].last().unwrap(), w[1][0]))
+            .sum()
+    }
+
+    #[test]
+    fn run_ordering_shortens_travel_and_keeps_every_point() {
+        // Runs scattered so that visiting them in the given order zig-zags across the page.
+        let runs: Vec<Vec<Pt>> = [0.0, 50.0, 10.0, 60.0, 20.0, 70.0, 30.0, 80.0]
+            .iter()
+            .map(|&x| vec![[x, 0.0], [x + 5.0, 0.0]])
+            .collect();
+        let ordered = order_runs(runs.clone());
+        assert!(
+            travel(&ordered) < travel(&runs) / 2.0,
+            "{} vs {}",
+            travel(&ordered),
+            travel(&runs)
+        );
+        let key = |r: &Vec<Pt>| {
+            let mut pts = r.clone();
+            pts.sort_by(|a, b| a[0].total_cmp(&b[0]));
+            pts.iter().map(|p| (p[0] * 10.0) as i64).collect::<Vec<_>>()
+        };
+        let (mut a, mut b): (Vec<_>, Vec<_>) = (
+            runs.iter().map(key).collect(),
+            ordered.iter().map(key).collect(),
+        );
+        a.sort();
+        b.sort();
+        assert_eq!(a, b, "same runs, possibly reversed");
+        assert_eq!(ordered[0], runs[0], "the first run stays first");
+    }
+
+    #[test]
+    fn a_run_is_entered_from_its_nearer_end() {
+        let runs = vec![
+            vec![[0.0, 0.0], [10.0, 0.0]],
+            vec![[100.0, 0.0], [20.0, 0.0]], // its far end (20) is closest to us
+            vec![[30.0, 0.0], [40.0, 0.0]],
+        ];
+        let ordered = order_runs(runs);
+        assert_eq!(
+            ordered[1].first(),
+            Some(&[20.0, 0.0]),
+            "reversed to enter at x=20"
+        );
+        // That run now ends at x=100, so the last one is entered at its nearer end, 40.
+        assert_eq!(ordered[2].first(), Some(&[40.0, 0.0]));
     }
 
     #[test]

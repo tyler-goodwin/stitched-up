@@ -33,8 +33,9 @@ Entries are roughly ordered by importance within each section.
   stitch), and no support for two-rail satin (explicit left/right edges).
 - **Underlay.** No underlay (center-run, edge-run, zig-zag) beneath fills or satin.
 - **Pull compensation.** Shapes are not widened to offset fabric pull.
-- **Fill travel.** In concave shapes, rows that can't be chained start a new run and become a
-  jump. Better: travel along the shape's edge under the fill, or reorder rows to minimize jumps.
+- **Fill travel.** Runs within a fill are visited nearest-first, but every break between runs
+  (concave shapes, separate letters) is still a jump. Better: travel along the shape's edge under
+  the fill so no jump or trim is needed, and order whole objects/letters to minimize travel.
 - **Other fill styles.** Only straight, uniform-angle tatami. No contour/spiral fill, no
   gradient or varying angle, no patterned fills, no fill-with-running-outline convenience.
 - **Edge quality for fills.** Row ends sit exactly on the outline with no inset or overlap
