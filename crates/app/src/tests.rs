@@ -1809,9 +1809,8 @@ fn drawing_a_shape_over_another_makes_the_lower_one_sew_less() {
     );
     h.app.project.settings.knockout = false;
     h.app.recompile();
-    assert_eq!(
+    assert!(
         h.app.preview.stats.as_ref().unwrap().stitches > both,
-        true,
         "off sews more"
     );
 }
