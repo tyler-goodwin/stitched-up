@@ -453,7 +453,14 @@ impl App {
         let mut picked = None;
         ui.spacing_mut().item_spacing = vec2(3.0, 3.0);
         ui.horizontal_wrapped(|ui| {
-            for (index, c) in jef::palette::entries() {
+            let (order, neutrals) = edit::palette_display_order();
+            for (n, &index) in order.iter().enumerate() {
+                if n == neutrals {
+                    ui.end_row();
+                }
+                let Some(c) = jef::palette::color(index) else {
+                    continue;
+                };
                 let (r, resp) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
                 ui.painter().rect_filled(r, 3.0, thread_color(index));
                 let chosen = index == shown;

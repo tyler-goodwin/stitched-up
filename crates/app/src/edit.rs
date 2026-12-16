@@ -64,6 +64,49 @@ pub fn hit(project: &Project, p: [f64; 2], tol: f64) -> Option<usize> {
         })
 }
 
+/// Janome palette indices in an order that looks sensible on screen: greys and whites first
+/// (dark to light), then colors grouped into hue bands, dark to light within each band. The
+/// palette's own numbering is arbitrary, so this is for display only. Also returns how many
+/// leading entries are neutrals, so a UI can start a new row after them.
+pub fn palette_display_order() -> (&'static [u8], usize) {
+    use std::sync::OnceLock;
+    static ORDER: OnceLock<(Vec<u8>, usize)> = OnceLock::new();
+    let (order, neutrals) = ORDER.get_or_init(|| {
+        let mut keyed: Vec<(u8, (u8, u32, u32))> = jef::palette::entries()
+            .map(|(index, c)| {
+                let (r, g, b) = (
+                    (c.rgb >> 16) as f64,
+                    ((c.rgb >> 8) & 0xFF) as f64,
+                    (c.rgb & 0xFF) as f64,
+                );
+                let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+                let chroma = max - min;
+                let lightness = ((max + min) / 2.0 * 10.0) as u32;
+                if chroma < 30.0 {
+                    return (index, (0, 0, lightness));
+                }
+                let hue = if max == r {
+                    ((g - b) / chroma).rem_euclid(6.0)
+                } else if max == g {
+                    (b - r) / chroma + 2.0
+                } else {
+                    (r - g) / chroma + 4.0
+                } * 60.0;
+                // Start the wheel a little before red so reds and pinks stay together.
+                let band = (((hue + 15.0) % 360.0) / 24.0) as u32;
+                (index, (1, band, lightness))
+            })
+            .collect();
+        keyed.sort_by_key(|&(index, key)| (key, index));
+        let neutrals = keyed.iter().take_while(|(_, key)| key.0 == 0).count();
+        (
+            keyed.into_iter().map(|(index, _)| index).collect(),
+            neutrals,
+        )
+    });
+    (order, *neutrals)
+}
+
 pub fn default_fill() -> StitchSpec {
     StitchSpec::Fill {
         density_mm: 0.4,
@@ -177,6 +220,27 @@ mod tests {
         );
         assert_eq!(hit(&p, [10.0, 10.0], 0.5), None);
         assert_eq!(hit(&p, [10.0, 0.2], 0.5), Some(0));
+    }
+
+    #[test]
+    fn palette_order_covers_every_color_once_and_puts_neutrals_first() {
+        let (order, neutrals) = palette_display_order();
+        assert!((6..=20).contains(&neutrals), "{neutrals}");
+        let mut sorted = order.to_vec();
+        sorted.sort();
+        assert_eq!(sorted, (1..=78).collect::<Vec<u8>>());
+        let name = |i: u8| jef::palette::color(i).unwrap().name;
+        assert_eq!(name(order[0]), "Black");
+        assert!(order[..12].iter().any(|&i| name(i) == "White"));
+        // Neutrals run dark to light before any chromatic color.
+        let first_chromatic = order
+            .iter()
+            .position(|&i| name(i) == "Red" || name(i) == "Blue")
+            .unwrap();
+        assert!(
+            first_chromatic >= 6,
+            "neutrals should come first, got {first_chromatic}"
+        );
     }
 
     #[test]
