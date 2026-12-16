@@ -1,7 +1,50 @@
-//! A quick SVG rendering of a design, for eyeballing output without a machine.
+//! Renderable views of a design: stitch paths for on-screen display and an SVG
+//! rendering for eyeballing output without a machine.
 
 use jef::{Design, Op, palette};
 use std::fmt::Write;
+
+/// A run of connected stitches in one thread, in millimetres (+y down).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Path {
+    /// Index into [`Design::threads`].
+    pub thread: usize,
+    pub points: Vec<[f64; 2]>,
+}
+
+/// Split a design into connected stitch paths. Jumps, trims and color changes end a
+/// path; paths with a single point are dropped.
+pub fn paths(design: &Design) -> Vec<Path> {
+    let mm = |v: i32| v as f64 / 10.0;
+    let mut out = Vec::new();
+    let (mut thread, mut points) = (0usize, Vec::<[f64; 2]>::new());
+    let mut flush = |points: &mut Vec<[f64; 2]>, thread: usize| {
+        if points.len() > 1 {
+            out.push(Path {
+                thread,
+                points: std::mem::take(points),
+            });
+        }
+        points.clear();
+    };
+    for op in &design.ops {
+        match *op {
+            Op::Stitch { x, y } => points.push([mm(x), mm(y)]),
+            Op::Jump { x, y } => {
+                flush(&mut points, thread);
+                // Start the next path at the jump target so the first stitch connects from there.
+                points.push([mm(x), mm(y)]);
+            }
+            Op::Trim => flush(&mut points, thread),
+            Op::ColorChange => {
+                flush(&mut points, thread);
+                thread += 1;
+            }
+        }
+    }
+    flush(&mut points, thread);
+    out
+}
 
 /// Render stitches as colored polylines (1 unit = 1 mm). Jumps are not drawn.
 pub fn svg(design: &Design) -> String {
@@ -23,46 +66,49 @@ pub fn svg(design: &Design) -> String {
         (w * 6.0).round(),
         (h * 6.0).round()
     );
-
-    let color_of = |thread: usize| {
+    for path in paths(design) {
         let rgb = design
             .threads
-            .get(thread)
+            .get(path.thread)
             .and_then(|&t| palette::color(t))
             .map_or(0, |c| c.rgb);
-        format!("#{rgb:06x}")
-    };
-    let flush = |out: &mut String, d: &mut String, thread: usize| {
-        if !d.is_empty() {
-            let _ = writeln!(
-                out,
-                "<path d=\"{d}\" stroke=\"{}\" stroke-width=\"0.25\" stroke-linecap=\"round\" stroke-linejoin=\"round\" fill=\"none\"/>",
-                color_of(thread)
-            );
-            d.clear();
+        let mut d = String::new();
+        for (i, p) in path.points.iter().enumerate() {
+            let _ = write!(d, "{}{} {} ", if i == 0 { 'M' } else { 'L' }, p[0], p[1]);
         }
-    };
-
-    let (mut thread, mut d) = (0usize, String::new());
-    for op in &design.ops {
-        match *op {
-            Op::Stitch { x, y } => {
-                let cmd = if d.is_empty() { 'M' } else { 'L' };
-                let _ = write!(d, "{cmd}{} {} ", mm(x), mm(y));
-            }
-            Op::Jump { x, y } => {
-                flush(&mut out, &mut d, thread);
-                // Start the next path at the jump target so the first stitch connects from there.
-                let _ = write!(d, "M{} {} ", mm(x), mm(y));
-            }
-            Op::Trim => flush(&mut out, &mut d, thread),
-            Op::ColorChange => {
-                flush(&mut out, &mut d, thread);
-                thread += 1;
-            }
-        }
+        let _ = writeln!(
+            out,
+            "<path d=\"{d}\" stroke=\"#{rgb:06x}\" stroke-width=\"0.25\" stroke-linecap=\"round\" stroke-linejoin=\"round\" fill=\"none\"/>"
+        );
     }
-    flush(&mut out, &mut d, thread);
     out.push_str("</svg>\n");
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paths_split_on_jumps_and_color_changes() {
+        let d = Design {
+            threads: vec![1, 2],
+            ops: vec![
+                Op::Jump { x: 0, y: 0 },
+                Op::Stitch { x: 0, y: 0 },
+                Op::Stitch { x: 10, y: 0 },
+                Op::Jump { x: 50, y: 0 },
+                Op::Stitch { x: 50, y: 0 },
+                Op::Stitch { x: 60, y: 10 },
+                Op::ColorChange,
+                Op::Jump { x: 0, y: 20 },
+                Op::Stitch { x: 0, y: 20 },
+                Op::Stitch { x: 10, y: 20 },
+            ],
+        };
+        let p = paths(&d);
+        assert_eq!(p.len(), 3);
+        assert_eq!(p.iter().map(|p| p.thread).collect::<Vec<_>>(), [0, 0, 1]);
+        assert_eq!(p[1].points, vec![[5.0, 0.0], [5.0, 0.0], [6.0, 1.0]]);
+    }
 }

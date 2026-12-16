@@ -91,17 +91,13 @@ pub fn plan(project: &Project) -> Result<Vec<Block>, Error> {
 fn rings(index: usize, g: &Geometry) -> Result<Vec<Ring>, Error> {
     let finite = |vals: &[f64]| vals.iter().all(|v| v.is_finite());
     match g {
-        Geometry::Polyline { points, closed } => {
+        Geometry::Polyline { points, .. } => {
             if points.len() < 2 {
                 return invalid(index, "a polyline needs at least 2 points");
             }
             if !points.iter().all(|p| finite(p)) {
                 return invalid(index, "polyline has a non-finite coordinate");
             }
-            Ok(vec![Ring {
-                pts: points.clone(),
-                closed: *closed,
-            }])
         }
         &Geometry::Rect {
             x,
@@ -112,30 +108,15 @@ fn rings(index: usize, g: &Geometry) -> Result<Vec<Ring>, Error> {
             if !finite(&[x, y, width, height]) || !(width > 0.0) || !(height > 0.0) {
                 return invalid(index, "rect needs a positive width and height");
             }
-            let pts = vec![
-                [x, y],
-                [x + width, y],
-                [x + width, y + height],
-                [x, y + height],
-            ];
-            Ok(vec![Ring { pts, closed: true }])
         }
         &Geometry::Ellipse { cx, cy, rx, ry } => {
             if !finite(&[cx, cy, rx, ry]) || !(rx > 0.0) || !(ry > 0.0) {
                 return invalid(index, "ellipse needs positive radii");
             }
-            // Roughly one vertex per millimetre of circumference, which keeps the
-            // flattening error well under a tenth of a millimetre for typical sizes.
-            let n = ((std::f64::consts::TAU * rx.max(ry)).ceil() as usize).clamp(24, 720);
-            let pts = (0..n)
-                .map(|k| {
-                    let t = std::f64::consts::TAU * k as f64 / n as f64;
-                    [cx + rx * t.cos(), cy + ry * t.sin()]
-                })
-                .collect();
-            Ok(vec![Ring { pts, closed: true }])
         }
     }
+    let (pts, closed) = g.to_points();
+    Ok(vec![Ring { pts, closed }])
 }
 
 fn dist(a: Pt, b: Pt) -> f64 {
@@ -264,7 +245,9 @@ fn fill(rings: &[Ring], density: f64, angle_deg: f64, stitch_len: f64) -> Vec<Ve
         }
         xs.sort_by(f64::total_cmp);
         let ivs = xs
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .filter(|c| c[1] - c[0] > 0.05)
             .map(|c| Interval {
                 a: c[0],

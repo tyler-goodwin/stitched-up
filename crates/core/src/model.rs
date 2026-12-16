@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const CURRENT_VERSION: u32 = 1;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Project {
     #[serde(default = "current_version")]
@@ -65,7 +65,7 @@ impl From<HoopSpec> for jef::Hoop {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
     /// Emit a thread trim before long jumps.
@@ -86,7 +86,7 @@ impl Default for Settings {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Object {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -97,7 +97,7 @@ pub struct Object {
 }
 
 /// Shapes, in millimetres.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Geometry {
     Polyline {
@@ -120,7 +120,75 @@ pub enum Geometry {
     },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+impl Geometry {
+    /// The shape as a polyline, plus whether it closes back on itself. Ellipses are
+    /// flattened. Does not validate: callers that sew the shape should check sizes first.
+    pub fn to_points(&self) -> (Vec<[f64; 2]>, bool) {
+        match self {
+            Geometry::Polyline { points, closed } => (points.clone(), *closed),
+            &Geometry::Rect {
+                x,
+                y,
+                width,
+                height,
+            } => (
+                vec![
+                    [x, y],
+                    [x + width, y],
+                    [x + width, y + height],
+                    [x, y + height],
+                ],
+                true,
+            ),
+            &Geometry::Ellipse { cx, cy, rx, ry } => {
+                // Roughly one vertex per millimetre of circumference, which keeps the
+                // flattening error well under a tenth of a millimetre for typical sizes.
+                let r = rx.max(ry).abs();
+                let n = ((std::f64::consts::TAU * r).ceil() as usize).clamp(24, 720);
+                let pts = (0..n)
+                    .map(|k| {
+                        let t = std::f64::consts::TAU * k as f64 / n as f64;
+                        [cx + rx * t.cos(), cy + ry * t.sin()]
+                    })
+                    .collect();
+                (pts, true)
+            }
+        }
+    }
+
+    pub fn translate(&mut self, dx: f64, dy: f64) {
+        match self {
+            Geometry::Polyline { points, .. } => {
+                for p in points {
+                    p[0] += dx;
+                    p[1] += dy;
+                }
+            }
+            Geometry::Rect { x, y, .. } => {
+                *x += dx;
+                *y += dy;
+            }
+            Geometry::Ellipse { cx, cy, .. } => {
+                *cx += dx;
+                *cy += dy;
+            }
+        }
+    }
+
+    /// Bounding box as `(min, max)`, or `None` for an empty polyline.
+    pub fn bounds(&self) -> Option<([f64; 2], [f64; 2])> {
+        let (pts, _) = self.to_points();
+        let first = *pts.first()?;
+        Some(pts.iter().fold((first, first), |(lo, hi), p| {
+            (
+                [lo[0].min(p[0]), lo[1].min(p[1])],
+                [hi[0].max(p[0]), hi[1].max(p[1])],
+            )
+        }))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum StitchSpec {
     /// A line of evenly spaced stitches along the outline or path.
@@ -158,7 +226,7 @@ fn default_fill_length() -> f64 {
 
 /// Either `"#rrggbb"` (snapped to the nearest Janome thread) or `{"jef": 10}`
 /// to pick a palette index directly.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ColorSpec {
     Hex(String),
@@ -200,6 +268,33 @@ mod tests {
         assert_eq!(ColorSpec::Jef { jef: 12 }.resolve().unwrap(), 12);
         assert!(ColorSpec::Jef { jef: 0 }.resolve().is_err());
         assert!(ColorSpec::Hex("red".into()).resolve().is_err());
+    }
+
+    #[test]
+    fn geometry_helpers() {
+        let mut g = Geometry::Rect {
+            x: 1.0,
+            y: 2.0,
+            width: 3.0,
+            height: 4.0,
+        };
+        assert_eq!(g.bounds(), Some(([1.0, 2.0], [4.0, 6.0])));
+        g.translate(10.0, -2.0);
+        assert_eq!(g.bounds(), Some(([11.0, 0.0], [14.0, 4.0])));
+        let e = Geometry::Ellipse {
+            cx: 0.0,
+            cy: 0.0,
+            rx: 5.0,
+            ry: 2.0,
+        };
+        let (lo, hi) = e.bounds().unwrap();
+        assert!((hi[0] - 5.0).abs() < 1e-9 && (lo[0] + 5.0).abs() < 0.1);
+        assert!(e.to_points().1);
+        let empty = Geometry::Polyline {
+            points: vec![],
+            closed: false,
+        };
+        assert_eq!(empty.bounds(), None);
     }
 
     #[test]
