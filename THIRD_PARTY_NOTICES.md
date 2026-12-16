@@ -33,5 +33,16 @@ pyembroidery is distributed under the MIT License:
     OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
     SOFTWARE.
 
+## DejaVu fonts
+
+`crates/core/assets/fonts/` contains DejaVu Sans, DejaVu Sans Bold and DejaVu Serif Bold
+(release 2.37), used for text objects. They are derived from Bitstream Vera and are free to
+redistribute under the license in `crates/core/assets/fonts/LICENSE-DejaVu.txt`, which must
+accompany them. The fonts are not renamed or modified.
+
+## ttf-parser
+
+Glyph outlines are read with the `ttf-parser` crate (MIT or Apache-2.0).
+
 "Janome" and "JEF" are trademarks of their respective owners. This project is
 not affiliated with or endorsed by Janome.

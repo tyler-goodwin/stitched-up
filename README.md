@@ -3,8 +3,8 @@
 Design embroidery for Janome machines. Describe a design in JSON, get a `.jef` file you can
 copy to a USB stick.
 
-Status: early. The core library, CLI and a basic desktop editor work. There is no text support
-yet, and output has not been sewn on a real machine.
+Status: early. The core library, CLI and a basic desktop editor work. Text is filled or outlined
+only (no satin lettering yet), and output has not been sewn on a real machine.
 
 ## Desktop editor
 
@@ -12,7 +12,7 @@ yet, and output has not been sewn on a real machine.
 cargo run -p stitched-up-app -- examples/hello.json
 ```
 
-Draw rectangles, ellipses and polylines, pick a stitch type (running, satin, fill) and a
+Draw rectangles, ellipses, polylines and text, pick a stitch type (running, satin, fill) and a
 Janome thread color for each, and see the stitches rendered live. Save projects as JSON and
 export a `.jef` from the File menu. Scroll to zoom, middle- or right-drag (or drag empty space
 with the Select tool) to pan, Ctrl+Z / Ctrl+Y to undo and redo.
@@ -46,12 +46,16 @@ Projects are JSON. Units are millimetres, origin at the hoop center, +y pointing
 }
 ```
 
+Text is laid out from bundled fonts (`sans`, `sans_bold`, `serif_bold`); `height_mm` is the height of
+capital letters and `x`, `y` is the start of the first baseline. Fill it for bold lettering (about
+5 mm tall or more) or use a running stitch for an outline. See `examples/text.json`.
+
 Objects are sewn in order. Consecutive objects of the same color share a thread.
 
 | | Options |
 |---|---|
 | `hoop` | `110x110` (default), `50x50`, `140x200`, `126x110`, `200x200` |
-| `geometry` | `polyline` (`points`, `closed`), `rect` (`x`, `y`, `width`, `height`), `ellipse` (`cx`, `cy`, `rx`, `ry`) |
+| `geometry` | `polyline` (`points`, `closed`), `rect` (`x`, `y`, `width`, `height`), `ellipse` (`cx`, `cy`, `rx`, `ry`), `text` (`text`, `x`, `y`, `height_mm`, `font`, `align`, `letter_spacing_mm`) |
 | `stitch` | `running` (`length_mm`), `satin` (`width_mm`, `density_mm`), `fill` (`density_mm`, `angle_deg`, `stitch_length_mm`) |
 | `color` | `"#rrggbb"`, snapped to the nearest Janome thread, or `{"jef": 10}` for a palette index (1-78) |
 | `settings` | `lock_stitches` (default on), `trim_jumps`, `trim_threshold_mm`, `max_stitch_mm` |

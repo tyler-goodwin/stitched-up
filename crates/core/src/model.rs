@@ -1,6 +1,7 @@
 //! The project file format (JSON).
 
 use crate::Error;
+use crate::text::{Align, Font, TextSpec};
 use serde::{Deserialize, Serialize};
 
 pub const CURRENT_VERSION: u32 = 1;
@@ -122,9 +123,52 @@ pub enum Geometry {
         rx: f64,
         ry: f64,
     },
+    /// Text drawn from glyph outlines. `x`, `y` is where the first baseline starts (its left
+    /// end, center or right end depending on `align`); `height_mm` is the height of capitals.
+    /// Lines are separated by newline characters.
+    Text {
+        text: String,
+        x: f64,
+        y: f64,
+        height_mm: f64,
+        #[serde(default)]
+        font: Font,
+        #[serde(default)]
+        align: Align,
+        #[serde(default)]
+        letter_spacing_mm: f64,
+    },
 }
 
 impl Geometry {
+    /// Every outline of the shape: one for simple shapes, one per glyph contour for text
+    /// (holes included, so fill them with the even-odd rule).
+    pub fn rings(&self) -> Vec<(Vec<[f64; 2]>, bool)> {
+        match self {
+            Geometry::Text {
+                text,
+                x,
+                y,
+                height_mm,
+                font,
+                align,
+                letter_spacing_mm,
+            } => crate::text::layout(&TextSpec {
+                text,
+                x: *x,
+                y: *y,
+                height_mm: *height_mm,
+                font: *font,
+                align: *align,
+                letter_spacing_mm: *letter_spacing_mm,
+            })
+            .into_iter()
+            .map(|c| (c, true))
+            .collect(),
+            _ => vec![self.to_points()],
+        }
+    }
+
     /// The shape as a polyline, plus whether it closes back on itself. Ellipses are
     /// flattened. Does not validate: callers that sew the shape should check sizes first.
     pub fn to_points(&self) -> (Vec<[f64; 2]>, bool) {
@@ -157,6 +201,20 @@ impl Geometry {
                     .collect();
                 (pts, true)
             }
+            // The ink bounding box: enough for hit-testing and selection.
+            Geometry::Text { .. } => {
+                let rings = self.rings();
+                let mut pts = rings.iter().flat_map(|(r, _)| r.iter());
+                let Some(first) = pts.next() else {
+                    return (Vec::new(), true);
+                };
+                let (mut lo, mut hi) = (*first, *first);
+                for p in pts {
+                    lo = [lo[0].min(p[0]), lo[1].min(p[1])];
+                    hi = [hi[0].max(p[0]), hi[1].max(p[1])];
+                }
+                (vec![lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]], true)
+            }
         }
     }
 
@@ -175,6 +233,10 @@ impl Geometry {
             Geometry::Ellipse { cx, cy, .. } => {
                 *cx += dx;
                 *cy += dy;
+            }
+            Geometry::Text { x, y, .. } => {
+                *x += dx;
+                *y += dy;
             }
         }
     }
@@ -299,6 +361,36 @@ mod tests {
             closed: false,
         };
         assert_eq!(empty.bounds(), None);
+    }
+
+    #[test]
+    fn text_objects_round_trip_with_defaults() {
+        let json = r##"{"objects":[{"geometry":{"type":"text","text":"Hi\nthere","x":1,"y":2,"height_mm":8},
+            "stitch":{"type":"fill"},"color":"#000000"}]}"##;
+        let p = Project::from_json(json).unwrap();
+        match &p.objects[0].geometry {
+            Geometry::Text {
+                text,
+                font,
+                align,
+                letter_spacing_mm,
+                ..
+            } => {
+                assert_eq!(
+                    text,
+                    "Hi
+there"
+                );
+                assert_eq!(*font, Font::SansBold);
+                assert_eq!(*align, Align::Left);
+                assert_eq!(*letter_spacing_mm, 0.0);
+            }
+            g => panic!("{g:?}"),
+        }
+        let again = Project::from_json(&p.to_json().unwrap()).unwrap();
+        assert_eq!(again.objects[0].geometry, p.objects[0].geometry);
+        let (lo, hi) = p.objects[0].geometry.bounds().unwrap();
+        assert!(hi[0] > lo[0] && hi[1] > lo[1]);
     }
 
     #[test]

@@ -13,6 +13,7 @@ pub enum Tool {
     Rect,
     Ellipse,
     Polyline,
+    Text,
 }
 
 /// An action that would discard unsaved changes, held until the user confirms.
@@ -531,6 +532,19 @@ impl App {
             .push(edit::new_object(geometry, self.color));
         self.selected = Some(self.project.objects.len() - 1);
         self.tool = Tool::Select;
+    }
+
+    /// Place a new text object whose first baseline starts at `at`.
+    pub fn add_text_at(&mut self, at: [f64; 2]) {
+        self.add_object(stitched_up_core::model::Geometry::Text {
+            text: "Text".into(),
+            x: at[0],
+            y: at[1],
+            height_mm: 10.0,
+            font: Default::default(),
+            align: Default::default(),
+            letter_spacing_mm: 0.0,
+        });
     }
 
     pub fn finish_polyline(&mut self) {

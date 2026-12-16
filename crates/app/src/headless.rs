@@ -305,6 +305,26 @@ mod tests {
     }
 
     #[test]
+    fn renders_text_objects_as_stitches() {
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/text.json");
+        let mut app = App::from_args(Args {
+            file: Some(path),
+            ..Default::default()
+        });
+        let img = render(&mut app, 1360, 860);
+        assert!(
+            count(&img, |c| c[2] > 100 && c[0] < 40 && c[1] < 70) > 1_500,
+            "blue filled letters"
+        );
+        assert!(
+            count(&img, |c| c[0] > 230 && c[1] < 40 && c[2] < 40) > 150,
+            "red letters"
+        );
+        assert!(app.preview.error.is_none(), "{:?}", app.preview.error);
+    }
+
+    #[test]
     fn panels_contain_text() {
         let mut app = app_with_example();
         let img = render(&mut app, 1360, 860);

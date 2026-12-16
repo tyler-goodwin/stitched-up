@@ -15,6 +15,7 @@ mod error;
 pub mod generate;
 pub mod model;
 pub mod preview;
+pub mod text;
 
 pub use compile::{Compiled, Stats, compile};
 pub use error::Error;

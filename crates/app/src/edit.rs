@@ -147,10 +147,21 @@ pub fn label(obj: &Object) -> String {
     {
         return id.clone();
     }
+    if let Geometry::Text { text, .. } = &obj.geometry {
+        let first = text.lines().next().unwrap_or("");
+        let short: String = first.chars().take(16).collect();
+        let dots = if first.chars().count() > 16 {
+            "..."
+        } else {
+            ""
+        };
+        return format!("Text \"{short}{dots}\"");
+    }
     let shape = match obj.geometry {
         Geometry::Polyline { .. } => "Polyline",
         Geometry::Rect { .. } => "Rectangle",
         Geometry::Ellipse { .. } => "Ellipse",
+        Geometry::Text { .. } => unreachable!("handled above"),
     };
     let stitch = match obj.stitch {
         StitchSpec::Running { .. } => "running",

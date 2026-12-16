@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "name": "text",
+  "hoop": "110x110",
+  "objects": [
+    {
+      "id": "outlined",
+      "geometry": { "type": "text", "text": "running outline", "x": 0, "y": -22, "height_mm": 7, "font": "sans", "align": "center" },
+      "stitch": { "type": "running", "length_mm": 1.5 },
+      "color": "#000000"
+    },
+    {
+      "id": "title",
+      "geometry": { "type": "text", "text": "Stitched", "x": 0, "y": 0, "height_mm": 14, "align": "center" },
+      "stitch": { "type": "fill", "density_mm": 0.4, "angle_deg": 0 },
+      "color": "#0b2f84"
+    },
+    {
+      "id": "subtitle",
+      "geometry": { "type": "text", "text": "Up!", "x": 0, "y": 22, "height_mm": 10, "font": "serif_bold", "align": "center", "letter_spacing_mm": 1.0 },
+      "stitch": { "type": "fill", "density_mm": 0.4, "angle_deg": 45 },
+      "color": { "jef": 10 }
+    }
+  ]
+}

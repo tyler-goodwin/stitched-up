@@ -1,6 +1,7 @@
 //! Turns stitch runs into a machine-level [`jef::Design`].
 
 use crate::generate::{Pt, plan};
+use crate::model::{Geometry, StitchSpec};
 use crate::{Error, Project};
 use jef::{Design, Op};
 
@@ -35,6 +36,9 @@ impl Compiled {
         )?)
     }
 }
+
+/// Filled letters smaller than this tend to sew poorly (strokes are only a few rows wide).
+const MIN_FILLED_TEXT_MM: f64 = 4.0;
 
 /// Machine units per millimetre.
 const UNITS: f64 = 10.0;
@@ -165,6 +169,18 @@ pub fn compile(project: &Project) -> Result<Compiled, Error> {
             "design ({w:.1} x {h:.1} mm, spanning x {:.1}..{:.1}, y {:.1}..{:.1}) does not fit the {hw}x{hh} mm hoop centered on the origin",
             min_x as f64 / UNITS, max_x as f64 / UNITS, min_y as f64 / UNITS, max_y as f64 / UNITS
         ));
+    }
+    for (i, obj) in project.objects.iter().enumerate() {
+        if let (Geometry::Text { height_mm, .. }, StitchSpec::Fill { .. }) =
+            (&obj.geometry, &obj.stitch)
+        {
+            if *height_mm < MIN_FILLED_TEXT_MM {
+                warnings.push(format!(
+                    "object {}: filled text under {MIN_FILLED_TEXT_MM} mm tall rarely sews cleanly; use a taller size or a running stitch outline",
+                    i + 1
+                ));
+            }
+        }
     }
     let stats = Stats {
         stitches: design.stitch_count(),
@@ -305,6 +321,106 @@ mod tests {
         assert_eq!(ops[trim + 2], Op::Stitch { x: 300, y: 0 });
         assert_eq!(ops[trim + 3], Op::Stitch { x: 308, y: 0 });
         assert_eq!(ops[trim + 4], Op::Stitch { x: 300, y: 0 });
+    }
+
+    fn text_project(text: &str, height: f64, stitch: &str) -> Project {
+        Project::from_json(&format!(
+            r##"{{"objects":[{{"geometry":{{"type":"text","text":{text:?},"x":-20,"y":5,"height_mm":{height}}},"stitch":{stitch},"color":"#000000"}}]}}"##
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn text_compiles_to_stitches_inside_its_outline() {
+        let p = text_project("Hi", 12.0, r#"{"type":"fill"}"#);
+        let c = compile(&p).unwrap();
+        assert!(c.stats.stitches > 150, "{}", c.stats.stitches);
+        assert!(c.warnings.is_empty(), "{:?}", c.warnings);
+        // 12 mm caps on a baseline at y=5: ink spans y -7..5 (in 0.1 mm units: -70..50).
+        let (_, min_y, _, max_y) = c.design.bounds().unwrap();
+        assert!(
+            min_y >= -75 && max_y <= 55 && max_y > 40,
+            "y range {min_y}..{max_y}"
+        );
+    }
+
+    #[test]
+    fn the_hole_in_an_o_is_not_sewn_across() {
+        let p = text_project("O", 20.0, r#"{"type":"fill","density_mm":0.5}"#);
+        let rings = match &p.objects[0].geometry {
+            crate::model::Geometry::Text { .. } => p.objects[0].geometry.rings(),
+            _ => unreachable!(),
+        };
+        // The counter is the smaller of the two contours (their order isn't guaranteed).
+        let area = |r: &Vec<[f64; 2]>| {
+            (0..r.len())
+                .map(|i| r[i][0] * r[(i + 1) % r.len()][1] - r[(i + 1) % r.len()][0] * r[i][1])
+                .sum::<f64>()
+                .abs()
+                / 2.0
+        };
+        assert_eq!(rings.len(), 2);
+        let hole = if area(&rings[0].0) < area(&rings[1].0) {
+            &rings[0].0
+        } else {
+            &rings[1].0
+        };
+        // A stitch "crosses" the counter if its midpoint is inside the hole by a clear margin.
+        // Connecting stitches between rows may clip the curved edge by a hair; that is fine.
+        let crosses = |q: [f64; 2]| {
+            let mut inside = false;
+            let mut nearest = f64::INFINITY;
+            for i in 0..hole.len() {
+                let (a, b) = (hole[i], hole[(i + 1) % hole.len()]);
+                if (a[1] > q[1]) != (b[1] > q[1])
+                    && q[0] < a[0] + (q[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1])
+                {
+                    inside = !inside;
+                }
+                let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+                let t = (((q[0] - a[0]) * dx + (q[1] - a[1]) * dy) / (dx * dx + dy * dy))
+                    .clamp(0.0, 1.0);
+                nearest = nearest.min((q[0] - a[0] - t * dx).hypot(q[1] - a[1] - t * dy));
+            }
+            inside && nearest > 0.4
+        };
+        let ops = compile(&p).unwrap().design.ops;
+        let mut prev: Option<(i32, i32)> = None;
+        let mut checked = 0;
+        for op in &ops {
+            match *op {
+                Op::Stitch { x, y } => {
+                    if let Some(a) = prev {
+                        let mid = [(a.0 + x) as f64 / 20.0, (a.1 + y) as f64 / 20.0];
+                        assert!(
+                            !crosses(mid),
+                            "stitch {a:?} -> ({x},{y}) crosses the counter"
+                        );
+                        checked += 1;
+                    }
+                    prev = Some((x, y));
+                }
+                _ => prev = None,
+            }
+        }
+        assert!(checked > 200);
+    }
+
+    #[test]
+    fn small_filled_text_is_flagged_and_bad_text_is_rejected() {
+        let tiny = compile(&text_project("Hi", 3.0, r#"{"type":"fill"}"#)).unwrap();
+        assert_eq!(tiny.warnings.len(), 1);
+        assert!(tiny.warnings[0].contains("rarely sews cleanly"));
+        let outline = compile(&text_project("Hi", 3.0, r#"{"type":"running"}"#)).unwrap();
+        assert!(outline.warnings.is_empty());
+        assert!(matches!(
+            compile(&text_project("   ", 10.0, r#"{"type":"fill"}"#)),
+            Err(Error::Invalid(_))
+        ));
+        assert!(matches!(
+            compile(&text_project("Hi", 0.0, r#"{"type":"fill"}"#)),
+            Err(Error::Invalid(_))
+        ));
     }
 
     #[test]

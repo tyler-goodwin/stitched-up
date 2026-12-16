@@ -133,9 +133,31 @@ fn rings(index: usize, g: &Geometry) -> Result<Vec<Ring>, Error> {
                 return invalid(index, "ellipse needs positive radii");
             }
         }
+        Geometry::Text {
+            text,
+            x,
+            y,
+            height_mm,
+            letter_spacing_mm,
+            ..
+        } => {
+            if !finite(&[*x, *y, *height_mm, *letter_spacing_mm]) || !(*height_mm > 0.0) {
+                return invalid(index, "text needs a positive height_mm");
+            }
+            if text.trim().is_empty() {
+                return invalid(index, "text is empty");
+            }
+        }
     }
-    let (pts, closed) = g.to_points();
-    Ok(vec![Ring { pts, closed }])
+    let rings: Vec<Ring> = g
+        .rings()
+        .into_iter()
+        .map(|(pts, closed)| Ring { pts, closed })
+        .collect();
+    if rings.is_empty() {
+        return invalid(index, "the text has no drawable characters");
+    }
+    Ok(rings)
 }
 
 fn dist(a: Pt, b: Pt) -> f64 {

@@ -77,7 +77,7 @@ impl App {
                     None => Drag::Pan,
                 },
                 Tool::Rect | Tool::Ellipse => Drag::Create { start: w },
-                Tool::Polyline => Drag::None,
+                Tool::Polyline | Tool::Text => Drag::None,
             };
         }
 
@@ -111,6 +111,7 @@ impl App {
             match self.tool {
                 Tool::Select => self.selected = edit::hit(&self.project, w, tol),
                 Tool::Polyline => self.pending.push(w),
+                Tool::Text => self.add_text_at(w),
                 _ => {}
             }
         }
@@ -248,34 +249,38 @@ impl App {
         let alpha = if self.mode == ViewMode::Both { 90 } else { 255 };
         for obj in &self.project.objects {
             let color = with_alpha(thread_color(obj.color.resolve().unwrap_or(1)), alpha);
-            let (mut pts, closed) = self.outline_screen(rect, &obj.geometry);
-            if pts.len() < 2 {
-                continue;
-            }
             let convex = matches!(
                 obj.geometry,
                 Geometry::Rect { .. } | Geometry::Ellipse { .. }
             );
-            match obj.stitch {
-                StitchSpec::Fill { .. } if convex => {
-                    painter.add(Shape::convex_polygon(
-                        pts,
-                        with_alpha(color, alpha / 2),
-                        Stroke::new(1.5, color),
-                    ));
+            // Text has one ring per glyph contour; everything else has a single ring.
+            for (pts, closed) in obj.geometry.rings() {
+                let mut pts: Vec<Pos2> =
+                    pts.iter().map(|&p| self.view.to_screen(rect, p)).collect();
+                if pts.len() < 2 {
+                    continue;
                 }
-                StitchSpec::Satin { width_mm, .. } => {
-                    if closed {
-                        pts.push(pts[0]);
+                match obj.stitch {
+                    StitchSpec::Fill { .. } if convex => {
+                        painter.add(Shape::convex_polygon(
+                            pts,
+                            with_alpha(color, alpha / 2),
+                            Stroke::new(1.5, color),
+                        ));
                     }
-                    let w = (width_mm * self.view.zoom) as f32;
-                    painter.add(Shape::line(pts, Stroke::new(w.max(1.5), color)));
-                }
-                _ => {
-                    if closed {
-                        pts.push(pts[0]);
+                    StitchSpec::Satin { width_mm, .. } => {
+                        if closed {
+                            pts.push(pts[0]);
+                        }
+                        let w = (width_mm * self.view.zoom) as f32;
+                        painter.add(Shape::line(pts, Stroke::new(w.max(1.5), color)));
                     }
-                    painter.add(Shape::line(pts, Stroke::new(1.5, color)));
+                    _ => {
+                        if closed {
+                            pts.push(pts[0]);
+                        }
+                        painter.add(Shape::line(pts, Stroke::new(1.5, color)));
+                    }
                 }
             }
         }

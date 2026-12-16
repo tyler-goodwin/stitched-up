@@ -21,9 +21,13 @@ Entries are roughly ordered by importance within each section.
 
 ## Stitch generation
 
-- **Text.** No text objects at all. Planned order: single-line (Hershey-style) fonts as
-  running stitch; then TTF/OTF glyph outlines as fill; then glyph strokes converted to satin
-  columns (the hard one). Needs a text object in the JSON model (content, font, size, spacing).
+- **Text beyond fill and outline.** Text objects are laid out from glyph outlines and can be
+  filled or outlined (running stitch). Missing: satin lettering (converting glyph strokes to
+  satin columns, the way good small lettering is done), single-line/skeleton fonts for small
+  text (filled letters under about 4 mm tall get a warning), kerning and complex-script shaping,
+  more fonts or user-supplied fonts (only three bundled DejaVu faces; the project stores the font
+  by name, not the font data), text on a path, and underline/outline effects. Filled text also
+  inherits the generic fill gaps below (jumps between letters, no underlay).
 - **Satin quality.** Normals jump at sharp corners (visible kink), there is no handling of
   closed paths' seam, no width limit (wide satins should split or switch to a different
   stitch), and no support for two-rail satin (explicit left/right edges).
@@ -68,7 +72,6 @@ JEF export, and asks before discarding unsaved changes. Missing:
 - **Canvas editing tools.** No resize/rotate handles, no dragging individual polyline points
   (points are editable only numerically in the inspector), no snapping, no multi-select, no
   copy/paste, no groups.
-- **Text tool** (see Stitch generation).
 - **Concave shapes in the shapes view.** egui only fills convex polygons, so concave polylines
   (like the star in `hello.json`) show as outlines; rects and ellipses are filled.
 - **Stitch preview performance.** Stitches are drawn as immediate-mode lines with only

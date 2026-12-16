@@ -8,6 +8,7 @@ use eframe::egui::{
     vec2,
 };
 use stitched_up_core::model::{ColorSpec, Geometry, HoopSpec, StitchSpec};
+use stitched_up_core::text::{Align, Font};
 
 fn mm(ui: &mut Ui, label: &str, value: &mut f64) {
     ui.label(label);
@@ -115,6 +116,9 @@ impl App {
             Tool::Select => None,
             Tool::Rect => Some("Rectangle: drag on the canvas to draw. Esc to cancel.".into()),
             Tool::Ellipse => Some("Ellipse: drag on the canvas to draw. Esc to cancel.".into()),
+            Tool::Text => Some(
+                "Text: click where the text should start (its baseline). Esc to cancel.".into(),
+            ),
             Tool::Polyline => Some(match self.pending.len() {
                 0 => "Polyline: click to place the first point. Esc to cancel.".into(),
                 1 => {
@@ -227,6 +231,7 @@ impl App {
                     ui.selectable_value(&mut self.tool, Tool::Rect, "Rectangle");
                     ui.selectable_value(&mut self.tool, Tool::Ellipse, "Ellipse");
                     ui.selectable_value(&mut self.tool, Tool::Polyline, "Polyline");
+                    ui.selectable_value(&mut self.tool, Tool::Text, "Text");
                 });
                 if self.tool != before {
                     self.pending.clear();
@@ -235,6 +240,7 @@ impl App {
                     RichText::new(match self.tool {
                         Tool::Select => "Click to select, drag to move.",
                         Tool::Rect | Tool::Ellipse => "Drag on the canvas.",
+                        Tool::Text => "Click where the text should start.",
                         Tool::Polyline => {
                             "Click points; double-click or Enter to finish, Esc to cancel."
                         }
@@ -398,6 +404,50 @@ impl App {
                     mm(ui, "Center Y", cy);
                     mm_range(ui, "Radius X", rx, 0.5, 500.0);
                     mm_range(ui, "Radius Y", ry, 0.5, 500.0);
+                }
+                Geometry::Text {
+                    text,
+                    x,
+                    y,
+                    height_mm,
+                    font,
+                    align,
+                    letter_spacing_mm,
+                } => {
+                    ui.label("Text");
+                    ui.add(
+                        egui::TextEdit::multiline(text)
+                            .desired_rows(2)
+                            .desired_width(170.0),
+                    );
+                    ui.end_row();
+                    ui.label("Font");
+                    let font_name = Font::ALL.iter().find(|f| f.0 == *font).map_or("", |f| f.1);
+                    egui::ComboBox::from_id_salt("font")
+                        .selected_text(font_name)
+                        .show_ui(ui, |ui| {
+                            for (f, name) in Font::ALL {
+                                ui.selectable_value(font, f, name);
+                            }
+                        });
+                    ui.end_row();
+                    ui.label("Align");
+                    let align_name = Align::ALL
+                        .iter()
+                        .find(|a| a.0 == *align)
+                        .map_or("", |a| a.1);
+                    egui::ComboBox::from_id_salt("align")
+                        .selected_text(align_name)
+                        .show_ui(ui, |ui| {
+                            for (a, name) in Align::ALL {
+                                ui.selectable_value(align, a, name);
+                            }
+                        });
+                    ui.end_row();
+                    mm_range(ui, "Cap height", height_mm, 1.0, 300.0);
+                    mm_range(ui, "Letter spacing", letter_spacing_mm, -5.0, 50.0);
+                    mm(ui, "Baseline X", x);
+                    mm(ui, "Baseline Y", y);
                 }
                 Geometry::Polyline { points, closed } => {
                     ui.label("Closed");

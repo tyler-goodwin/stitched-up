@@ -314,3 +314,71 @@ fn closing_the_window_with_unsaved_changes_asks_first() {
     h.frame(vec![]);
     assert_eq!(h.app.confirm, Some(Pending::Quit));
 }
+
+#[test]
+fn text_tool_places_editable_text_that_compiles() {
+    let mut h = Harness::new();
+    h.app.tool = Tool::Text;
+    assert!(h.app.tool_hint().unwrap().contains("Text"));
+    h.click(h.at([-20.0, 10.0]));
+
+    assert_eq!(h.app.project.objects.len(), 1);
+    match &h.app.project.objects[0].geometry {
+        Geometry::Text {
+            text,
+            x,
+            y,
+            height_mm,
+            ..
+        } => {
+            assert_eq!(text, "Text");
+            assert!((x + 20.0).abs() < 0.5 && (y - 10.0).abs() < 0.5, "{x} {y}");
+            assert_eq!(*height_mm, 10.0);
+        }
+        g => panic!("{g:?}"),
+    }
+    assert_eq!(h.app.selected, Some(0));
+    assert_eq!(h.app.tool, Tool::Select);
+    assert!(
+        h.app
+            .preview
+            .stats
+            .as_ref()
+            .is_some_and(|s| s.stitches > 100)
+    );
+
+    // Changing the text changes the stitches. (Real edits happen inside a frame, where change
+    // detection recompiles; here we mutate between frames, so recompile explicitly.)
+    let before = h.app.preview.stats.as_ref().unwrap().stitches;
+    if let Geometry::Text { text, .. } = &mut h.app.project.objects[0].geometry {
+        *text = "Text Longer".into();
+    }
+    h.app.recompile();
+    assert!(h.app.preview.stats.as_ref().unwrap().stitches > before + 100);
+}
+
+#[test]
+fn clicking_inside_text_selects_it_and_dragging_moves_it() {
+    let mut h = Harness::new();
+    h.app.tool = Tool::Text;
+    h.click(h.at([-20.0, 10.0]));
+    h.click(h.at([60.0, -40.0])); // empty space
+    assert_eq!(h.app.selected, None);
+    // 10 mm caps sit above the baseline; (-15, 5) is inside the "T" box.
+    h.click(h.at([-14.0, 5.0]));
+    assert_eq!(h.app.selected, Some(0));
+    let (x0, y0) = match h.app.project.objects[0].geometry {
+        Geometry::Text { x, y, .. } => (x, y),
+        _ => unreachable!(),
+    };
+    h.drag(h.at([-14.0, 5.0]), h.at([-4.0, 10.0]));
+    match h.app.project.objects[0].geometry {
+        Geometry::Text { x, y, .. } => {
+            assert!(
+                (x - x0 - 10.0).abs() < 1.0 && (y - y0 - 5.0).abs() < 1.0,
+                "{x} {y}"
+            );
+        }
+        _ => unreachable!(),
+    }
+}

@@ -13,7 +13,8 @@ by the owner.
 
 ```
 crates/jef/    JEF reader/writer + Janome palette. No stitch logic, no serde.
-crates/core/   JSON model, stitch generation, compile to jef::Design, SVG preview.
+crates/core/   JSON model, stitch generation, compile to jef::Design, SVG preview, text layout
+               (`text.rs`, bundled DejaVu fonts in `assets/fonts/`).
 crates/cli/    `stitched-up build|inspect`.
 crates/app/    egui desktop editor (`stitched-up-app`). Modules: app (state, files, undo, frame
                loop), canvas (drawing + mouse tools), panels (menus, inspector), edit (hit
@@ -80,6 +81,9 @@ machine has not been checked; do not claim it has.
   written. The writer splits long moves; the generator also caps stitch length
   (`settings.max_stitch_mm`, default 12).
 - Palette is 1-based (1..=78); index 0 means a machine stop and is only read, never written.
+- Geometry has `to_points()` (one outline; for text, its bounding box, used for selection and
+  hit-testing) and `rings()` (every contour; for text, one per glyph contour, filled even-odd).
+  Stitch generation uses `rings()`.
 - A Jump to the current position would read back as a Trim, so the writer drops it.
 - After every jump the compiler emits an anchor stitch at the landing point.
 
