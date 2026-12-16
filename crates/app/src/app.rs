@@ -572,6 +572,28 @@ impl App {
         if rotate {
             self.transform_selected(Transform::Rotate(90.0));
         }
+        // Single-key tool switches (only with no modifiers held, so Ctrl+V / Ctrl+R still work).
+        let tool_key = ctx.input(|i| {
+            if i.modifiers.any() {
+                return None;
+            }
+            [
+                (Key::V, Tool::Select),
+                (Key::R, Tool::Rect),
+                (Key::E, Tool::Ellipse),
+                (Key::P, Tool::Polyline),
+                (Key::T, Tool::Text),
+            ]
+            .into_iter()
+            .find(|(k, _)| i.key_pressed(*k))
+            .map(|(_, t)| t)
+        });
+        if let Some(tool) = tool_key
+            && tool != self.tool
+        {
+            self.tool = tool;
+            self.pending.clear();
+        }
         let (delete, escape, enter, home) = ctx.input(|i| {
             (
                 i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace),

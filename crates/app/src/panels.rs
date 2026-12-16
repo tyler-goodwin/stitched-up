@@ -271,18 +271,25 @@ impl App {
                 ui.heading("Tools");
                 let before = self.tool;
                 ui.horizontal_wrapped(|ui| {
-                    ui.selectable_value(&mut self.tool, Tool::Select, "Select");
-                    ui.selectable_value(&mut self.tool, Tool::Rect, "Rectangle");
-                    ui.selectable_value(&mut self.tool, Tool::Ellipse, "Ellipse");
-                    ui.selectable_value(&mut self.tool, Tool::Polyline, "Polyline");
-                    ui.selectable_value(&mut self.tool, Tool::Text, "Text");
+                    for (tool, label, key) in [
+                        (Tool::Select, "Select", "V"),
+                        (Tool::Rect, "Rectangle", "R"),
+                        (Tool::Ellipse, "Ellipse", "E"),
+                        (Tool::Polyline, "Polyline", "P"),
+                        (Tool::Text, "Text", "T"),
+                    ] {
+                        ui.selectable_value(&mut self.tool, tool, label)
+                            .on_hover_text(format!("{label} tool ({key})"));
+                    }
                 });
                 if self.tool != before {
                     self.pending.clear();
                 }
                 ui.label(
                     RichText::new(match self.tool {
-                        Tool::Select => "Click to select, drag to move, drag empty space to box-select.",
+                        Tool::Select => {
+                            "Click to select, drag to move, drag empty space to box-select."
+                        }
                         Tool::Rect | Tool::Ellipse => "Drag on the canvas.",
                         Tool::Text => "Click where the text should start.",
                         Tool::Polyline => {

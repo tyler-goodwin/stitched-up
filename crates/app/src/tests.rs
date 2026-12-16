@@ -976,3 +976,60 @@ fn space_drag_pans_instead_of_selecting() {
     );
     assert_ne!(h.app.view.center, center, "the view moved");
 }
+
+#[test]
+fn single_keys_switch_tools_but_not_while_a_modifier_is_held() {
+    let mut h = Harness::new();
+    for (key, tool) in [
+        (Key::R, Tool::Rect),
+        (Key::E, Tool::Ellipse),
+        (Key::P, Tool::Polyline),
+        (Key::T, Tool::Text),
+        (Key::V, Tool::Select),
+    ] {
+        h.key(key);
+        assert_eq!(h.app.tool, tool, "{key:?}");
+    }
+    // Ctrl+R is rotate, Ctrl+V is paste: neither may change the tool.
+    h.chord(Key::R, Modifiers::COMMAND);
+    h.chord(Key::V, Modifiers::COMMAND);
+    assert_eq!(h.app.tool, Tool::Select);
+}
+
+#[test]
+fn switching_tools_by_key_cancels_a_polyline_in_progress() {
+    let mut h = Harness::new();
+    h.key(Key::P);
+    h.click(h.at([-10.0, 0.0]));
+    h.click(h.at([10.0, 0.0]));
+    assert_eq!(h.app.pending.len(), 2);
+    h.key(Key::R);
+    assert!(h.app.pending.is_empty());
+    assert!(
+        h.app.project.objects.is_empty(),
+        "the unfinished line is discarded, not committed"
+    );
+}
+
+#[test]
+fn tool_keys_are_ignored_while_typing_in_a_text_field() {
+    let mut h = Harness::new();
+    h.app.tool = Tool::Text;
+    h.click(h.at([0.0, 0.0]));
+    // Focus the hex box and type letters that are also tool keys.
+    let id = egui::Id::unique(crate::panels::HEX_INPUT_ID);
+    h.runner.ctx.memory_mut(|m| m.request_focus(id));
+    h.frame(vec![]);
+    h.frame(vec![Event::Key {
+        key: Key::P,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }]);
+    assert_eq!(
+        h.app.tool,
+        Tool::Select,
+        "adding the text object switched to Select; P was typed, not a shortcut"
+    );
+}

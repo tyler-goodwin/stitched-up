@@ -12,7 +12,7 @@ only (no satin lettering yet), and output has not been sewn on a real machine.
 cargo run -p stitched-up-app -- examples/hello.json
 ```
 
-Draw rectangles, ellipses, polylines and text, pick a stitch type (running, satin, fill) and a
+Draw rectangles, ellipses, polylines and text (tool keys: V select, R rectangle, E ellipse, P polyline, T text), pick a stitch type (running, satin, fill) and a
 Janome thread color for each, and see the stitches rendered live. Save projects as JSON and
 export a `.jef` from the File menu. Scroll to zoom, middle- or right-drag (or hold Space and
 drag) to pan, drag a box over empty space to select what it touches (Shift adds), Ctrl+Z / Ctrl+Y to undo and redo. Select a shape to get handles: drag
