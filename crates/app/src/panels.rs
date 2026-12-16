@@ -104,9 +104,36 @@ impl App {
         });
     }
 
+    /// What the active drawing tool expects next, shown in the status bar.
+    pub fn tool_hint(&self) -> Option<String> {
+        match self.tool {
+            Tool::Select => None,
+            Tool::Rect => Some("Rectangle: drag on the canvas to draw. Esc to cancel.".into()),
+            Tool::Ellipse => Some("Ellipse: drag on the canvas to draw. Esc to cancel.".into()),
+            Tool::Polyline => Some(match self.pending.len() {
+                0 => "Polyline: click to place the first point. Esc to cancel.".into(),
+                1 => {
+                    "Polyline: 1 point placed. Click to add more (need at least 2). Esc to cancel."
+                        .into()
+                }
+                n => format!(
+                    "Polyline: {n} points placed. Click to add more, double-click or Enter to finish, Esc to cancel."
+                ),
+            }),
+        }
+    }
+
     pub fn status_bar(&mut self, ui: &mut Ui) {
         Panel::bottom("status").show(ui, |ui| {
             ui.horizontal(|ui| {
+                if let Some(hint) = self.tool_hint() {
+                    ui.label(
+                        RichText::new(hint)
+                            .strong()
+                            .color(Color32::from_rgb(30, 140, 255)),
+                    );
+                    ui.separator();
+                }
                 if let Some((msg, error)) = &self.message {
                     let color = if *error {
                         Color32::from_rgb(200, 40, 40)

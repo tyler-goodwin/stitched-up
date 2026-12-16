@@ -235,3 +235,25 @@ fn zooming_keeps_the_point_under_the_cursor_fixed() {
         "world point stayed under the cursor: {now:?} vs {cursor:?}"
     );
 }
+
+#[test]
+fn status_bar_hint_follows_the_polyline_tool() {
+    let mut h = Harness::new();
+    assert_eq!(h.app.tool_hint(), None, "no hint for the select tool");
+    h.app.tool = Tool::Polyline;
+    assert!(h.app.tool_hint().unwrap().contains("first point"));
+    h.click(h.at([-10.0, 0.0]));
+    assert!(h.app.tool_hint().unwrap().contains("1 point placed"));
+    h.click(h.at([10.0, 0.0]));
+    let hint = h.app.tool_hint().unwrap();
+    assert!(
+        hint.contains("2 points") && hint.contains("double-click or Enter"),
+        "{hint}"
+    );
+    h.key(Key::Enter);
+    assert_eq!(
+        h.app.tool_hint(),
+        None,
+        "hint goes away once the line is finished"
+    );
+}
