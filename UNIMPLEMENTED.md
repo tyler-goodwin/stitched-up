@@ -48,10 +48,16 @@ Entries are roughly ordered by importance within each section.
   diagonals across the fill, so they stay jumps). Every other break (concave shapes, separate
   letters) is still a jump. Better: travel along the shape's edge under the fill so no jump or
   trim is needed, and order whole objects/letters to minimize travel.
-- **Other fill styles.** Only straight, uniform-angle tatami. No contour/spiral fill, no
-  gradient or varying angle, no patterned fills. The optional border lap (`outline`) is a plain
-  2.5 mm running stitch with fixed length, sewn after the fill; it has no inset, width or
-  satin option, and it starts at the vertex nearest the end of the fill, not at a chosen point.
+- **Other fill styles.** Fills can be rows (tatami, optionally turning from one angle to another
+  across the shape, in strips of about 2.5 mm each at its own angle, so the change is stepped and
+  rows meet at an angle at strip edges) or contour (concentric loops inward from the outline,
+  linked into one path), and needle drops can be staggered in thirds, halves, aligned or random.
+  Not done: a true spiral (contour loops are separate rings joined by nearest point, with seams
+  where they meet), contour ignores pull compensation and angle, no gradient density, no motif
+  (stamped pattern) fills, and none of this is checked on fabric. The optional border lap
+  (`outline`) is a plain 2.5 mm running stitch with fixed length, sewn after the fill; it has no
+  inset, width or satin option, and it starts at the vertex nearest the end of the fill, not at a
+  chosen point.
 - **Edge quality for fills.** Row ends sit exactly on the outline with no inset or overlap
   control.
 - **Overlap knockout limits.** With `settings.knockout` (on for new designs, off for files that

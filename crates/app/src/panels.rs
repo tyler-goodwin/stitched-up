@@ -7,7 +7,7 @@ use eframe::egui::{
     self, Color32, DragValue, Grid, Panel, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui,
     vec2,
 };
-use stitched_up_core::model::{ColorSpec, Geometry, HoopSpec, StitchSpec};
+use stitched_up_core::model::{ColorSpec, FillStyle, Geometry, HoopSpec, Stagger, StitchSpec};
 use stitched_up_core::text::{Align, Font};
 
 fn mm(ui: &mut Ui, label: &str, value: &mut f64) {
@@ -899,16 +899,63 @@ impl App {
                     underlay,
                     outline,
                     border_mm,
+                    style,
+                    angle_end_deg,
+                    stagger,
                 } => {
-                    mm_range(ui, "Row spacing", density_mm, 0.15, 2.0);
-                    ui.label("Angle");
-                    ui.add(
-                        DragValue::new(angle_deg)
-                            .speed(1.0)
-                            .range(-180.0..=180.0)
-                            .suffix(" deg"),
-                    );
+                    ui.label("Style");
+                    egui::ComboBox::from_id_salt("fill_style")
+                        .selected_text(match style {
+                            FillStyle::Tatami => "Rows (tatami)",
+                            FillStyle::Contour => "Contour (inward loops)",
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(style, FillStyle::Tatami, "Rows (tatami)");
+                            ui.selectable_value(style, FillStyle::Contour, "Contour (inward loops)");
+                        });
                     ui.end_row();
+                    mm_range(ui, "Row spacing", density_mm, 0.15, 2.0);
+                    if *style == FillStyle::Tatami {
+                        ui.label("Angle");
+                        ui.add(
+                            DragValue::new(angle_deg)
+                                .speed(1.0)
+                                .range(-180.0..=180.0)
+                                .suffix(" deg"),
+                        );
+                        ui.end_row();
+                        ui.label("Turn to");
+                        ui.horizontal(|ui| {
+                            let mut on = angle_end_deg.is_some();
+                            if ui.checkbox(&mut on, "").changed() {
+                                *angle_end_deg = on.then_some(*angle_deg + 45.0);
+                            }
+                            if let Some(end) = angle_end_deg {
+                                ui.add(
+                                    DragValue::new(end)
+                                        .speed(1.0)
+                                        .range(-360.0..=360.0)
+                                        .suffix(" deg"),
+                                );
+                            }
+                        });
+                        ui.end_row();
+                        ui.label("Needle drops");
+                        egui::ComboBox::from_id_salt("fill_stagger")
+                            .selected_text(match stagger {
+                                Stagger::Thirds => "Brick (thirds)",
+                                Stagger::Halves => "Halves",
+                                Stagger::Aligned => "Aligned (ridges)",
+                                Stagger::Random => "Random",
+                            })
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(stagger, Stagger::Thirds, "Brick (thirds)");
+                                ui.selectable_value(stagger, Stagger::Halves, "Halves");
+                                ui.selectable_value(stagger, Stagger::Aligned, "Aligned (ridges)");
+                                ui.selectable_value(stagger, Stagger::Random, "Random");
+                            });
+                        ui.end_row();
+                    }
                     mm_range(ui, "Stitch length", stitch_length_mm, 1.0, 12.0);
                     ui.label("Underlay");
                     ui.checkbox(underlay, "Crosswise layer");

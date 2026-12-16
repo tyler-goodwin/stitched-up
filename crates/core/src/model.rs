@@ -524,7 +524,48 @@ pub enum StitchSpec {
         /// usual way to finish a filled shape. 0 means none. It uses the fill's `density_mm`.
         #[serde(default)]
         border_mm: f64,
+        /// How the interior is laid out.
+        #[serde(default, skip_serializing_if = "is_default")]
+        style: FillStyle,
+        /// With `style: tatami`, rows turn gradually from `angle_deg` to this angle across the
+        /// shape (a fan or gradient). `None` keeps every row at `angle_deg`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        angle_end_deg: Option<f64>,
+        /// Where the needle drops land from row to row, which sets the texture of the fill.
+        #[serde(default, skip_serializing_if = "is_default")]
+        stagger: Stagger,
     },
+}
+
+fn is_default<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
+}
+
+/// The layout of a fill.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FillStyle {
+    /// Parallel rows at `angle_deg` (the usual fill).
+    #[default]
+    Tatami,
+    /// Concentric loops following the outline inward, linked into one spiral-like path.
+    /// `angle_deg`, `angle_end_deg`, `stagger` and pull compensation don't apply.
+    Contour,
+}
+
+/// How needle drops in neighbouring rows of a tatami fill are offset from each other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stagger {
+    /// Each row shifts by a third of the stitch length (the classic brick pattern).
+    #[default]
+    Thirds,
+    /// Each row shifts by half a stitch, giving a regular herringbone-like texture.
+    Halves,
+    /// Needle drops line up in columns, which shows as ridges (a decorative look).
+    Aligned,
+    /// Each row gets its own pseudo-random offset (the same on every run).
+    Random,
 }
 
 fn default_running_length() -> f64 {

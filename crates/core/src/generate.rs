@@ -5,7 +5,7 @@
 //! handling happen in [`crate::compile`].
 
 use crate::Error;
-use crate::model::{Geometry, Project, StitchSpec};
+use crate::model::{FillStyle, Geometry, Project, Stagger, StitchSpec};
 
 pub type Pt = [f64; 2];
 
@@ -224,6 +224,9 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
                 underlay,
                 outline,
                 border_mm,
+                style,
+                angle_end_deg,
+                stagger,
             } => {
                 if !(density_mm > 0.0) || !(stitch_length_mm > 0.0) || !angle_deg.is_finite() {
                     return invalid(i, "fill density_mm and stitch_length_mm must be positive");
@@ -245,13 +248,23 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
                     );
                     runs.extend(join_inside(order_runs(under), target));
                 }
-                let top = order_runs(fill_pulled(
-                    target,
-                    density_mm,
-                    angle_deg,
-                    stitch_length_mm,
-                    pull,
-                ));
+                let top = match style {
+                    FillStyle::Contour => contour_runs(target, density_mm, stitch_length_mm),
+                    FillStyle::Tatami => {
+                        let end = angle_end_deg.unwrap_or(angle_deg);
+                        if !end.is_finite() {
+                            return invalid(i, "fill angle_end_deg must be a finite number");
+                        }
+                        order_runs(fill_varying(
+                            target,
+                            density_mm,
+                            (angle_deg, end),
+                            stitch_length_mm,
+                            pull,
+                            stagger,
+                        ))
+                    }
+                };
                 runs.extend(join_inside(top, target));
                 if outline {
                     let from = runs.last().and_then(|r| r.last()).copied();
@@ -664,7 +677,100 @@ fn rot(p: Pt, t: f64) -> Pt {
 /// overlapping intervals of neighbouring rows into serpentine runs. Rows that
 /// cannot be chained (concave shapes) start a new run, which becomes a jump.
 fn fill(rings: &[Ring], density: f64, angle_deg: f64, stitch_len: f64) -> Vec<Vec<Pt>> {
-    fill_pulled(rings, density, angle_deg, stitch_len, 0.0)
+    fill_pulled(rings, density, angle_deg, stitch_len, 0.0, Stagger::Thirds)
+}
+
+/// Widest strip (mm) that gets one angle when rows turn across a shape.
+const BAND_MM: f64 = 2.5;
+
+/// A fill whose row angle turns from `angles.0` to `angles.1` across the shape. The shape is cut
+/// into strips across the middle direction of the rows, and each strip is filled at its own angle.
+/// Equal angles are a plain fill.
+fn fill_varying(
+    rings: &[Ring],
+    density: f64,
+    angles: (f64, f64),
+    stitch_len: f64,
+    pull: f64,
+    stagger: Stagger,
+) -> Vec<Vec<Pt>> {
+    if (angles.1 - angles.0).abs() < 1e-9 {
+        return fill_pulled(rings, density, angles.0, stitch_len, pull, stagger);
+    }
+    let mid = ((angles.0 + angles.1) / 2.0).to_radians();
+    // Strips are stacked along the direction at right angles to the middle row direction.
+    let polys: Vec<Vec<Pt>> = rings
+        .iter()
+        .map(|r| r.pts.iter().map(|&p| rot(p, -mid)).collect())
+        .collect();
+    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    for p in polys.iter().flatten() {
+        lo = [lo[0].min(p[0]), lo[1].min(p[1])];
+        hi = [hi[0].max(p[0]), hi[1].max(p[1])];
+    }
+    if !(hi[1] > lo[1]) {
+        return Vec::new();
+    }
+    let bands = (((hi[1] - lo[1]) / BAND_MM).ceil() as usize).clamp(2, 40);
+    let mut out = Vec::new();
+    for b in 0..bands {
+        let (y0, y1) = (
+            lo[1] + (hi[1] - lo[1]) * b as f64 / bands as f64,
+            lo[1] + (hi[1] - lo[1]) * (b + 1) as f64 / bands as f64,
+        );
+        // A hair of overlap between strips keeps the clipped pieces from leaving a gap.
+        let pieces = crate::knockout::clip_box(
+            &polys,
+            [lo[0] - 1.0, y0 - if b == 0 { 1.0 } else { 0.0 }],
+            [hi[0] + 1.0, y1 + if b + 1 == bands { 1.0 } else { 0.0 }],
+        );
+        if pieces.is_empty() {
+            continue;
+        }
+        let t = (b as f64 + 0.5) / bands as f64;
+        let angle = angles.0 + (angles.1 - angles.0) * t;
+        let strip: Vec<Ring> = pieces
+            .into_iter()
+            .map(|pts| Ring {
+                pts: pts.into_iter().map(|p| rot(p, mid)).collect(),
+                closed: true,
+            })
+            .collect();
+        out.extend(order_runs(fill_pulled(
+            &strip, density, angle, stitch_len, pull, stagger,
+        )));
+    }
+    out
+}
+
+/// Concentric loops inward from the outline, `density` apart. Each loop starts where the previous
+/// one ended (the nearest point of the nearest remaining loop), so the thread winds inward.
+fn contour_runs(rings: &[Ring], density: f64, length: f64) -> Vec<Vec<Pt>> {
+    let contours: Vec<Vec<Pt>> = rings.iter().map(|r| r.pts.clone()).collect();
+    let mut left: Vec<Vec<Pt>> = crate::knockout::insets(&contours, density)
+        .into_iter()
+        .flatten()
+        .filter(|r| r.len() >= 3)
+        .collect();
+    let mut out = Vec::new();
+    let mut at: Option<Pt> = None;
+    while !left.is_empty() {
+        // Without a current position, begin with the first (outermost) loop.
+        let target = at.unwrap_or(left[0][0]);
+        let (pick, start) = left
+            .iter()
+            .enumerate()
+            .flat_map(|(n, r)| r.iter().enumerate().map(move |(k, p)| (n, k, dist(*p, target))))
+            .min_by(|a, b| a.2.total_cmp(&b.2))
+            .map(|(n, k, _)| (n, k))
+            .unwrap();
+        let mut pts = left.remove(pick);
+        pts.rotate_left(start);
+        let lap = running(&Ring { pts, closed: true }, length);
+        at = lap.last().copied();
+        out.push(lap);
+    }
+    out
 }
 
 /// [`fill`] with pull compensation: every row is lengthened by `pull` mm at each end (shortened
@@ -675,6 +781,7 @@ fn fill_pulled(
     angle_deg: f64,
     stitch_len: f64,
     pull: f64,
+    stagger: Stagger,
 ) -> Vec<Vec<Pt>> {
     let angle = angle_deg.to_radians();
     let polys: Vec<Vec<Pt>> = rings
@@ -728,7 +835,7 @@ fn fill_pulled(
             rows[r0].ivs[i0].used = true;
             let Interval { a, b, .. } = rows[r0].ivs[i0];
             let mut run = Vec::new();
-            push_interval(&mut run, rows[r0].y, rows[r0].k, a, b, true, stitch_len);
+            push_interval(&mut run, rows[r0].y, rows[r0].k, a, b, true, stitch_len, stagger);
             let (mut ca, mut cb, mut end_x, mut r) = (a, b, b, r0);
             while r + 1 < rows.len() {
                 // Next row's unused interval that overlaps this one, nearest to where we are.
@@ -751,6 +858,7 @@ fn fill_pulled(
                     b,
                     ltr,
                     stitch_len,
+                    stagger,
                 );
                 (ca, cb, end_x, r) = (a, b, if ltr { b } else { a }, r + 1);
             }
@@ -766,9 +874,28 @@ fn fill_pulled(
 /// Stitch points across one interval of a row, in the given direction. Interior
 /// needle drops sit on a grid shifted by a third of the stitch length per row,
 /// so holes in adjacent rows don't line up into visible ridges.
-fn push_interval(out: &mut Vec<Pt>, y: f64, k: usize, a: f64, b: f64, ltr: bool, len: f64) {
+#[allow(clippy::too_many_arguments)]
+fn push_interval(
+    out: &mut Vec<Pt>,
+    y: f64,
+    k: usize,
+    a: f64,
+    b: f64,
+    ltr: bool,
+    len: f64,
+    stagger: Stagger,
+) {
     const MIN_GAP: f64 = 0.3; // don't drop a needle this close to an interval end
-    let phase = (k % 3) as f64 / 3.0 * len;
+    let phase = match stagger {
+        Stagger::Thirds => (k % 3) as f64 / 3.0 * len,
+        Stagger::Halves => (k % 2) as f64 / 2.0 * len,
+        Stagger::Aligned => 0.0,
+        Stagger::Random => {
+            // A fixed integer hash of the row number, so output is reproducible.
+            let h = (k as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 40;
+            (h % 1000) as f64 / 1000.0 * len
+        }
+    };
     let first = ((a - phase) / len).ceil() as i64;
     let last = ((b - phase) / len).floor() as i64;
     let mut xs = vec![a];
@@ -1201,5 +1328,114 @@ mod tests {
             (pts.last().unwrap()[0] - 10.0).abs() < 1e-9,
             "must reach the end"
         );
+    }
+
+    /// Plan one object from JSON pieces and return its runs as point lists.
+    fn runs_of(geometry: &str, stitch: &str) -> Vec<Vec<Pt>> {
+        let p = Project::from_json(&format!(
+            r##"{{"objects":[{{"geometry":{geometry},"stitch":{stitch},"color":"#000000"}}]}}"##
+        ))
+        .unwrap();
+        let blocks = plan(&p).unwrap();
+        blocks
+            .into_iter()
+            .flat_map(|b| b.runs)
+            .map(|r| r.pts)
+            .collect()
+    }
+
+    const BOX30: &str = r#"{"type":"rect","x":0,"y":0,"width":30,"height":20}"#;
+    const RING30: &str = r#"{"type":"compound","rings":[[[0,0],[30,0],[30,30],[0,30]],[[10,10],[20,10],[20,20],[10,20]]]}"#;
+
+    #[test]
+    fn contour_fill_winds_inward_in_one_path_and_avoids_holes() {
+        let runs = runs_of(RING30, r#"{"type":"fill","style":"contour","density_mm":0.5}"#);
+        let pts: usize = runs.iter().map(|r| r.len()).sum();
+        assert!(pts > 400, "{pts}");
+        assert!(runs.len() <= 6, "loops are linked, not separate jumps: {}", runs.len());
+        for p in runs.iter().flatten() {
+            let in_outer = p[0] > -0.01 && p[0] < 30.01 && p[1] > -0.01 && p[1] < 30.01;
+            let in_hole = p[0] > 10.0 + 0.1 && p[0] < 20.0 - 0.1 && p[1] > 10.1 && p[1] < 19.9;
+            assert!(in_outer && !in_hole, "{p:?}");
+        }
+        // The loops are concentric: stitches reach well inside the band between outline and hole.
+        let near_outer_edge = runs.iter().flatten().filter(|p| p[0] < 0.5).count();
+        let mid_band = runs.iter().flatten().filter(|p| (p[0] - 5.0).abs() < 0.3).count();
+        assert!(near_outer_edge > 0 && mid_band > 0);
+    }
+
+    #[test]
+    fn contour_fill_of_a_thin_shape_is_empty_not_a_panic() {
+        let runs = runs_of(
+            r#"{"type":"rect","x":0,"y":0,"width":0.3,"height":10}"#,
+            r#"{"type":"fill","style":"contour"}"#,
+        );
+        assert!(runs.is_empty() || runs.iter().all(|r| !r.is_empty()));
+    }
+
+    #[test]
+    fn a_turning_fill_changes_row_direction_across_the_shape() {
+        let plain = runs_of(BOX30, r#"{"type":"fill","angle_deg":0}"#);
+        let turning = runs_of(BOX30, r#"{"type":"fill","angle_deg":0,"angle_end_deg":60}"#);
+        // Every stitch stays in the box (with a hair of tolerance).
+        for p in turning.iter().flatten() {
+            assert!(p[0] > -0.05 && p[0] < 30.05 && p[1] > -0.05 && p[1] < 20.05, "{p:?}");
+        }
+        let slope = |runs: &[Vec<Pt>], lo: f64, hi: f64| -> f64 {
+            // Mean absolute direction (degrees from horizontal) of long stitches in a y-band.
+            let (mut sum, mut n) = (0.0f64, 0.0f64);
+            for w in runs.iter().flat_map(|r| r.windows(2)) {
+                let (dx, dy) = (w[1][0] - w[0][0], w[1][1] - w[0][1]);
+                let mid_y = (w[0][1] + w[1][1]) / 2.0;
+                if dx.hypot(dy) > 1.5 && mid_y >= lo && mid_y < hi {
+                    sum += dy.atan2(dx.abs()).to_degrees().abs();
+                    n += 1.0;
+                }
+            }
+            sum / n.max(1.0)
+        };
+        assert!(slope(&plain, 0.0, 20.0) < 1.0);
+        let (a, b) = (slope(&turning, 0.0, 6.0), slope(&turning, 14.0, 20.0));
+        assert!((a - b).abs() > 8.0, "angles should differ across the shape: {a} vs {b}");
+        let (np, nt): (usize, usize) = (
+            plain.iter().map(|r| r.len()).sum(),
+            turning.iter().map(|r| r.len()).sum(),
+        );
+        assert!(nt > np / 2 && nt < np * 2, "{np} vs {nt}");
+    }
+
+    #[test]
+    fn stagger_sets_how_needle_drops_line_up_between_rows() {
+        let xs_of_row = |stitch: &str, k: usize| -> Vec<i64> {
+            let runs = runs_of(BOX30, stitch);
+            let mut rows: Vec<f64> = runs.iter().flatten().map(|p| (p[1] * 100.0).round() / 100.0).collect();
+            rows.sort_by(f64::total_cmp);
+            rows.dedup();
+            let y = rows[k];
+            let mut xs: Vec<i64> = runs
+                .iter()
+                .flatten()
+                .filter(|p| ((p[1] * 100.0).round() / 100.0 - y).abs() < 1e-9)
+                .map(|p| (p[0] * 100.0).round() as i64)
+                .collect();
+            xs.sort();
+            xs
+        };
+        let aligned = r#"{"type":"fill","stagger":"aligned"}"#;
+        let (a, b) = (xs_of_row(aligned, 3), xs_of_row(aligned, 4));
+        assert_eq!(a[1..a.len() - 1], b[1..b.len() - 1], "aligned drops share x positions");
+        let thirds = r#"{"type":"fill"}"#;
+        let (a, b) = (xs_of_row(thirds, 3), xs_of_row(thirds, 4));
+        assert_ne!(a[1..a.len() - 1], b[1..b.len() - 1]);
+    }
+
+    #[test]
+    fn new_fill_fields_stay_out_of_the_json_unless_used() {
+        let p = Project::from_json(
+            r##"{"objects":[{"geometry":{"type":"rect","x":0,"y":0,"width":5,"height":5},"stitch":{"type":"fill"},"color":"#000000"}]}"##,
+        )
+        .unwrap();
+        let json = p.to_json().unwrap();
+        assert!(!json.contains("style") && !json.contains("stagger") && !json.contains("angle_end"));
     }
 }

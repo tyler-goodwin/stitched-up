@@ -40,6 +40,33 @@ pub fn shrink(shapes: &Shapes, by: f64) -> Shapes {
     shapes.outline(&OutlineStyle::new(-by))
 }
 
+/// The part of `rings` (filled even-odd) inside the rectangle `[lo, hi]`.
+pub fn clip_box(rings: &[Vec<Pt>], lo: Pt, hi: Pt) -> Vec<Vec<Pt>> {
+    let region = region(rings);
+    if region.is_empty() {
+        return Vec::new();
+    }
+    let clip: Shapes = vec![vec![vec![lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]]]];
+    flatten(&region.overlay(&clip, OverlayRule::Intersect, FillRule::NonZero))
+}
+
+/// Concentric inward offsets of `rings`: the first `by / 2` inside the outline and each further
+/// one `by` deeper, until nothing is left. Each level is a list of closed rings (outer
+/// contours and holes).
+pub fn insets(rings: &[Vec<Pt>], by: f64) -> Vec<Vec<Vec<Pt>>> {
+    let mut levels = Vec::new();
+    let mut shapes = shrink(&region(rings), by / 2.0);
+    while !shapes.is_empty() && levels.len() < 2000 {
+        let flat = flatten(&shapes);
+        if flat.is_empty() {
+            break;
+        }
+        levels.push(flat);
+        shapes = shapes.outline(&OutlineStyle::new(-by));
+    }
+    levels
+}
+
 fn union_all(regions: &[&Shapes]) -> Shapes {
     let mut acc: Shapes = Vec::new();
     for r in regions {
