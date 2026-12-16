@@ -7,7 +7,9 @@ use eframe::egui::{
     self, Color32, DragValue, Grid, Panel, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui,
     vec2,
 };
-use stitched_up_core::model::{ColorSpec, FillStyle, Geometry, HoopSpec, Stagger, StitchSpec};
+use stitched_up_core::model::{
+    ColorSpec, FillStyle, Geometry, HoopSpec, Stagger, StitchSpec, UnderlayKind,
+};
 use stitched_up_core::text::{Align, Font};
 
 fn mm(ui: &mut Ui, label: &str, value: &mut f64) {
@@ -24,6 +26,30 @@ fn mm_range(ui: &mut Ui, label: &str, value: &mut f64, min: f64, max: f64) {
             .range(min..=max)
             .suffix(" mm"),
     );
+    ui.end_row();
+}
+
+/// A value that is either the project-wide default (unchecked) or set for this object.
+fn opt_mm(ui: &mut Ui, label: &str, value: &mut Option<f64>, default: f64, min: f64, max: f64) {
+    ui.label(label);
+    ui.horizontal(|ui| {
+        let mut own = value.is_some();
+        if ui
+            .checkbox(&mut own, "")
+            .on_hover_text("Unchecked: use the project setting")
+            .changed()
+        {
+            *value = own.then_some(default);
+        }
+        match value {
+            Some(v) => {
+                ui.add(DragValue::new(v).speed(0.05).range(min..=max).suffix(" mm"));
+            }
+            None => {
+                ui.weak(format!("{default:.2} mm"));
+            }
+        }
+    });
     ui.end_row();
 }
 
@@ -644,6 +670,17 @@ impl App {
                         -1.0,
                         2.0,
                     );
+                    ui.label("Auto underlay");
+                    ui.add(
+                        DragValue::new(&mut self.project.settings.auto_underlay_mm)
+                            .speed(0.1)
+                            .range(0.0..=30.0)
+                            .suffix(" mm"),
+                    )
+                    .on_hover_text(
+                        "Satin wider than this gets underlay even if the object doesn't ask for it. 0 = never.",
+                    );
+                    ui.end_row();
                     ui.label("Split satin over");
                     ui.add(
                         DragValue::new(&mut self.project.settings.satin_split_mm)
@@ -763,6 +800,7 @@ impl App {
             ui.label(RichText::new("Nothing selected.").weak());
             return;
         };
+        let settings = self.project.settings.clone();
         let obj = &mut self.project.objects[i];
 
         Grid::new("obj-id").num_columns(2).show(ui, |ui| {
@@ -911,18 +949,51 @@ impl App {
                     width_mm,
                     density_mm,
                     underlay,
+                    underlay_kind,
+                    underlay_mm,
                 } => {
                     mm_range(ui, "Width", width_mm, 0.5, 12.0);
                     mm_range(ui, "Density", density_mm, 0.15, 2.0);
                     ui.label("Underlay");
-                    ui.checkbox(underlay, "Center run");
+                    ui.checkbox(underlay, "Sew underlay first");
                     ui.end_row();
+                    if *underlay {
+                        ui.label("Underlay type");
+                        egui::ComboBox::from_id_salt("underlay_kind")
+                            .selected_text(match underlay_kind {
+                                UnderlayKind::CenterRun => "Center run",
+                                UnderlayKind::EdgeRun => "Edge runs",
+                                UnderlayKind::Zigzag => "Zig-zag",
+                                UnderlayKind::EdgeAndZigzag => "Edge runs + zig-zag",
+                            })
+                            .show_ui(ui, |ui| {
+                                for (k, name) in [
+                                    (UnderlayKind::CenterRun, "Center run"),
+                                    (UnderlayKind::EdgeRun, "Edge runs"),
+                                    (UnderlayKind::Zigzag, "Zig-zag"),
+                                    (UnderlayKind::EdgeAndZigzag, "Edge runs + zig-zag"),
+                                ] {
+                                    ui.selectable_value(underlay_kind, k, name);
+                                }
+                            });
+                        ui.end_row();
+                        let default = if matches!(
+                            underlay_kind,
+                            UnderlayKind::Zigzag | UnderlayKind::EdgeAndZigzag
+                        ) {
+                            settings.underlay_spacing_mm
+                        } else {
+                            settings.satin_underlay_length_mm
+                        };
+                        opt_mm(ui, "Underlay spacing", underlay_mm, default, 0.3, 8.0);
+                    }
                 }
                 StitchSpec::Fill {
                     density_mm,
                     angle_deg,
                     stitch_length_mm,
                     underlay,
+                    underlay_mm,
                     outline,
                     border_mm,
                     style,
@@ -986,6 +1057,16 @@ impl App {
                     ui.label("Underlay");
                     ui.checkbox(underlay, "Crosswise layer");
                     ui.end_row();
+                    if *underlay {
+                        opt_mm(
+                            ui,
+                            "Underlay spacing",
+                            underlay_mm,
+                            settings.underlay_spacing_mm,
+                            0.3,
+                            8.0,
+                        );
+                    }
                     ui.label("Border");
                     ui.checkbox(outline, "Running lap");
                     ui.end_row();

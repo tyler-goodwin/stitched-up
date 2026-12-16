@@ -1118,6 +1118,8 @@ fn stroke_stitch(width_mm: f64) -> StitchSpec {
             width_mm: width_mm.min(SATIN_MAX_MM),
             density_mm: 0.4,
             underlay: false,
+            underlay_kind: Default::default(),
+            underlay_mm: None,
         }
     } else {
         StitchSpec::Running { length_mm: 2.5 }
@@ -1130,6 +1132,7 @@ fn crate_default_fill() -> StitchSpec {
         angle_deg: 0.0,
         stitch_length_mm: 3.5,
         underlay: false,
+        underlay_mm: None,
         outline: false,
         border_mm: 0.0,
         style: Default::default(),

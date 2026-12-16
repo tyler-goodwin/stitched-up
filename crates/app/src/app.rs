@@ -245,6 +245,7 @@ pub fn blank_project() -> Project {
             knockout: true,
             group_colors: true,
             satin_split_mm: 7.0,
+            auto_underlay_mm: 3.5,
             ..Settings::default()
         },
         guides: Vec::new(),
@@ -951,6 +952,8 @@ impl App {
                 width_mm: 3.0,
                 density_mm: 0.4,
                 underlay: false,
+                underlay_kind: Default::default(),
+                underlay_mm: None,
             };
         }
         self.project.objects.remove(b);

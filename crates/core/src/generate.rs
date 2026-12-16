@@ -5,7 +5,7 @@
 //! handling happen in [`crate::compile`].
 
 use crate::Error;
-use crate::model::{FillStyle, Geometry, Project, Stagger, StitchSpec};
+use crate::model::{FillStyle, Geometry, Project, Stagger, StitchSpec, UnderlayKind};
 
 pub type Pt = [f64; 2];
 
@@ -181,33 +181,48 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
             StitchSpec::Satin {
                 width_mm,
                 density_mm,
-                underlay,
+                underlay: underlay_on,
+                underlay_kind,
+                underlay_mm,
             } => {
                 if !(width_mm > 0.0) || !(density_mm > 0.0) {
                     return invalid(i, "satin width_mm and density_mm must be positive");
                 }
+                if underlay_mm.is_some_and(|v| !(v > 0.0)) {
+                    return invalid(i, "satin underlay_mm must be positive");
+                }
+                // Wide columns get underlay automatically (and the kind picked by width).
+                let auto = !underlay_on
+                    && st.auto_underlay_mm > 0.0
+                    && width_mm > st.auto_underlay_mm
+                    && !matches!(obj.geometry, Geometry::Text { .. });
+                let underlay = underlay_on || auto;
+                let kind = if auto {
+                    if width_mm > AUTO_EDGE_ZIGZAG_MM {
+                        UnderlayKind::EdgeAndZigzag
+                    } else {
+                        UnderlayKind::CenterRun
+                    }
+                } else {
+                    underlay_kind
+                };
+                let run_len = underlay_mm.unwrap_or(st.satin_underlay_length_mm);
+                let zigzag_gap = underlay_mm.unwrap_or(st.underlay_spacing_mm);
                 if let Geometry::Rails { left, right } = &obj.geometry {
                     let mut runs = Vec::new();
                     if underlay {
-                        let mid = rail_middle(left, right);
-                        runs.push(running(
-                            &Ring {
-                                pts: mid,
-                                closed: false,
-                            },
-                            project.settings.satin_underlay_length_mm,
-                        ));
+                        runs.extend(rails_underlay(left, right, kind, run_len, zigzag_gap));
                     }
                     runs.push(two_rail_satin(left, right, density_mm, pull));
-                    runs
+                    chain_reversing(runs)
                 } else if matches!(obj.geometry, Geometry::Text { .. }) {
                     // Lettering: satin columns along each stroke of every glyph (the stroke's own
                     // width sets the column width, so `width_mm` isn't used).
                     let contours: Vec<Vec<Pt>> = rings.iter().map(|r| r.pts.clone()).collect();
+                    let len = run_len;
                     let strokes = crate::skeleton::satin_strokes(&contours, density_mm);
                     let mut runs = Vec::new();
-                    if underlay {
-                        let len = project.settings.satin_underlay_length_mm;
+                    if underlay_on {
                         let under: Vec<Vec<Pt>> = strokes
                             .iter()
                             .filter(|s| s.center.len() >= 2)
@@ -229,15 +244,17 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
                 } else {
                     let mut runs = Vec::new();
                     for r in &rings {
+                        let mut own = Vec::new();
                         if underlay {
-                            runs.push(satin_underlay(r, project.settings.satin_underlay_length_mm));
+                            own.extend(satin_underlay_runs(r, width_mm, kind, run_len, zigzag_gap));
                         }
-                        runs.extend(satin_columns(
+                        own.extend(satin_columns(
                             r,
                             (width_mm + 2.0 * pull).max(0.2),
                             density_mm,
                             split,
                         ));
+                        runs.extend(chain_reversing(own));
                     }
                     runs
                 }
@@ -249,12 +266,16 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
                 underlay,
                 outline,
                 border_mm,
+                underlay_mm,
                 style,
                 angle_end_deg,
                 stagger,
             } => {
                 if !(density_mm > 0.0) || !(stitch_length_mm > 0.0) || !angle_deg.is_finite() {
                     return invalid(i, "fill density_mm and stitch_length_mm must be positive");
+                }
+                if underlay_mm.is_some_and(|v| !(v > 0.0)) {
+                    return invalid(i, "fill underlay_mm must be positive");
                 }
                 if !(border_mm >= 0.0) || !border_mm.is_finite() {
                     return invalid(i, "fill border_mm must be zero or positive");
@@ -267,7 +288,7 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
                     // Sparse layer across the top rows (perpendicular), sewn first.
                     let under = fill(
                         target,
-                        project.settings.underlay_spacing_mm,
+                        underlay_mm.unwrap_or(project.settings.underlay_spacing_mm),
                         angle_deg + 90.0,
                         stitch_length_mm,
                     );
@@ -724,6 +745,111 @@ fn satin_offset(r: &Ring, width: f64, offset: f64, density: f64) -> Vec<Pt> {
             [p[0] - t[1] * u, p[1] + t[0] * u]
         })
         .collect()
+}
+
+/// Satin wider than this gets edge runs and a zig-zag when underlay is chosen automatically.
+const AUTO_EDGE_ZIGZAG_MM: f64 = 5.0;
+/// How far inside the column's edge the edge-run underlay sits.
+const UNDERLAY_INSET_MM: f64 = 0.4;
+
+/// The path shifted `u` mm to the left of its direction (right for negative `u`), following
+/// the column's smoothed direction so it turns corners the way the column does.
+fn offset_path(r: &Ring, u: f64, window: f64) -> Vec<Pt> {
+    let mut pts = r.pts.clone();
+    if r.closed {
+        pts.push(pts[0]);
+    }
+    let step = 0.5;
+    let samples = sample(&pts, step);
+    let half = (window / 2.0 / step).round() as usize;
+    let tangents = smooth_tangents(&samples, half, r.closed);
+    samples
+        .iter()
+        .zip(&tangents)
+        .map(|(&(p, _), t)| [p[0] - t[1] * u, p[1] + t[0] * u])
+        .collect()
+}
+
+/// A running line just inside each edge of the column: down the left edge and back up the right
+/// (for a closed path, around the one loop and then around the other).
+fn edge_run(r: &Ring, width: f64, length: f64) -> Vec<Pt> {
+    let inset = UNDERLAY_INSET_MM.min(width / 4.0);
+    let u = (width / 2.0 - inset).max(0.05);
+    let side = |u: f64| {
+        let pts = offset_path(r, u, width);
+        running(&Ring { pts, closed: false }, length)
+    };
+    let mut out = side(u);
+    let mut back = side(-u);
+    if !r.closed {
+        back.reverse();
+    }
+    out.extend(back);
+    out
+}
+
+/// The underlay runs for one satin ring of `width`, sewn before the column.
+fn satin_underlay_runs(
+    r: &Ring,
+    width: f64,
+    kind: UnderlayKind,
+    run_len: f64,
+    zigzag_gap: f64,
+) -> Vec<Vec<Pt>> {
+    let inner = (width - 2.0 * UNDERLAY_INSET_MM.min(width / 4.0)).max(0.1);
+    match kind {
+        UnderlayKind::CenterRun => vec![satin_underlay(r, run_len)],
+        UnderlayKind::EdgeRun => vec![edge_run(r, width, run_len)],
+        UnderlayKind::Zigzag => vec![satin_offset(r, inner, 0.0, zigzag_gap)],
+        UnderlayKind::EdgeAndZigzag => vec![
+            edge_run(r, width, run_len),
+            satin_offset(r, inner, 0.0, zigzag_gap),
+        ],
+    }
+}
+
+/// The same underlay kinds for a two-rail satin.
+fn rails_underlay(
+    left: &[Pt],
+    right: &[Pt],
+    kind: UnderlayKind,
+    run_len: f64,
+    zigzag_gap: f64,
+) -> Vec<Vec<Pt>> {
+    let run = |pts: Vec<Pt>| running(&Ring { pts, closed: false }, run_len);
+    let edges = || {
+        let mut out = run(left.to_vec());
+        let mut back = run(right.to_vec());
+        back.reverse();
+        out.extend(back);
+        out
+    };
+    match kind {
+        UnderlayKind::CenterRun => vec![run(rail_middle(left, right))],
+        UnderlayKind::EdgeRun => vec![edges()],
+        UnderlayKind::Zigzag => vec![two_rail_satin(left, right, zigzag_gap, 0.0)],
+        UnderlayKind::EdgeAndZigzag => {
+            vec![edges(), two_rail_satin(left, right, zigzag_gap, 0.0)]
+        }
+    }
+}
+
+/// Keep the order of `runs` but reverse any that would start far from where the last one ended
+/// and end near it, so underlay and column chain without long jumps.
+fn chain_reversing(runs: Vec<Vec<Pt>>) -> Vec<Vec<Pt>> {
+    let mut out: Vec<Vec<Pt>> = Vec::with_capacity(runs.len());
+    for mut r in runs {
+        if r.is_empty() {
+            continue;
+        }
+        if let Some(end) = out.last().and_then(|p| p.last()).copied()
+            && dist(end, *r.last().unwrap()) < dist(end, r[0])
+        {
+            r.reverse();
+        }
+        out.push(r);
+    }
+    out
 }
 
 /// Point at fraction `t` (0..=1) of the way along a path, by length.
@@ -1673,5 +1799,57 @@ mod tests {
         )
         .unwrap();
         assert!(plan(&bad).is_err());
+    }
+
+    const BAR: &str = r#"{"type":"polyline","points":[[0,0],[30,0]]}"#;
+
+    #[test]
+    fn edge_run_underlay_runs_just_inside_both_edges() {
+        let runs = runs_of(BAR, r#"{"type":"satin","width_mm":6,"underlay":true,"underlay_kind":"edge_run"}"#);
+        // Underlay first (one run: out along one edge and back along the other), then the column.
+        assert_eq!(runs.len(), 2);
+        let ys: Vec<f64> = runs[0].iter().map(|p| p[1]).collect();
+        assert!(ys.iter().all(|y| (y.abs() - 2.6).abs() < 1e-6), "inset 0.4 from the 3 mm edge");
+        assert!(ys.iter().any(|y| *y > 0.0) && ys.iter().any(|y| *y < 0.0));
+        assert!(dist(*runs[0].last().unwrap(), runs[1][0]) < 6.5, "chained back at the start, not 30 mm away");
+    }
+
+    #[test]
+    fn zigzag_and_combined_underlay_and_per_object_spacing() {
+        let zig = runs_of(BAR, r#"{"type":"satin","width_mm":6,"underlay":true,"underlay_kind":"zigzag","underlay_mm":3}"#);
+        assert_eq!(zig.len(), 2);
+        let coarse = zig[0].len();
+        let fine = runs_of(BAR, r#"{"type":"satin","width_mm":6,"underlay":true,"underlay_kind":"zigzag","underlay_mm":1}"#)[0].len();
+        assert!(fine > coarse * 2, "{fine} vs {coarse}: spacing is per object");
+        assert!(zig[0].iter().all(|p| p[1].abs() <= 2.6 + 1e-6), "stays inside the column");
+        let both = runs_of(BAR, r#"{"type":"satin","width_mm":6,"underlay":true,"underlay_kind":"edge_and_zigzag"}"#);
+        assert_eq!(both.len(), 3);
+    }
+
+    #[test]
+    fn wide_satin_gets_underlay_automatically_only_when_enabled() {
+        let make = |auto: f64, stitch: &str| {
+            let mut p = Project::from_json(&format!(
+                r##"{{"objects":[{{"geometry":{BAR},"stitch":{stitch},"color":"#000000"}}]}}"##
+            ))
+            .unwrap();
+            p.settings.auto_underlay_mm = auto;
+            plan(&p).unwrap().into_iter().flat_map(|b| b.runs).count()
+        };
+        assert_eq!(make(0.0, r#"{"type":"satin","width_mm":6}"#), 1, "off by default");
+        assert_eq!(make(3.5, r#"{"type":"satin","width_mm":6}"#), 3, "wide: edge runs + zig-zag");
+        assert_eq!(make(3.5, r#"{"type":"satin","width_mm":4}"#), 2, "medium: center run");
+        assert_eq!(make(3.5, r#"{"type":"satin","width_mm":2.5}"#), 1, "narrow: none");
+    }
+
+    #[test]
+    fn fill_underlay_spacing_can_be_set_per_object() {
+        let n = |extra: &str| -> usize {
+            runs_of(BOX30, &format!(r#"{{"type":"fill","underlay":true{extra}}}"#))
+                .iter()
+                .map(|r| r.len())
+                .sum()
+        };
+        assert!(n(r#","underlay_mm":1"#) > n(r#","underlay_mm":4"#) + 50);
     }
 }

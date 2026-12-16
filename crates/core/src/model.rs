@@ -146,6 +146,9 @@ pub struct Settings {
     /// Satin (and satin borders) wider than this are sewn as several equal columns side by side,
     /// none wider than this. 0 means never split.
     pub satin_split_mm: f64,
+    /// Satin columns wider than this get underlay even when their `underlay` is off: a center
+    /// run up to 5 mm wide, edge runs plus zig-zag beyond. 0 means never.
+    pub auto_underlay_mm: f64,
 }
 
 impl Default for Settings {
@@ -164,6 +167,7 @@ impl Default for Settings {
             group_colors: false,
             pull_compensation_mm: 0.0,
             satin_split_mm: 0.0,
+            auto_underlay_mm: 0.0,
         }
     }
 }
@@ -532,9 +536,16 @@ pub enum StitchSpec {
         width_mm: f64,
         #[serde(default = "default_density")]
         density_mm: f64,
-        /// Sew a center-run first so the column sits up and covers the fabric.
+        /// Sew underlay first so the column sits up and covers the fabric (`underlay_kind` says
+        /// what kind). Wide satin may also get it automatically, see `settings.auto_underlay_mm`.
         #[serde(default)]
         underlay: bool,
+        #[serde(default, skip_serializing_if = "is_default")]
+        underlay_kind: UnderlayKind,
+        /// Stitch length of the underlay's running lines, or the spacing of its zig-zag; `None`
+        /// uses `settings.satin_underlay_length_mm` / `settings.underlay_spacing_mm`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        underlay_mm: Option<f64>,
     },
     /// Rows of stitches filling the shape's interior (even-odd rule).
     Fill {
@@ -548,6 +559,9 @@ pub enum StitchSpec {
         /// Sew a sparse crosswise layer first to stabilize the fabric and lift the top stitches.
         #[serde(default)]
         underlay: bool,
+        /// Row spacing of the crosswise underlay; `None` uses `settings.underlay_spacing_mm`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        underlay_mm: Option<f64>,
         /// Sew a running-stitch lap around every outline after the fill (a border that also
         /// hides ragged row ends). Open outlines are treated as closed, as the fill does.
         #[serde(default)]
@@ -571,6 +585,21 @@ pub enum StitchSpec {
 
 fn is_default<T: Default + PartialEq>(v: &T) -> bool {
     *v == T::default()
+}
+
+/// What a satin column is underlaid with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnderlayKind {
+    /// One running line down the middle (fine for narrow columns).
+    #[default]
+    CenterRun,
+    /// A running line just inside each edge.
+    EdgeRun,
+    /// A coarse zig-zag from edge to edge.
+    Zigzag,
+    /// Edge runs, then a zig-zag over them (the usual choice for wide columns).
+    EdgeAndZigzag,
 }
 
 /// The layout of a fill.

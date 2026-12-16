@@ -40,10 +40,14 @@ Entries are roughly ordered by importance within each section.
   rails, matching them by fraction of length; it has no inside-corner handling, no splitting and
   no editing of the rails as separate lines once combined (no way to split it back). The smoothing
   window is fixed.
-- **Underlay.** Satin has an optional center-run and fills an optional sparse crosswise layer
-  (`underlay: true`), both unverified on fabric. Missing: edge-run and zig-zag underlay,
-  per-object spacing (spacing and length are project-wide settings), and automatic underlay
-  for wide satins.
+- **Underlay.** Satin can be underlaid with a center run, edge runs (0.4 mm inside each edge),
+  a coarse zig-zag, or edge runs plus zig-zag (`underlay_kind`); stitch length / zig-zag spacing
+  can be set per object (`underlay_mm`, which also sets a fill's crosswise row spacing).
+  `settings.auto_underlay_mm` (3.5 mm for new designs, off in files that don't say) adds
+  underlay to wider satin without it: a center run up to 5 mm wide, edge runs plus zig-zag
+  beyond. All of it is unverified on fabric. Missing: edge-walk or other underlay for fills,
+  underlay for satin lettering beyond a center run, underlay that follows a satin border, and
+  an underlay inset that depends on fabric or width.
 - **Pull compensation limits.** `settings.pull_compensation_mm` (default 0) lengthens fill rows
   and widens satin columns/borders, one value for the whole design. Not done: per-object values,
   compensation across the rows' direction for fills (only along them), running stitch and satin
