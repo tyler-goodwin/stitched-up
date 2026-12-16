@@ -77,9 +77,11 @@ Entries are roughly ordered by importance within each section.
   fills into more pieces, so jumps go up a little. Unverified on fabric: the 0.3 mm margin is a
   guess.
 - **Satin border refinements.** A fill can have a satin border (`border_mm`, centered on the
-  edge, sewn after the fill, using the fill's row spacing). Missing: its own density, underlay,
-  and trimming the fill under it (so no thread is wasted under the column; shares the knockout
-  work), and corners are not specially handled beyond the normal satin smoothing.
+  edge, sewn after the fill) with its own spacing (`border_density_mm`) and an optional underlay
+  (`border_underlay`: center run, or edge runs plus zig-zag past 5 mm). With `settings.knockout`
+  the fill is cut back to half the border width less the overlap margin, so no thread is
+  wasted under the column. Missing: corners are not specially handled beyond the normal satin
+  smoothing, and the border's underlay is not cut or inset on its own.
 - **Stitch-density safety.** Warns on spacing under 0.25 mm or over 0.8 mm, satin wider than
   7 mm, and designs over 100,000 stitches. The thresholds are fixed guesses (not settings, not
   checked on a machine), and nothing checks stitch length or overlapping objects.

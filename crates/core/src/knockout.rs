@@ -100,6 +100,11 @@ pub fn visible(subject: &Shapes, covers: &[&Shapes]) -> Vec<Vec<Pt>> {
     flatten(&subject.overlay(&cover, OverlayRule::Difference, FillRule::NonZero))
 }
 
+/// Every ring (outer contours and holes) of `shapes`, to be filled even-odd.
+pub fn rings_of(shapes: &Shapes) -> Vec<Vec<Pt>> {
+    flatten(shapes)
+}
+
 fn flatten(shapes: &Shapes) -> Vec<Vec<Pt>> {
     shapes
         .iter()

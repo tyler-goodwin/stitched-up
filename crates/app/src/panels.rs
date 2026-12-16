@@ -996,6 +996,8 @@ impl App {
                     underlay_mm,
                     outline,
                     border_mm,
+                    border_density_mm,
+                    border_underlay,
                     style,
                     angle_end_deg,
                     stagger,
@@ -1071,6 +1073,12 @@ impl App {
                     ui.checkbox(outline, "Running lap");
                     ui.end_row();
                     mm_range(ui, "Satin border", border_mm, 0.0, 6.0);
+                    if *border_mm > 0.0 {
+                        opt_mm(ui, "Border spacing", border_density_mm, *density_mm, 0.15, 2.0);
+                        ui.label("Border underlay");
+                        ui.checkbox(border_underlay, "Sew underlay");
+                        ui.end_row();
+                    }
                 }
             });
         if matches!(obj.stitch, StitchSpec::Fill { .. })

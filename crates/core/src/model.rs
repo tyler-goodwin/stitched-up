@@ -567,9 +567,17 @@ pub enum StitchSpec {
         #[serde(default)]
         outline: bool,
         /// Sew a satin column of this width (mm) centered on every outline after the fill, the
-        /// usual way to finish a filled shape. 0 means none. It uses the fill's `density_mm`.
+        /// usual way to finish a filled shape. 0 means none. With `settings.knockout` on, the fill
+        /// is cut back so it doesn't run under the column.
         #[serde(default)]
         border_mm: f64,
+        /// Row spacing of the satin border; `None` uses the fill's `density_mm`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        border_density_mm: Option<f64>,
+        /// Sew underlay (a center run, or edge runs and a zig-zag for a wide border) under the
+        /// satin border.
+        #[serde(default, skip_serializing_if = "is_default")]
+        border_underlay: bool,
         /// How the interior is laid out.
         #[serde(default, skip_serializing_if = "is_default")]
         style: FillStyle,

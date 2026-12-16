@@ -267,6 +267,8 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
                 outline,
                 border_mm,
                 underlay_mm,
+                border_density_mm,
+                border_underlay,
                 style,
                 angle_end_deg,
                 stagger,
@@ -277,12 +279,28 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
                 if underlay_mm.is_some_and(|v| !(v > 0.0)) {
                     return invalid(i, "fill underlay_mm must be positive");
                 }
+                if border_density_mm.is_some_and(|v| !(v > 0.0)) {
+                    return invalid(i, "fill border_density_mm must be positive");
+                }
                 if !(border_mm >= 0.0) || !border_mm.is_finite() {
                     return invalid(i, "fill border_mm must be zero or positive");
                 }
                 if rings.iter().any(|r| r.pts.len() < 3) {
                     return invalid(i, "a fill needs at least 3 points per outline");
                 }
+                // The satin border hides the edge, so with knockout the fill stops where the
+                // border starts (keeping the usual overlap under it).
+                let cut_back = border_mm / 2.0 + pull.max(0.0) - st.knockout_overlap_mm;
+                let inset: Option<Vec<Ring>> = (st.knockout && border_mm > 0.0 && cut_back > 0.0)
+                    .then(|| {
+                        let pts: Vec<Vec<Pt>> = target.iter().map(|r| r.pts.clone()).collect();
+                        let region = crate::knockout::shrink(&crate::knockout::region(&pts), cut_back);
+                        crate::knockout::rings_of(&region)
+                            .into_iter()
+                            .map(|pts| Ring { pts, closed: true })
+                            .collect()
+                    });
+                let target: &[Ring] = inset.as_deref().unwrap_or(target);
                 let mut runs = Vec::new();
                 if underlay {
                     // Sparse layer across the top rows (perpendicular), sewn first.
@@ -317,17 +335,33 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
                     runs.extend(outline_laps(&rings, from, OUTLINE_LENGTH_MM));
                 }
                 if border_mm > 0.0 {
-                    let columns = rings
-                        .iter()
-                        .flat_map(|r| {
-                            let closed = Ring {
-                                pts: r.pts.clone(),
-                                closed: true,
-                            };
-                            satin_columns(&closed, (border_mm + 2.0 * pull).max(0.2), density_mm, split)
-                        })
-                        .collect();
-                    runs.extend(order_runs(columns));
+                    let width = (border_mm + 2.0 * pull).max(0.2);
+                    let bd = border_density_mm.unwrap_or(density_mm);
+                    let closed = |r: &Ring| Ring {
+                        pts: r.pts.clone(),
+                        closed: true,
+                    };
+                    if border_underlay {
+                        let kind = if border_mm > AUTO_EDGE_ZIGZAG_MM {
+                            UnderlayKind::EdgeAndZigzag
+                        } else {
+                            UnderlayKind::CenterRun
+                        };
+                        let run_len = underlay_mm.unwrap_or(st.satin_underlay_length_mm);
+                        let gap = underlay_mm.unwrap_or(st.underlay_spacing_mm);
+                        for r in &rings {
+                            let c = closed(r);
+                            let mut own = satin_underlay_runs(&c, border_mm, kind, run_len, gap);
+                            own.extend(satin_columns(&c, width, bd, split));
+                            runs.extend(chain_reversing(own));
+                        }
+                    } else {
+                        let columns = rings
+                            .iter()
+                            .flat_map(|r| satin_columns(&closed(r), width, bd, split))
+                            .collect();
+                        runs.extend(order_runs(columns));
+                    }
                 }
                 runs
             }
@@ -1851,5 +1885,57 @@ mod tests {
                 .sum()
         };
         assert!(n(r#","underlay_mm":1"#) > n(r#","underlay_mm":4"#) + 50);
+    }
+
+    fn plan_with(knockout: bool, stitch: &str) -> Vec<Vec<Pt>> {
+        let mut p = Project::from_json(&format!(
+            r##"{{"objects":[{{"geometry":{BOX30},"stitch":{stitch},"color":"#000000"}}]}}"##
+        ))
+        .unwrap();
+        p.settings.knockout = knockout;
+        plan(&p)
+            .unwrap()
+            .into_iter()
+            .flat_map(|b| b.runs)
+            .map(|r| r.pts)
+            .collect()
+    }
+
+    #[test]
+    fn fill_stops_where_its_satin_border_starts_when_knockout_is_on() {
+        let stitch = r#"{"type":"fill","border_mm":4}"#;
+        let min_x = |runs: &[Vec<Pt>]| runs[0].iter().map(|p| p[0]).fold(f64::INFINITY, f64::min);
+        assert!(min_x(&plan_with(false, stitch)) < 0.1, "without knockout the fill reaches the edge");
+        let cut = plan_with(true, stitch);
+        // Half the border (2 mm) less the 0.3 mm overlap.
+        assert!((min_x(&cut) - 1.7).abs() < 0.1, "{}", min_x(&cut));
+        let top_y = runs_y_range(&cut[0]);
+        assert!(top_y.0 > 1.6 && top_y.1 < 18.4, "{top_y:?}");
+        // The border itself still reaches the real edge.
+        let all_min = cut.iter().flatten().map(|p| p[0]).fold(f64::INFINITY, f64::min);
+        assert!(all_min < -1.5);
+        // A border wider than the shape leaves nothing to fill but still sews the border.
+        let thin = plan_with(true, r#"{"type":"fill","border_mm":40}"#);
+        assert!(!thin.is_empty());
+    }
+
+    fn runs_y_range(run: &[Pt]) -> (f64, f64) {
+        run.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| (lo.min(p[1]), hi.max(p[1])))
+    }
+
+    #[test]
+    fn satin_border_has_its_own_density_and_optional_underlay() {
+        let count = |s: &str| plan_with(false, s).iter().map(|r| r.len()).sum::<usize>();
+        let base = count(r#"{"type":"fill","border_mm":3,"density_mm":0.4}"#);
+        let sparse = count(r#"{"type":"fill","border_mm":3,"density_mm":0.4,"border_density_mm":0.8}"#);
+        assert!(sparse + 200 < base, "{sparse} vs {base}");
+        // The fill itself is unchanged by the border's density.
+        let no_border = count(r#"{"type":"fill","density_mm":0.4}"#);
+        assert!(sparse > no_border);
+        let with = count(r#"{"type":"fill","border_mm":3,"border_underlay":true}"#);
+        assert!(with > base);
+        let runs_with = plan_with(false, r#"{"type":"fill","border_mm":8,"border_underlay":true}"#);
+        let runs_without = plan_with(false, r#"{"type":"fill","border_mm":8}"#);
+        assert!(runs_with.len() >= runs_without.len() + 2, "wide border: edge runs and zig-zag");
     }
 }

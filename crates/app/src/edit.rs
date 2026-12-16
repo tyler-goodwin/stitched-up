@@ -828,6 +828,8 @@ pub fn default_fill() -> StitchSpec {
         underlay_mm: None,
         outline: false,
         border_mm: 0.0,
+        border_density_mm: None,
+        border_underlay: false,
         style: Default::default(),
         angle_end_deg: None,
         stagger: Default::default(),
