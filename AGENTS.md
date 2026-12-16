@@ -33,16 +33,18 @@ cargo run -p stitched-up-cli -- build examples/hello.json -o out.jef --svg out.s
 cargo run -p stitched-up-cli -- inspect out.jef
 ```
 
-Desktop editor:
+Desktop editor (for the user to run; see the rule below):
 
 ```
 cargo run -p stitched-up-app -- examples/hello.json
-cargo run -p stitched-up-app -- examples/hello.json --select 0 --view stitches --screenshot out.png
 ```
 
-`--screenshot` renders a few frames, writes the window to a PNG and exits. Use it to look at the
-UI after changing it (open the PNG with an image viewer/Read tool); `--select N` and
-`--view design|stitches|both` set the state first. Note that it needs a display/GL context.
+**Never launch the GUI yourself.** Do not run `stitched-up-app`, including with `--screenshot`:
+it opens a real window on the user's desktop and interrupts them. Verify UI changes with the
+headless tests in `crates/app/src/tests.rs` (they drive real frames with synthetic events), plus
+`cargo build`/`cargo test`/`cargo clippy`. If something can only be judged by looking at it, say so
+and ask the user to look rather than opening the window. (The `--screenshot`, `--select` and
+`--view` flags exist for the user's own use; they still open a window.)
 
 To verify against an independent implementation (needs `pip install pyembroidery pillow`):
 
@@ -82,7 +84,7 @@ machine has not been checked; do not claim it has.
   compares at the end; any difference recompiles and pushes an undo snapshot. A pointer gesture
   (drag) is one undo step (`in_gesture`). Code that replaces the project wholesale (undo, open,
   new) sets `suppress_history`. So UI code just mutates `self.project`; it doesn't manage history.
-- **Testing the UI.** `tests.rs` runs real frames through `egui::Context::run_ui` with synthetic
+- **Testing the UI.** This is the only way you verify UI behavior. `tests.rs` runs real frames through `egui::Context::run_ui` with synthetic
   pointer/key events (no window). Add a test there for any new interaction. Keep logic that
   doesn't need egui in `edit.rs`/`view.rs` where it is plain unit-testable.
 - **egui version.** eframe 0.38: the root hook is `App::ui(&mut Ui, ..)` (not `update`),
