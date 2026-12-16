@@ -47,6 +47,111 @@ pub fn point_in_rings(p: [f64; 2], rings: &[Vec<[f64; 2]>]) -> bool {
     rings.iter().filter(|r| point_in_polygon(p, r)).count() % 2 == 1
 }
 
+/// Bounding box of several geometries.
+pub fn group_box(geoms: &[&Geometry]) -> Option<([f64; 2], [f64; 2])> {
+    union_box(&geoms.iter().filter_map(|g| g.bounds()).collect::<Vec<_>>())
+}
+
+/// A rectangle standing in for a group's bounding box, so the group can use rect handles.
+pub fn box_geometry(lo: [f64; 2], hi: [f64; 2]) -> Geometry {
+    Geometry::Rect {
+        x: lo[0],
+        y: lo[1],
+        width: hi[0] - lo[0],
+        height: hi[1] - lo[1],
+    }
+}
+
+/// Stretch `g` so that the box `lo..hi` becomes `nlo..nhi`. Text scales uniformly (by the mean of
+/// the two factors) and keeps its angle; everything else stretches freely.
+pub fn remap(g: &Geometry, lo: [f64; 2], hi: [f64; 2], nlo: [f64; 2], nhi: [f64; 2]) -> Geometry {
+    let factor = |a: f64, b: f64, na: f64, nb: f64| {
+        if b - a < 1e-6 {
+            1.0
+        } else {
+            (nb - na) / (b - a)
+        }
+    };
+    let (sx, sy) = (
+        factor(lo[0], hi[0], nlo[0], nhi[0]),
+        factor(lo[1], hi[1], nlo[1], nhi[1]),
+    );
+    let map = |p: [f64; 2]| [nlo[0] + (p[0] - lo[0]) * sx, nlo[1] + (p[1] - lo[1]) * sy];
+    match g {
+        Geometry::Polyline { points, closed } => Geometry::Polyline {
+            points: points.iter().map(|&p| map(p)).collect(),
+            closed: *closed,
+        },
+        Geometry::Compound { rings } => Geometry::Compound {
+            rings: rings
+                .iter()
+                .map(|r| r.iter().map(|&p| map(p)).collect())
+                .collect(),
+        },
+        &Geometry::Rect {
+            x,
+            y,
+            width,
+            height,
+        } => {
+            let (a, b) = (map([x, y]), map([x + width, y + height]));
+            Geometry::Rect {
+                x: a[0].min(b[0]),
+                y: a[1].min(b[1]),
+                width: (b[0] - a[0]).abs(),
+                height: (b[1] - a[1]).abs(),
+            }
+        }
+        &Geometry::Ellipse { cx, cy, rx, ry } => {
+            let c = map([cx, cy]);
+            Geometry::Ellipse {
+                cx: c[0],
+                cy: c[1],
+                rx: rx * sx.abs(),
+                ry: ry * sy.abs(),
+            }
+        }
+        Geometry::Text { .. } => {
+            let mut t = g.clone();
+            if let Geometry::Text {
+                x,
+                y,
+                height_mm,
+                letter_spacing_mm,
+                ..
+            } = &mut t
+            {
+                let s = ((sx + sy) / 2.0).abs();
+                [*x, *y] = map([*x, *y]);
+                *height_mm *= s;
+                *letter_spacing_mm *= s;
+            }
+            t
+        }
+    }
+}
+
+/// Resize a group by dragging a handle of its bounding box to `to`: every original geometry is
+/// remapped from the old box to the new one. Returns the new geometry for each index.
+pub fn resize_group(
+    originals: &[(usize, Geometry)],
+    handle: Handle,
+    to: [f64; 2],
+) -> Vec<(usize, Geometry)> {
+    let geoms: Vec<&Geometry> = originals.iter().map(|(_, g)| g).collect();
+    let Some((lo, hi)) = group_box(&geoms) else {
+        return Vec::new();
+    };
+    let moved = apply_handle(&box_geometry(lo, hi), handle, to);
+    let Some((nlo, nhi)) = moved.bounds() else {
+        return Vec::new();
+    };
+    originals
+        .iter()
+        .map(|(i, g)| (*i, remap(g, lo, hi, nlo, nhi)))
+        .collect()
+}
+
 /// How to line up a group of objects with each other.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Arrange {
@@ -701,6 +806,95 @@ mod tests {
 
     fn bounds_of(p: &Project, i: usize) -> ([f64; 2], [f64; 2]) {
         p.objects[i].geometry.bounds().unwrap()
+    }
+
+    #[test]
+    fn resizing_a_group_stretches_every_member_with_the_box() {
+        let a = Geometry::Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        };
+        let b = Geometry::Ellipse {
+            cx: 30.0,
+            cy: 5.0,
+            rx: 5.0,
+            ry: 5.0,
+        };
+        let originals = vec![(0, a), (1, b)]; // the group box is x 0..35, y 0..10
+        // Drag the right edge from 35 out to 70: x doubles, y is untouched.
+        let out = resize_group(&originals, Handle::Edge { sx: 1, sy: 0 }, [70.0, 5.0]);
+        let Geometry::Rect {
+            x, width, height, ..
+        } = out[0].1
+        else {
+            panic!()
+        };
+        assert!(
+            (x - 0.0).abs() < 1e-9 && (width - 20.0).abs() < 1e-9 && (height - 10.0).abs() < 1e-9
+        );
+        let Geometry::Ellipse { cx, rx, ry, .. } = out[1].1 else {
+            panic!()
+        };
+        assert!((cx - 60.0).abs() < 1e-9 && (rx - 10.0).abs() < 1e-9 && (ry - 5.0).abs() < 1e-9);
+        // The whole group's box is exactly the dragged-to box.
+        let geoms: Vec<&Geometry> = out.iter().map(|(_, g)| g).collect();
+        assert_eq!(group_box(&geoms), Some(([0.0, 0.0], [70.0, 10.0])));
+    }
+
+    #[test]
+    fn resizing_a_group_scales_text_uniformly_and_keeps_polyline_shape() {
+        let text = Geometry::Text {
+            text: "Hi".into(),
+            x: 0.0,
+            y: 10.0,
+            height_mm: 10.0,
+            font: Default::default(),
+            align: Default::default(),
+            letter_spacing_mm: 1.0,
+            angle_deg: 0.0,
+        };
+        let line = Geometry::Polyline {
+            points: vec![[0.0, 0.0], [20.0, 20.0]],
+            closed: false,
+        };
+        let (lo, hi) = group_box(&[&text, &line]).unwrap();
+        // Doubling both sides of the box doubles the text.
+        let out = resize_group(
+            &[(0, text.clone()), (1, line.clone())],
+            Handle::Edge { sx: 1, sy: 1 },
+            [lo[0] + (hi[0] - lo[0]) * 2.0, lo[1] + (hi[1] - lo[1]) * 2.0],
+        );
+        let Geometry::Text {
+            height_mm,
+            letter_spacing_mm,
+            ..
+        } = &out[0].1
+        else {
+            panic!()
+        };
+        assert!((height_mm - 20.0).abs() < 1e-6 && (letter_spacing_mm - 2.0).abs() < 1e-6);
+        let Geometry::Polyline { points, .. } = &out[1].1 else {
+            panic!()
+        };
+        assert!(
+            (points[1][0] - points[0][0] - 40.0).abs() < 1e-6,
+            "{points:?}"
+        );
+    }
+
+    #[test]
+    fn a_group_stacked_in_one_column_still_resizes_without_blowing_up() {
+        let a = Geometry::Polyline {
+            points: vec![[5.0, 0.0], [5.0, 10.0]],
+            closed: false,
+        };
+        let out = resize_group(&[(0, a)], Handle::Edge { sx: 1, sy: 1 }, [9.0, 20.0]);
+        let Geometry::Polyline { points, .. } = &out[0].1 else {
+            panic!()
+        };
+        assert!(points.iter().flatten().all(|v| v.is_finite()));
     }
 
     #[test]

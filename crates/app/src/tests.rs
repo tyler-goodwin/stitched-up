@@ -642,16 +642,18 @@ fn group_delete_and_duplicate_apply_to_all() {
 }
 
 #[test]
-fn ctrl_a_selects_everything_and_hides_handles() {
+fn ctrl_a_selects_everything_and_the_group_has_its_own_handles() {
     let mut h = Harness::new();
     two_rects(&mut h);
     h.chord(Key::A, Modifiers::COMMAND);
     assert_eq!(h.app.all_selected(), vec![0, 1]);
     assert_eq!(
         h.app.tool_hint().as_deref(),
-        Some("Drag to move the group. Shift+click to add or remove objects.")
+        Some(
+            "Drag to move the group, or a handle to resize it. Shift+click to add or remove objects."
+        )
     );
-    // Pressing where a corner handle of a lone selection would be moves the group, not resizes.
+    // Pressing where one member's own corner would be moves the group: only the group box has handles.
     let before = (rect_of(&h.app, 0), rect_of(&h.app, 1));
     h.drag(h.at([-20.0, 10.0]), h.at([-15.0, 10.0]));
     let after = (rect_of(&h.app, 0), rect_of(&h.app, 1));
@@ -1572,5 +1574,35 @@ fn a_box_selects_what_it_touches_and_alt_only_what_it_fully_contains() {
         h.app.all_selected(),
         vec![0],
         "the same box selects it without Alt"
+    );
+}
+
+#[test]
+fn dragging_a_group_handle_resizes_every_member_as_one_undo_step() {
+    let mut h = Harness::new();
+    two_rects(&mut h); // x -40..-20 and 20..40, y -10..10: the group box is x -40..40
+    h.chord(Key::A, Modifiers::COMMAND);
+    // Drag the right edge handle from x=40 to x=80: the box grows from 80 to 120 wide (x1.5).
+    h.drag(h.at([40.0, 0.0]), h.at([80.0, 0.0]));
+    let (a, b) = (rect_of(&h.app, 0), rect_of(&h.app, 1));
+    assert!(
+        (a.0 + 40.0).abs() < 0.2 && (a.2 - 30.0).abs() < 0.3,
+        "left rect {a:?}"
+    );
+    assert!(
+        (b.0 - 50.0).abs() < 0.3 && (b.2 - 30.0).abs() < 0.3,
+        "right rect {b:?}"
+    );
+    assert!(
+        (a.3 - 20.0).abs() < 1e-3 && (b.3 - 20.0).abs() < 1e-3,
+        "heights untouched: {a:?} {b:?}"
+    );
+    assert_eq!(h.app.all_selected(), vec![0, 1], "still a group");
+    h.app.undo();
+    h.frame(vec![]);
+    let (a, b) = (rect_of(&h.app, 0), rect_of(&h.app, 1));
+    assert!(
+        (a.2 - 20.0).abs() < 1e-3 && (b.0 - 20.0).abs() < 1e-3,
+        "one undo restores both"
     );
 }

@@ -149,6 +149,11 @@ pub struct App {
     pub drag: Drag,
     /// The handle being dragged and the geometry as it was when the drag began.
     pub handle_drag: Option<(crate::edit::Handle, stitched_up_core::model::Geometry)>,
+    /// A group-box handle being dragged: the handle and each selected object's original shape.
+    pub group_resize: Option<(
+        crate::edit::Handle,
+        Vec<(usize, stitched_up_core::model::Geometry)>,
+    )>,
     /// While moving a selection: the geometry of each moved object as it was when the drag began,
     /// where the pointer started (world mm), and the top-left of the selection's bounding box.
     /// Moves are computed from this, so snapping doesn't accumulate error.
@@ -320,6 +325,7 @@ impl App {
             need_fit: true,
             drag: Drag::None,
             handle_drag: None,
+            group_resize: None,
             move_drag: None,
             snap: false,
             store: None,

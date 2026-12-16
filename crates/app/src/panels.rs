@@ -200,7 +200,7 @@ impl App {
     pub fn tool_hint(&self) -> Option<String> {
         match self.tool {
             Tool::Select if !self.extra.is_empty() => {
-                Some("Drag to move the group. Shift+click to add or remove objects.".into())
+                Some("Drag to move the group, or a handle to resize it. Shift+click to add or remove objects.".into())
             }
             Tool::Select => match self.selected.and_then(|i| self.project.objects.get(i)).map(|o| &o.geometry) {
                 Some(Geometry::Polyline { .. }) => Some(

@@ -131,8 +131,17 @@ impl App {
                 }
                 Tool::Select if grabbed.is_some() => {
                     let handle = grabbed.unwrap();
-                    let original = self.selected_geometry().cloned();
-                    self.handle_drag = original.map(|g| (handle, g));
+                    if self.extra.is_empty() {
+                        let original = self.selected_geometry().cloned();
+                        self.handle_drag = original.map(|g| (handle, g));
+                    } else {
+                        let originals = self
+                            .all_selected()
+                            .into_iter()
+                            .map(|i| (i, self.project.objects[i].geometry.clone()))
+                            .collect();
+                        self.group_resize = Some((handle, originals));
+                    }
                     Drag::Handle
                 }
                 Tool::Select => match edit::hit(&self.project, w, tol) {
@@ -196,6 +205,16 @@ impl App {
                         self.measure = Some((start, end));
                     }
                 }
+                Drag::Handle if self.group_resize.is_some() => {
+                    if let (Some((handle, originals)), Some(p)) =
+                        (self.group_resize.clone(), response.interact_pointer_pos())
+                    {
+                        let to = snap_to(world_at_view(self.view, rect, p));
+                        for (i, g) in edit::resize_group(&originals, handle, to) {
+                            self.project.objects[i].geometry = g;
+                        }
+                    }
+                }
                 Drag::Handle => {
                     if let (Some((handle, original)), Some(p), Some(i)) = (
                         self.handle_drag.clone(),
@@ -257,6 +276,7 @@ impl App {
             }
             self.drag = Drag::None;
             self.handle_drag = None;
+            self.group_resize = None;
             self.move_drag = None;
         }
 
@@ -385,6 +405,20 @@ impl App {
         }
     }
 
+    /// The bounding box of a multi-selection as a rect geometry (None for one or no object).
+    fn group_box_geometry(&self) -> Option<Geometry> {
+        if self.extra.is_empty() {
+            return None;
+        }
+        let all = self.all_selected();
+        let geoms: Vec<&Geometry> = all
+            .iter()
+            .map(|&i| &self.project.objects[i].geometry)
+            .collect();
+        let (lo, hi) = edit::group_box(&geoms)?;
+        Some(edit::box_geometry(lo, hi))
+    }
+
     fn selected_geometry(&self) -> Option<&Geometry> {
         self.selected
             .and_then(|i| self.project.objects.get(i))
@@ -393,10 +427,11 @@ impl App {
 
     /// The handle of the selected object under screen position `s`, if any.
     fn handle_at(&self, rect: Rect, s: Pos2) -> Option<edit::Handle> {
-        if !self.extra.is_empty() {
-            return None; // a group has no handles
-        }
-        let g = self.selected_geometry()?;
+        let group_box = self.group_box_geometry();
+        let g = match &group_box {
+            Some(b) => b,
+            None => self.selected_geometry()?,
+        };
         edit::handles(g)
             .into_iter()
             .map(|(h, p)| (h, self.view.to_screen(rect, p).distance(s)))
@@ -637,6 +672,25 @@ impl App {
         let all = self.all_selected();
         for &i in &all {
             self.paint_selected_object(painter, rect, i, all.len() == 1);
+        }
+        if let Some(b) = self.group_box_geometry() {
+            if let Some((lo, hi)) = b.bounds() {
+                let r = Rect::from_two_pos(
+                    self.view.to_screen(rect, lo),
+                    self.view.to_screen(rect, hi),
+                );
+                painter.rect_stroke(
+                    r.expand(5.0),
+                    2.0,
+                    Stroke::new(1.0, ACCENT),
+                    StrokeKind::Outside,
+                );
+            }
+            for (_, p) in edit::handles(&b) {
+                let r = Rect::from_center_size(self.view.to_screen(rect, p), Vec2::splat(8.0));
+                painter.rect_filled(r, 1.0, Color32::WHITE);
+                painter.rect_stroke(r, 1.0, Stroke::new(1.5, ACCENT), StrokeKind::Middle);
+            }
         }
     }
 
