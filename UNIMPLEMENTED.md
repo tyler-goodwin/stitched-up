@@ -14,8 +14,8 @@ Entries are roughly ordered by importance within each section.
   writers do. Its real meaning is unknown.
 - **Lock stitch pattern.** Tie-in/tie-off stitches are a 0.8 mm forward-and-back stroke at the
   start and end of each object and around trims (`settings.lock_stitches`, on by default). The
-  length (`settings.lock_length_mm`) and shape are a reasonable guess, not checked against a real sew-out, and a machine that
-  adds its own locks on trim may double up.
+  length (`settings.lock_length_mm`) and shape are a reasonable guess, not checked against a
+  real sew-out, and a machine that adds its own locks on trim may double up.
 - **Trim encoding.** A trim is written as three zero-length jumps (`80 02 00 00`). Unverified
   on hardware, and the count may be machine-dependent.
 
@@ -29,12 +29,13 @@ Entries are roughly ordered by importance within each section.
   by name, not the font data), text on a path, and underline/outline effects. Filled text also
   inherits the generic fill gaps below (jumps between letters, no underlay).
 - **Satin quality.** The column direction is smoothed over half its width, so corners fan
-  out, but stitches still bunch on the inside of tight corners, there is wide
-  satins only get a warning (they should split or switch to a different stitch), and no two-rail satin (explicit
-  left/right edges). The smoothing window is fixed.
+  out, but stitches still bunch on the inside of tight corners. Wide satins only get a warning
+  (they should split or switch to a different stitch). There is no two-rail satin (explicit
+  left/right edges), and the smoothing window is fixed.
 - **Underlay.** Satin has an optional center-run and fills an optional sparse crosswise layer
-  (`underlay: true`), both fixed-parameter and unverified on fabric. Missing: edge-run and
-  zig-zag underlay, per-object spacing (spacing and length are project-wide settings), and automatic underlay for wide satins.
+  (`underlay: true`), both unverified on fabric. Missing: edge-run and zig-zag underlay,
+  per-object spacing (spacing and length are project-wide settings), and automatic underlay
+  for wide satins.
 - **Pull compensation.** Shapes are not widened to offset fabric pull.
 - **Fill travel.** Runs within a fill are visited nearest-first, but every break between runs
   (concave shapes, separate letters) is still a jump. Better: travel along the shape's edge under
@@ -51,7 +52,9 @@ Entries are roughly ordered by importance within each section.
 ## Project model
 
 - **Curves.** Geometry is polylines, rects, and ellipses only. No Bezier/arc paths.
-- **Transforms and structure.** No rotation, scale, groups, or reusable components.
+- **Transforms and structure.** Rotation and flipping are applied to the geometry, so there is
+  no stored transform, no scale other than resizing, no persistent groups, and no reusable
+  components.
 - **Color and thread ordering.** Objects sew in file order; there is no color-change
   minimization or travel-distance optimization.
 - **Thread brands.** Only the Janome palette; no mapping to other brands' thread charts.
