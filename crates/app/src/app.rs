@@ -7,6 +7,14 @@ use std::path::{Path, PathBuf};
 use stitched_up_core::model::{CURRENT_VERSION, HoopSpec, Project, Settings};
 use stitched_up_core::{Compiled, Error, Stats, compile, preview};
 
+/// State of an in-progress move of the selection; see `App::move_drag`.
+#[derive(Clone, Debug)]
+pub struct MoveDrag {
+    pub originals: Vec<(usize, stitched_up_core::model::Geometry)>,
+    pub origin: [f64; 2],
+    pub top_left: [f64; 2],
+}
+
 /// An in-place change to the selection's shape.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Transform {
@@ -119,6 +127,14 @@ pub struct App {
     pub drag: Drag,
     /// The handle being dragged and the geometry as it was when the drag began.
     pub handle_drag: Option<(crate::edit::Handle, stitched_up_core::model::Geometry)>,
+    /// While moving a selection: the geometry of each moved object as it was when the drag began,
+    /// where the pointer started (world mm), and the top-left of the selection's bounding box.
+    /// Moves are computed from this, so snapping doesn't accumulate error.
+    pub move_drag: Option<MoveDrag>,
+    /// Snap points to the visible grid (hold Alt to bypass).
+    pub snap: bool,
+    /// Whether Alt was held on the last canvas frame (it bypasses snapping).
+    pub alt_held: bool,
     /// Points of the polyline being drawn.
     pub pending: Vec<[f64; 2]>,
     /// World position of the pointer over the canvas, if any.
@@ -174,6 +190,9 @@ impl App {
             need_fit: true,
             drag: Drag::None,
             handle_drag: None,
+            move_drag: None,
+            snap: false,
+            alt_held: false,
             pending: Vec::new(),
             cursor: None,
             canvas_rect: egui::Rect::NOTHING,

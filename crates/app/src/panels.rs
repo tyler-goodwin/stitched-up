@@ -133,6 +133,7 @@ impl App {
                     ui.radio_value(&mut self.mode, ViewMode::Design, "Shapes only");
                     ui.separator();
                     ui.checkbox(&mut self.show_grid, "Grid");
+                    ui.checkbox(&mut self.snap, "Snap to grid (hold Alt to bypass)");
                     if ui.button("Fit hoop   Home").clicked() {
                         self.need_fit = true;
                         ui.close();

@@ -78,7 +78,8 @@ JEF export, and asks before discarding unsaved changes. Missing:
   together. Rotation and flipping are
   applied in place (rects and ellipses at non-right angles become polylines; text keeps an
   `angle_deg` but can't be mirrored, and there is no drag-to-rotate handle). Missing: resizing a multi-selection, drag-box (marquee) selection,
-  snapping, persistent groups, aligning/distributing objects, and copying to or from the system
+  snapping to other objects or guides (View > Snap to grid snaps drawing, moving, resizing and
+  polyline points to the visible grid; Alt bypasses it), persistent groups, aligning/distributing objects, and copying to or from the system
   clipboard (the clipboard is internal to the running app).
 - **Concave shapes in the shapes view.** egui only fills convex polygons, so concave polylines
   (like the star in `hello.json`) show as outlines; rects and ellipses are filled.

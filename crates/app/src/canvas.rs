@@ -21,6 +21,15 @@ pub fn thread_color(index: u8) -> Color32 {
     Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
 }
 
+/// The minor grid spacing in mm at this zoom: the smallest of 1, 5, 10, 50, 100 that is at
+/// least 9 px apart. Snapping uses the same step, so it always snaps to visible grid lines.
+pub fn grid_step(zoom: f64) -> f64 {
+    [1.0, 5.0, 10.0, 50.0, 100.0]
+        .into_iter()
+        .find(|m| m * zoom >= 9.0)
+        .unwrap_or(100.0)
+}
+
 fn world_at_view(view: crate::view::View, rect: Rect, p: Pos2) -> [f64; 2] {
     view.to_world(rect, p)
 }
@@ -75,6 +84,7 @@ impl App {
                 .unwrap_or(rect.center());
             let w = world_at(self, origin);
             let shift = ui.input(|i| i.modifiers.shift || i.modifiers.command);
+            let alt = ui.input(|i| i.modifiers.alt);
             let grabbed = (self.tool == Tool::Select)
                 .then(|| self.handle_at(rect, origin))
                 .flatten();
@@ -93,15 +103,28 @@ impl App {
                         } else if !self.is_selected(i) {
                             self.toggle_selected(i);
                         }
+                        self.begin_move(w);
                         Drag::Move
                     }
                     None => Drag::Pan,
                 },
-                Tool::Rect | Tool::Ellipse => Drag::Create { start: w },
+                Tool::Rect | Tool::Ellipse => Drag::Create {
+                    start: self.snapped(w, alt),
+                },
                 Tool::Polyline | Tool::Text => Drag::None,
             };
         }
 
+        let alt_now = ui.input(|i| i.modifiers.alt);
+        self.alt_held = alt_now;
+        let (snap_on, step) = (self.snap && !alt_now, grid_step(self.view.zoom));
+        let snap_to = move |p: [f64; 2]| {
+            if snap_on {
+                [(p[0] / step).round() * step, (p[1] / step).round() * step]
+            } else {
+                p
+            }
+        };
         if response.dragged_by(PointerButton::Primary) {
             match self.drag {
                 Drag::Pan => self.view.pan_px(response.drag_delta()),
@@ -112,18 +135,27 @@ impl App {
                         self.selected,
                     ) && let Some(obj) = self.project.objects.get_mut(i)
                     {
-                        obj.geometry = edit::apply_handle(
-                            &original,
-                            handle,
-                            world_at_view(self.view, rect, p),
-                        );
+                        let to = world_at_view(self.view, rect, p);
+                        obj.geometry = edit::apply_handle(&original, handle, snap_to(to));
                     }
                 }
                 Drag::Move => {
-                    let d = response.drag_delta();
-                    let (dx, dy) = (d.x as f64 / self.view.zoom, d.y as f64 / self.view.zoom);
-                    for i in self.all_selected() {
-                        self.project.objects[i].geometry.translate(dx, dy);
+                    if let (Some(m), Some(p)) =
+                        (self.move_drag.clone(), response.interact_pointer_pos())
+                    {
+                        let raw = world_at_view(self.view, rect, p);
+                        let mut d = [raw[0] - m.origin[0], raw[1] - m.origin[1]];
+                        if self.snap && !alt_now {
+                            // Land the selection's top-left corner on the grid.
+                            let target =
+                                self.snapped([m.top_left[0] + d[0], m.top_left[1] + d[1]], false);
+                            d = [target[0] - m.top_left[0], target[1] - m.top_left[1]];
+                        }
+                        for (i, g) in &m.originals {
+                            let mut g = g.clone();
+                            g.translate(d[0], d[1]);
+                            self.project.objects[*i].geometry = g;
+                        }
                     }
                 }
                 _ => {}
@@ -134,10 +166,11 @@ impl App {
             if let (Drag::Create { start }, Some(end)) =
                 (self.drag, self.cursor_or_pointer(response, rect))
             {
-                self.finish_drag_shape(start, end);
+                self.finish_drag_shape(start, self.snapped(end, alt_now));
             }
             self.drag = Drag::None;
             self.handle_drag = None;
+            self.move_drag = None;
         }
 
         if response.clicked_by(PointerButton::Primary)
@@ -158,7 +191,10 @@ impl App {
                         }
                         (hit, false) => self.select_only(hit),
                     },
-                    Tool::Polyline => self.pending.push(w),
+                    Tool::Polyline => {
+                        let p = self.snapped(w, alt_now);
+                        self.pending.push(p)
+                    }
                     Tool::Text => self.add_text_at(w),
                     _ => {}
                 }
@@ -175,6 +211,35 @@ impl App {
                 _ => {}
             }
         }
+    }
+
+    /// Remember the selection as it is now, so a drag can move it without drift.
+    fn begin_move(&mut self, origin: [f64; 2]) {
+        let originals: Vec<_> = self
+            .all_selected()
+            .into_iter()
+            .map(|i| (i, self.project.objects[i].geometry.clone()))
+            .collect();
+        let top_left = originals
+            .iter()
+            .filter_map(|(_, g)| g.bounds())
+            .fold([f64::INFINITY; 2], |a, (lo, _)| {
+                [a[0].min(lo[0]), a[1].min(lo[1])]
+            });
+        self.move_drag = Some(crate::app::MoveDrag {
+            originals,
+            origin,
+            top_left,
+        });
+    }
+
+    /// `p` rounded to the grid step if snapping is on (and `bypass`, i.e. Alt, isn't held).
+    pub fn snapped(&self, p: [f64; 2], bypass: bool) -> [f64; 2] {
+        if !self.snap || bypass {
+            return p;
+        }
+        let step = grid_step(self.view.zoom);
+        [(p[0] / step).round() * step, (p[1] / step).round() * step]
     }
 
     fn selected_geometry(&self) -> Option<&Geometry> {
@@ -311,10 +376,7 @@ impl App {
 
     fn paint_grid(&self, painter: &egui::Painter, rect: Rect, hoop: Rect) {
         let v = self.view;
-        let minor = [1.0, 5.0, 10.0, 50.0, 100.0]
-            .into_iter()
-            .find(|m| m * v.zoom >= 9.0)
-            .unwrap_or(100.0);
+        let minor = grid_step(v.zoom);
         let (lo, hi) = v.visible(rect);
         let clip = painter.with_clip_rect(hoop.intersect(rect));
         let line = |major: bool| {
@@ -445,6 +507,7 @@ impl App {
         let stroke = Stroke::new(1.5, ACCENT);
         match (self.tool, self.drag, self.cursor) {
             (Tool::Rect | Tool::Ellipse, Drag::Create { start }, Some(end)) => {
+                let end = self.snapped(end, self.alt_held);
                 let r = Rect::from_two_pos(
                     self.view.to_screen(rect, start),
                     self.view.to_screen(rect, end),

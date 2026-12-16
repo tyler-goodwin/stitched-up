@@ -805,3 +805,114 @@ fn flipping_mirrors_the_group_and_text_refuses_to_mirror() {
         g => panic!("{g:?}"),
     }
 }
+
+fn on_grid(v: f64, step: f64) -> bool {
+    let k = v / step;
+    (k - k.round()).abs() < 1e-6
+}
+
+fn snapping_harness() -> (Harness, f64) {
+    let mut h = Harness::new();
+    h.app.snap = true;
+    let step = crate::canvas::grid_step(h.app.view.zoom);
+    (h, step)
+}
+
+#[test]
+fn snapping_puts_a_new_rect_on_the_grid() {
+    let (mut h, step) = snapping_harness();
+    h.app.tool = Tool::Rect;
+    h.drag(h.at([-19.3, -9.1]), h.at([21.2, 10.4]));
+    let (x, y, w, hh) = rect_of(&h.app, 0);
+    assert!(
+        [x, y, x + w, y + hh].iter().all(|&v| on_grid(v, step)),
+        "{x} {y} {w} {hh} step {step}"
+    );
+    assert!(w > 0.0 && hh > 0.0);
+}
+
+#[test]
+fn holding_alt_bypasses_snapping() {
+    let (mut h, step) = snapping_harness();
+    h.runner.modifiers = Modifiers::ALT;
+    h.app.tool = Tool::Rect;
+    h.drag(h.at([-19.3, -9.1]), h.at([21.2, 10.4]));
+    h.runner.modifiers = Modifiers::NONE;
+    let (x, ..) = rect_of(&h.app, 0);
+    assert!(!on_grid(x, step), "x = {x} should be the raw -19.3");
+    assert!((x + 19.3).abs() < 0.2);
+}
+
+#[test]
+fn snapping_off_leaves_coordinates_raw() {
+    let mut h = Harness::new();
+    assert!(!h.app.snap, "off by default");
+    h.app.tool = Tool::Rect;
+    h.drag(h.at([-19.3, -9.1]), h.at([21.2, 10.4]));
+    let (x, ..) = rect_of(&h.app, 0);
+    assert!((x + 19.3).abs() < 0.2);
+}
+
+#[test]
+fn moving_snaps_the_top_left_corner_without_drift() {
+    let (mut h, step) = snapping_harness();
+    h.app.snap = false;
+    h.app.tool = Tool::Rect;
+    h.drag(h.at([-19.3, -9.1]), h.at([21.2, 10.4])); // off-grid original
+    h.app.snap = true;
+    let (x0, y0, w0, h0) = rect_of(&h.app, 0);
+    h.drag(h.at([0.0, 0.0]), h.at([13.7, 8.2]));
+    let (x1, y1, w1, h1) = rect_of(&h.app, 0);
+    assert!(
+        on_grid(x1, step) && on_grid(y1, step),
+        "({x1}, {y1}) step {step}"
+    );
+    assert!(
+        (w1 - w0).abs() < 1e-6 && (h1 - h0).abs() < 1e-6,
+        "size unchanged"
+    );
+    assert!(
+        (x1 - (x0 + 13.7)).abs() <= step && (y1 - (y0 + 8.2)).abs() <= step,
+        "moved about as far as dragged"
+    );
+    h.app.undo();
+    h.frame(vec![]);
+    assert_eq!(
+        rect_of(&h.app, 0),
+        (x0, y0, w0, h0),
+        "one undo step back to the original"
+    );
+}
+
+#[test]
+fn resizing_by_a_handle_snaps_the_dragged_edge() {
+    let (mut h, step) = snapping_harness();
+    h.app.tool = Tool::Rect;
+    h.drag(h.at([-20.0, -10.0]), h.at([20.0, 10.0]));
+    let before = rect_of(&h.app, 0);
+    let right = before.0 + before.2;
+    h.drag(h.at([right, 0.0]), h.at([right + 13.4, 0.0]));
+    let (x, _, w, _) = rect_of(&h.app, 0);
+    assert!(on_grid(x + w, step), "right edge {} step {step}", x + w);
+    assert!(w > before.2);
+}
+
+#[test]
+fn polyline_points_snap() {
+    let (mut h, step) = snapping_harness();
+    h.app.tool = Tool::Polyline;
+    for p in [[-17.3, 2.2], [3.1, -8.4], [18.9, 6.6]] {
+        h.click(h.at(p));
+    }
+    h.key(Key::Enter);
+    let Geometry::Polyline { points, .. } = &h.app.project.objects[0].geometry else {
+        panic!()
+    };
+    assert_eq!(points.len(), 3);
+    assert!(
+        points
+            .iter()
+            .all(|p| on_grid(p[0], step) && on_grid(p[1], step)),
+        "{points:?} step {step}"
+    );
+}
