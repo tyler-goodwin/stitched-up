@@ -7,6 +7,15 @@ use std::path::{Path, PathBuf};
 use stitched_up_core::model::{CURRENT_VERSION, HoopSpec, Project, Settings};
 use stitched_up_core::{Compiled, Error, Stats, compile, preview};
 
+/// An in-place change to the selection's shape.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Transform {
+    /// Degrees, clockwise on screen.
+    Rotate(f64),
+    FlipHorizontal,
+    FlipVertical,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tool {
     Select,
@@ -93,6 +102,8 @@ pub struct App {
     pub selected: Option<usize>,
     /// Text in the hex color box.
     pub hex_input: String,
+    /// Degrees in the inspector's Rotate box.
+    pub rotate_by: f64,
     /// Further selected objects beyond `selected` (Shift/Ctrl-click). Empty for a single
     /// selection; anything else treats the selection as a group.
     pub extra: std::collections::BTreeSet<usize>,
@@ -152,6 +163,7 @@ impl App {
             suppress_history: false,
             selected: None,
             hex_input: String::new(),
+            rotate_by: 15.0,
             extra: Default::default(),
             clipboard: Vec::new(),
             paste_count: 0,
@@ -506,7 +518,7 @@ impl App {
         if ctx.egui_wants_keyboard_input() {
             return;
         }
-        let (copy, cut, paste, select_all) = ctx.input_mut(|i| {
+        let (copy, cut, paste, select_all, rotate) = ctx.input_mut(|i| {
             let has = |i: &egui::InputState, f: fn(&egui::Event) -> bool| i.events.iter().any(f);
             let (ec, ex, ep) = (
                 has(i, |e| matches!(e, egui::Event::Copy)),
@@ -518,6 +530,7 @@ impl App {
                 ex | i.consume_shortcut(&cmd(Key::X)),
                 ep | i.consume_shortcut(&cmd(Key::V)),
                 i.consume_shortcut(&cmd(Key::A)),
+                i.consume_shortcut(&cmd(Key::R)),
             )
         });
         if cut {
@@ -531,6 +544,9 @@ impl App {
         }
         if select_all {
             self.select_all();
+        }
+        if rotate {
+            self.transform_selected(Transform::Rotate(90.0));
         }
         let (delete, escape, enter, home) = ctx.input(|i| {
             (
@@ -626,6 +642,40 @@ impl App {
                     .collect();
                 self.add_objects(copies, 5.0);
             }
+        }
+    }
+
+    /// Rotate or mirror the selected objects about the center of their combined bounding box.
+    /// Text can't be transformed yet and is left alone (with a message).
+    pub fn transform_selected(&mut self, t: Transform) {
+        let all = self.all_selected();
+        let boxes = all
+            .iter()
+            .filter_map(|&i| self.project.objects[i].geometry.bounds());
+        let Some((lo, hi)) = boxes.reduce(|(lo, hi), (l, h)| {
+            (
+                [lo[0].min(l[0]), lo[1].min(l[1])],
+                [hi[0].max(h[0]), hi[1].max(h[1])],
+            )
+        }) else {
+            return;
+        };
+        let pivot = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
+        let mut skipped = 0;
+        for &i in &all {
+            let g = &self.project.objects[i].geometry;
+            let new = match t {
+                Transform::Rotate(deg) => g.rotated(deg, pivot),
+                Transform::FlipHorizontal => g.flipped(true, pivot[0]),
+                Transform::FlipVertical => g.flipped(false, pivot[1]),
+            };
+            match new {
+                Some(g) => self.project.objects[i].geometry = g,
+                None => skipped += 1,
+            }
+        }
+        if skipped > 0 {
+            self.say("Text can't be rotated or flipped yet", true);
         }
     }
 

@@ -75,7 +75,9 @@ JEF export, and asks before discarding unsaved changes. Missing:
 - **More canvas editing.** Shapes can be moved and resized by handles, and polyline points
   can be dragged, inserted (double-click a segment) and deleted (Ctrl+click). Shift/Ctrl-click or
   Ctrl+A selects several objects, which move, delete, duplicate, recolor, copy, cut and paste
-  together. Missing: rotation and resizing a multi-selection, drag-box (marquee) selection,
+  together. Rotation and flipping are
+  applied in place (rects and ellipses at non-right angles become polylines; text can't be
+  rotated or flipped yet, and there is no drag-to-rotate handle). Missing: resizing a multi-selection, drag-box (marquee) selection,
   snapping, persistent groups, aligning/distributing objects, and copying to or from the system
   clipboard (the clipboard is internal to the running app).
 - **Concave shapes in the shapes view.** egui only fills convex polygons, so concave polylines

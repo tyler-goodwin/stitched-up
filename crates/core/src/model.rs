@@ -253,6 +253,109 @@ impl Geometry {
         }
     }
 
+    /// The shape rotated by `deg` about `pivot`. Positive is clockwise on screen (+y is down).
+    /// Rectangles and ellipses stay themselves for multiples of 90 degrees and become closed
+    /// polylines at other angles. Text has no rotation yet, so it returns `None`.
+    pub fn rotated(&self, deg: f64, pivot: [f64; 2]) -> Option<Geometry> {
+        let quarters = (deg / 90.0).round();
+        let square = (deg - quarters * 90.0).abs() < 1e-9;
+        // Exact values for quarter turns, so they don't pick up float noise.
+        let (s, c) = match (square, (quarters as i64).rem_euclid(4)) {
+            (true, 0) => (0.0, 1.0),
+            (true, 1) => (1.0, 0.0),
+            (true, 2) => (0.0, -1.0),
+            (true, _) => (-1.0, 0.0),
+            (false, _) => deg.to_radians().sin_cos(),
+        };
+        let rot = |p: [f64; 2]| {
+            let (dx, dy) = (p[0] - pivot[0], p[1] - pivot[1]);
+            [pivot[0] + dx * c - dy * s, pivot[1] + dx * s + dy * c]
+        };
+        let odd = square && (quarters as i64).rem_euclid(2) == 1;
+        match self {
+            Geometry::Text { .. } => None,
+            Geometry::Polyline { points, closed } => Some(Geometry::Polyline {
+                points: points.iter().map(|&p| rot(p)).collect(),
+                closed: *closed,
+            }),
+            &Geometry::Rect {
+                x,
+                y,
+                width,
+                height,
+            } if square => {
+                let [cx, cy] = rot([x + width / 2.0, y + height / 2.0]);
+                let (w, h) = if odd {
+                    (height, width)
+                } else {
+                    (width, height)
+                };
+                Some(Geometry::Rect {
+                    x: cx - w / 2.0,
+                    y: cy - h / 2.0,
+                    width: w,
+                    height: h,
+                })
+            }
+            &Geometry::Ellipse { cx, cy, rx, ry } if square => {
+                let [cx, cy] = rot([cx, cy]);
+                let (rx, ry) = if odd { (ry, rx) } else { (rx, ry) };
+                Some(Geometry::Ellipse { cx, cy, rx, ry })
+            }
+            Geometry::Rect { .. } | Geometry::Ellipse { .. } => {
+                let (pts, closed) = self.to_points();
+                Some(Geometry::Polyline {
+                    points: pts.into_iter().map(rot).collect(),
+                    closed,
+                })
+            }
+        }
+    }
+
+    /// The shape mirrored left-right about the vertical line `x = axis` (or, with `horizontal`
+    /// false, top-bottom about `y = axis`). Text can't be mirrored: `None`.
+    pub fn flipped(&self, horizontal: bool, axis: f64) -> Option<Geometry> {
+        let flip = |v: f64| 2.0 * axis - v;
+        let pt = |p: [f64; 2]| {
+            if horizontal {
+                [flip(p[0]), p[1]]
+            } else {
+                [p[0], flip(p[1])]
+            }
+        };
+        match self {
+            Geometry::Text { .. } => None,
+            Geometry::Polyline { points, closed } => Some(Geometry::Polyline {
+                points: points.iter().map(|&p| pt(p)).collect(),
+                closed: *closed,
+            }),
+            &Geometry::Rect {
+                x,
+                y,
+                width,
+                height,
+            } => Some(if horizontal {
+                Geometry::Rect {
+                    x: flip(x + width),
+                    y,
+                    width,
+                    height,
+                }
+            } else {
+                Geometry::Rect {
+                    x,
+                    y: flip(y + height),
+                    width,
+                    height,
+                }
+            }),
+            &Geometry::Ellipse { cx, cy, rx, ry } => {
+                let [cx, cy] = pt([cx, cy]);
+                Some(Geometry::Ellipse { cx, cy, rx, ry })
+            }
+        }
+    }
+
     pub fn translate(&mut self, dx: f64, dy: f64) {
         match self {
             Geometry::Polyline { points, .. } => {
@@ -432,6 +535,133 @@ there"
         assert_eq!(again.objects[0].geometry, p.objects[0].geometry);
         let (lo, hi) = p.objects[0].geometry.bounds().unwrap();
         assert!(hi[0] > lo[0] && hi[1] > lo[1]);
+    }
+
+    fn close(a: [f64; 2], b: [f64; 2]) -> bool {
+        (a[0] - b[0]).abs() < 1e-9 && (a[1] - b[1]).abs() < 1e-9
+    }
+
+    #[test]
+    fn quarter_turns_keep_rects_and_ellipses_exact() {
+        let r = Geometry::Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 4.0,
+        };
+        // 90 degrees clockwise about (0,0): (x,y) -> (-y,x), so the box lands left of the pivot.
+        let g = r.rotated(90.0, [0.0, 0.0]).unwrap();
+        assert_eq!(
+            g,
+            Geometry::Rect {
+                x: -4.0,
+                y: 0.0,
+                width: 4.0,
+                height: 10.0
+            }
+        );
+        assert_eq!(
+            r.rotated(180.0, [5.0, 2.0]).unwrap(),
+            r,
+            "half turn about its own center"
+        );
+        assert_eq!(
+            r.rotated(-90.0, [0.0, 0.0]).unwrap().bounds(),
+            Some(([0.0, -10.0], [4.0, 0.0]))
+        );
+        let e = Geometry::Ellipse {
+            cx: 3.0,
+            cy: 0.0,
+            rx: 5.0,
+            ry: 2.0,
+        };
+        assert_eq!(
+            e.rotated(90.0, [0.0, 0.0]).unwrap(),
+            Geometry::Ellipse {
+                cx: 0.0,
+                cy: 3.0,
+                rx: 2.0,
+                ry: 5.0
+            }
+        );
+    }
+
+    #[test]
+    fn other_angles_turn_shapes_into_polylines_that_keep_their_size() {
+        let r = Geometry::Rect {
+            x: -5.0,
+            y: -2.0,
+            width: 10.0,
+            height: 4.0,
+        };
+        let Some(Geometry::Polyline { points, closed }) = r.rotated(30.0, [0.0, 0.0]) else {
+            panic!("expected a polyline")
+        };
+        assert!(closed && points.len() == 4);
+        let side =
+            |a: usize, b: usize| (points[a][0] - points[b][0]).hypot(points[a][1] - points[b][1]);
+        assert!((side(0, 1) - 10.0).abs() < 1e-9 && (side(1, 2) - 4.0).abs() < 1e-9);
+        // Clockwise on screen: the top-left corner (-5,-2) swings up and to the left... check one.
+        let (s, c) = 30f64.to_radians().sin_cos();
+        assert!(close(points[0], [-5.0 * c + 2.0 * s, -5.0 * s - 2.0 * c]));
+        // Rotating back restores the original corners.
+        let Some(Geometry::Polyline { points: back, .. }) = Geometry::Polyline {
+            points: points.clone(),
+            closed: true,
+        }
+        .rotated(-30.0, [0.0, 0.0]) else {
+            panic!()
+        };
+        assert!(close(back[0], [-5.0, -2.0]) && close(back[2], [5.0, 2.0]));
+    }
+
+    #[test]
+    fn flips_mirror_about_an_axis_and_text_is_refused() {
+        let r = Geometry::Rect {
+            x: 2.0,
+            y: 0.0,
+            width: 4.0,
+            height: 3.0,
+        };
+        assert_eq!(
+            r.flipped(true, 0.0).unwrap(),
+            Geometry::Rect {
+                x: -6.0,
+                y: 0.0,
+                width: 4.0,
+                height: 3.0
+            }
+        );
+        assert_eq!(
+            r.flipped(false, 0.0).unwrap(),
+            Geometry::Rect {
+                x: 2.0,
+                y: -3.0,
+                width: 4.0,
+                height: 3.0
+            }
+        );
+        let l = Geometry::Polyline {
+            points: vec![[1.0, 1.0], [3.0, 2.0]],
+            closed: false,
+        };
+        assert_eq!(
+            l.flipped(true, 2.0).unwrap(),
+            Geometry::Polyline {
+                points: vec![[3.0, 1.0], [1.0, 2.0]],
+                closed: false
+            }
+        );
+        let text = Geometry::Text {
+            text: "A".into(),
+            x: 0.0,
+            y: 0.0,
+            height_mm: 10.0,
+            font: Default::default(),
+            align: Default::default(),
+            letter_spacing_mm: 0.0,
+        };
+        assert!(text.flipped(true, 0.0).is_none() && text.rotated(90.0, [0.0, 0.0]).is_none());
     }
 
     #[test]

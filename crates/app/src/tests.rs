@@ -702,7 +702,7 @@ fn pasting_with_an_empty_clipboard_does_nothing() {
 }
 
 fn type_hex(h: &mut Harness, text: &str) {
-    let id = egui::Id::new(crate::panels::HEX_INPUT_ID);
+    let id = egui::Id::unique(crate::panels::HEX_INPUT_ID);
     h.runner.ctx.memory_mut(|m| m.request_focus(id));
     h.frame(vec![]);
     h.frame(vec![Event::Text(text.to_string())]);
@@ -732,4 +732,68 @@ fn a_bad_hex_color_is_rejected_with_a_message() {
         matches!(&h.app.message, Some((_, true))),
         "an error is shown"
     );
+}
+
+#[test]
+fn rotating_a_rect_by_90_swaps_its_size_about_its_center() {
+    let mut h = Harness::new();
+    make_rect(&mut h, [-20.0, -10.0], [20.0, 10.0]);
+    let (x0, y0, w0, h0) = rect_of(&h.app, 0);
+    h.chord(Key::R, Modifiers::COMMAND);
+    let (x1, y1, w1, h1) = rect_of(&h.app, 0);
+    assert!((w1 - h0).abs() < 1e-3 && (h1 - w0).abs() < 1e-3);
+    // Same center.
+    assert!(((x1 + w1 / 2.0) - (x0 + w0 / 2.0)).abs() < 1e-3);
+    assert!(((y1 + h1 / 2.0) - (y0 + h0 / 2.0)).abs() < 1e-3);
+    h.app.undo();
+    h.frame(vec![]);
+    assert_eq!(
+        rect_of(&h.app, 0),
+        (x0, y0, w0, h0),
+        "rotation is one undo step"
+    );
+}
+
+#[test]
+fn a_group_rotates_about_its_shared_center() {
+    let mut h = Harness::new();
+    two_rects(&mut h); // left at x -40..-20, right at 20..40, both y -10..10
+    h.app.select_all();
+    h.app
+        .transform_selected(crate::app::Transform::Rotate(90.0));
+    h.frame(vec![]);
+    // The pair swaps from left/right to above/below, about the group's center (0, 0).
+    let (a, b) = (rect_of(&h.app, 0), rect_of(&h.app, 1));
+    let cy = |r: (f64, f64, f64, f64)| r.1 + r.3 / 2.0;
+    assert!(
+        (cy(a) + 30.0).abs() < 1e-3 && (cy(b) - 30.0).abs() < 1e-3,
+        "{a:?} {b:?}"
+    );
+}
+
+#[test]
+fn flipping_mirrors_the_group_and_text_is_skipped_with_a_message() {
+    let mut h = Harness::new();
+    two_rects(&mut h);
+    h.app.select_all();
+    h.app
+        .transform_selected(crate::app::Transform::FlipHorizontal);
+    h.frame(vec![]);
+    let (a, b) = (rect_of(&h.app, 0), rect_of(&h.app, 1));
+    assert!(
+        (a.0 - 20.0).abs() < 1e-3 && (b.0 + 40.0).abs() < 1e-3,
+        "{a:?} {b:?}"
+    );
+
+    h.app.tool = Tool::Text;
+    h.click(h.at([0.0, 40.0]));
+    let before = h.app.project.objects[2].geometry.clone();
+    h.app
+        .transform_selected(crate::app::Transform::Rotate(45.0));
+    h.frame(vec![]);
+    assert_eq!(
+        h.app.project.objects[2].geometry, before,
+        "text is left alone"
+    );
+    assert!(matches!(&h.app.message, Some((m, true)) if m.contains("Text")));
 }

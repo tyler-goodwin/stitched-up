@@ -1,6 +1,6 @@
 //! Menu bar, tool/object list, inspector and status bar.
 
-use crate::app::{App, Pending, Tool, ViewMode};
+use crate::app::{App, Pending, Tool, Transform, ViewMode};
 use crate::canvas::thread_color;
 use crate::edit;
 use eframe::egui::{
@@ -26,6 +26,16 @@ fn mm_range(ui: &mut Ui, label: &str, value: &mut f64, min: f64, max: f64) {
     );
     ui.end_row();
 }
+
+const TRANSFORMS: [(&str, Transform); 4] = [
+    ("Rotate 90 degrees clockwise", Transform::Rotate(90.0)),
+    (
+        "Rotate 90 degrees counter-clockwise",
+        Transform::Rotate(-90.0),
+    ),
+    ("Flip horizontal", Transform::FlipHorizontal),
+    ("Flip vertical", Transform::FlipVertical),
+];
 
 /// Widget id of the hex color box (so tests can focus it).
 pub const HEX_INPUT_ID: &str = "hex_input";
@@ -100,6 +110,15 @@ impl App {
                         self.project.center();
                         ui.close();
                     }
+                    ui.add_enabled_ui(self.selected.is_some(), |ui| {
+                        for (label, t) in TRANSFORMS {
+                            if ui.button(label).clicked() {
+                                self.transform_selected(t);
+                                ui.close();
+                            }
+                        }
+                    });
+                    ui.separator();
                     if ui
                         .add_enabled(self.selected.is_some(), egui::Button::new("Delete   Del"))
                         .clicked()
@@ -421,8 +440,33 @@ impl App {
             });
     }
 
+    /// Rotate/flip controls for the selection.
+    fn transform_row(&mut self, ui: &mut Ui) {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Rotate");
+            ui.add(
+                DragValue::new(&mut self.rotate_by)
+                    .speed(1.0)
+                    .range(-360.0..=360.0)
+                    .suffix(" deg"),
+            );
+            if ui.button("Apply").clicked() {
+                self.transform_selected(Transform::Rotate(self.rotate_by));
+            }
+            if ui.button("Flip H").clicked() {
+                self.transform_selected(Transform::FlipHorizontal);
+            }
+            if ui.button("Flip V").clicked() {
+                self.transform_selected(Transform::FlipVertical);
+            }
+        });
+    }
+
     fn object_section(&mut self, ui: &mut Ui) {
         ui.heading("Selected object");
+        if self.selected.is_some() {
+            self.transform_row(ui);
+        }
         if !self.extra.is_empty() {
             ui.label(format!("{} objects selected.", self.all_selected().len()));
             ui.label(
@@ -626,7 +670,7 @@ impl App {
             ui.label("Hex");
             let r = ui.add(
                 egui::TextEdit::singleline(&mut self.hex_input)
-                    .id(egui::Id::new(HEX_INPUT_ID))
+                    .id(egui::Id::unique(HEX_INPUT_ID))
                     .hint_text("#rrggbb")
                     .desired_width(80.0),
             );
