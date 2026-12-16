@@ -553,6 +553,75 @@ mod tests {
         out
     }
 
+    fn colored_squares(group: bool, xs_colors: &[(f64, u8)], size: f64) -> Compiled {
+        let objects: Vec<String> = xs_colors
+            .iter()
+            .map(|(x, c)| {
+                format!(
+                    r##"{{"geometry":{{"type":"rect","x":{x},"y":0,"width":{size},"height":{size}}},"stitch":{{"type":"fill"}},"color":{{"jef":{c}}}}}"##
+                )
+            })
+            .collect();
+        compile(
+            &Project::from_json(&format!(
+                r#"{{"settings":{{"group_colors":{group}}},"objects":[{}]}}"#,
+                objects.join(",")
+            ))
+            .unwrap(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn grouping_colors_removes_needless_thread_changes() {
+        // red blue red blue red, spread out: 4 changes in file order, 1 when grouped.
+        let layout = [(-50.0, 1), (-25.0, 2), (0.0, 1), (25.0, 2), (50.0, 1)];
+        let plain = colored_squares(false, &layout, 10.0);
+        let grouped = colored_squares(true, &layout, 10.0);
+        assert_eq!(plain.stats.color_changes, 4);
+        assert_eq!(grouped.stats.color_changes, 1);
+        // The same shapes are sewn, so the stitch count barely changes (locks and jumps differ).
+        let (a, b) = (plain.stats.stitches as f64, grouped.stats.stitches as f64);
+        assert!((a - b).abs() / a < 0.1, "{a} vs {b}");
+        assert_eq!(plain.design.threads.len(), 5);
+        assert_eq!(grouped.design.threads.len(), 2);
+    }
+
+    #[test]
+    fn grouping_never_reorders_objects_that_overlap() {
+        // Three overlapping squares: red, blue, red. Order is fixed, so 2 changes either way.
+        let layout = [(0.0, 1), (5.0, 2), (10.0, 1)];
+        assert_eq!(colored_squares(true, &layout, 20.0).stats.color_changes, 2);
+        assert_eq!(colored_squares(false, &layout, 20.0).stats.color_changes, 2);
+    }
+
+    #[test]
+    fn grouping_is_off_by_default() {
+        let p = Project::from_json(r#"{"objects":[]}"#).unwrap();
+        assert!(!p.settings.group_colors);
+    }
+
+    #[test]
+    fn grouping_and_knockout_work_together() {
+        // A big blue fill with a red fill on top (overlapping), and a far-away red one: the far
+        // red joins the other red, but the pair on top of each other keep their order.
+        let json = r##"{"settings":{"group_colors":true,"knockout":true},"objects":[
+            {"geometry":{"type":"rect","x":0,"y":0,"width":30,"height":30},"stitch":{"type":"fill"},"color":{"jef":2}},
+            {"geometry":{"type":"rect","x":50,"y":0,"width":10,"height":10},"stitch":{"type":"fill"},"color":{"jef":1}},
+            {"geometry":{"type":"rect","x":10,"y":10,"width":10,"height":10},"stitch":{"type":"fill"},"color":{"jef":1}}]}"##;
+        let c = compile(&Project::from_json(json).unwrap()).unwrap();
+        // Blue first (it is under the red one), then both reds with one change in between.
+        assert_eq!(c.stats.color_changes, 1, "{:?}", c.design.threads);
+        assert!(c.warnings.iter().all(|w| !w.contains("covered")));
+        // The blue is still cut where the red sits on it.
+        let blue: Vec<[f64; 2]> = first_block(&c);
+        assert!(
+            !blue
+                .iter()
+                .any(|p| p[0] > 10.6 && p[0] < 19.4 && p[1] > 10.6 && p[1] < 19.4)
+        );
+    }
+
     #[test]
     fn knockout_keeps_the_lower_fill_out_of_the_area_a_later_fill_covers() {
         let off = stacked(false, TOP_FILL, "");

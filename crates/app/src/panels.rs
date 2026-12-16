@@ -415,7 +415,15 @@ impl App {
                 );
                 ui.separator();
                 ui.heading("Objects");
-                ui.label(RichText::new("Sewn top to bottom").small().weak());
+                ui.label(
+                    RichText::new(if self.project.settings.group_colors {
+                        "Design order (same colors are grouped when sewn)"
+                    } else {
+                        "Sewn top to bottom"
+                    })
+                    .small()
+                    .weak(),
+                );
                 ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .max_height(ui.available_height() - 36.0)
@@ -608,6 +616,13 @@ impl App {
                             .range(0.0..=2.0)
                             .suffix(" mm"),
                     );
+                    ui.end_row();
+                    ui.label("Group colors");
+                    ui.checkbox(&mut self.project.settings.group_colors, "Fewer color changes")
+                        .on_hover_text(
+                            "Sew objects of the same thread together when they can't overlap. \
+                             Objects that could overlap keep their order.",
+                        );
                     ui.end_row();
                     ui.label("Trim long jumps");
                     ui.checkbox(&mut self.project.settings.trim_jumps, "");

@@ -226,6 +226,7 @@ pub fn blank_project() -> Project {
         settings: Settings {
             // New designs save thread by default; files without the field keep the old behavior.
             knockout: true,
+            group_colors: true,
             ..Settings::default()
         },
         guides: Vec::new(),

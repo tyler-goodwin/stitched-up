@@ -75,8 +75,12 @@ Entries are roughly ordered by importance within each section.
 - **Transforms and structure.** Rotation and flipping are applied to the geometry, so there is
   no stored transform, no scale other than resizing, only flat groups, and no reusable
   components.
-- **Color and thread ordering.** Objects sew in file order; there is no color-change
-  minimization or travel-distance optimization.
+- **Color and thread ordering.** `settings.group_colors` (on for new designs, off for files that
+  don't say) sews same-colored objects together when their bounding boxes (plus a margin) can't
+  overlap; pairs that could overlap keep their order. It is a greedy pass, not an optimal
+  schedule, uses bounding boxes (so two objects in each other's corners are treated as
+  overlapping), and picks the nearest object by box center, so jumps between objects are not
+  minimized properly (no travel-distance optimization, no choosing where each object starts).
 - **Thread brands.** Only the Janome palette; no mapping to other brands' thread charts.
 - **Project format migration.** `version` is checked, but only version 1 exists and there is
   no migration path.

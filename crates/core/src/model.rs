@@ -135,6 +135,9 @@ pub struct Settings {
     /// How far (mm) a fill runs under the fill that covers it when `knockout` is on, so
     /// fabric can't show through at the seam when the thread pulls.
     pub knockout_overlap_mm: f64,
+    /// Sew objects of the same thread together where their areas can't overlap, to save color
+    /// changes. Pairs that could overlap keep their order, so the result looks the same.
+    pub group_colors: bool,
 }
 
 impl Default for Settings {
@@ -150,6 +153,7 @@ impl Default for Settings {
             min_text_height_mm: 4.0,
             knockout: false,
             knockout_overlap_mm: 0.3,
+            group_colors: false,
         }
     }
 }

@@ -15,6 +15,7 @@ mod error;
 pub mod generate;
 mod knockout;
 pub mod model;
+mod order;
 pub mod preview;
 mod skeleton;
 pub mod svg;

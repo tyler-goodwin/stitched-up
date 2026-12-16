@@ -1729,7 +1729,7 @@ fn ungrouping_frees_the_objects_and_survives_a_save() {
     h.chord(Key::G, Modifiers::COMMAND | Modifiers::SHIFT);
     assert_eq!(groups_of(&h.app), vec![None, None, None]);
     assert!(
-        !h.app.project.to_json().unwrap().contains("group"),
+        !h.app.project.to_json().unwrap().contains("\"group\":"),
         "no leftovers in the file"
     );
     h.click(h.at([-35.0, -5.0]));

@@ -35,6 +35,20 @@ fn invalid<T>(index: usize, msg: impl std::fmt::Display) -> Result<T, Error> {
     Err(Error::Invalid(format!("object {index}: {msg}")))
 }
 
+/// Objects closer than this (mm) are treated as possibly overlapping when grouping colors.
+const ORDER_MARGIN_MM: f64 = 1.0;
+
+/// The area an object's stitches can reach: its bounding box, grown by half a satin's width.
+fn sewn_area(o: &crate::model::Object) -> Option<(Pt, Pt)> {
+    let (lo, hi) = o.geometry.bounds()?;
+    let grow = match o.stitch {
+        StitchSpec::Satin { width_mm, .. } => width_mm / 2.0,
+        StitchSpec::Fill { border_mm, .. } => border_mm / 2.0,
+        _ => 0.0,
+    };
+    Some(([lo[0] - grow, lo[1] - grow], [hi[0] + grow, hi[1] + grow]))
+}
+
 /// A fill's area, kept to cut it by the fills sewn after it (see `crate::knockout`).
 struct Cover {
     bbox: (Pt, Pt),
@@ -99,7 +113,21 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
     };
     let mut notes: Vec<String> = Vec::new();
     let mut blocks: Vec<Block> = Vec::new();
-    for (i, obj) in project.objects.iter().enumerate() {
+    let order: Vec<usize> = if st.group_colors {
+        let items: Vec<crate::order::Item> = project
+            .objects
+            .iter()
+            .map(|o| crate::order::Item {
+                color: o.color.resolve().unwrap_or(0),
+                bbox: sewn_area(o),
+            })
+            .collect();
+        crate::order::group_colors(&items, ORDER_MARGIN_MM + st.knockout_overlap_mm)
+    } else {
+        (0..project.objects.len()).collect()
+    };
+    for i in order {
+        let obj = &project.objects[i];
         let color = obj
             .color
             .resolve()
