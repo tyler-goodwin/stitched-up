@@ -240,10 +240,12 @@ fn status_bar_hint_follows_the_polyline_tool() {
         "{hint}"
     );
     h.key(Key::Enter);
-    assert_eq!(
-        h.app.tool_hint(),
-        None,
-        "hint goes away once the line is finished"
+    // Once finished the line is selected, so the hint switches to how to edit it.
+    assert!(
+        h.app
+            .tool_hint()
+            .unwrap()
+            .contains("Double-click a segment")
     );
 }
 
