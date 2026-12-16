@@ -547,7 +547,7 @@ impl Selector {
         let mut sel = Selector::default();
         let mut cur = String::new();
         let mut kind = 't';
-        let mut flush = |kind: char, cur: &mut String, sel: &mut Selector| {
+        let flush = |kind: char, cur: &mut String, sel: &mut Selector| {
             if cur.is_empty() {
                 return;
             }

@@ -186,17 +186,22 @@ JEF export, and asks before discarding unsaved changes. Missing:
   into stitch objects (color quantization to the Janome palette plus region fills; hard).
   Both need images stored with the project, which the plain-JSON format can't do. The
   container is decided: see "Single-file project container" below.
-- **Single-file project container.** Decided: one file, a zip holding `project.json` plus
-  `assets/<content-hash>.<ext>`, saved by atomic replace (write a temp file, flush it, rename
-  over the original; on Windows `ReplaceFileW`), so a crash leaves the old or the new file, never
-  a mix. Plain `.json` projects must keep loading (sniff the `PK` magic). Put it behind a small
-  store interface (open, read blob, save) so the format can change without touching the rest.
-  Not built yet. **Revisit if saves get slow** (big embedded images, a rewrite on every save and
-  autosave): move to a custom single-file layout, either (a) two alternating checksummed headers
-  with a generation counter pointing at a directory of named blobs, writing changed blobs into
-  free space and flipping the inactive header (LMDB/bbolt style; the `redb` crate is a ready-made
-  version), or (b) append-only blobs plus a trailing directory, compacted atomically when mostly
-  garbage (PDF incremental update style). Either needs real flushes in the right order,
-  checksums, fallback to the previous header on open, and tests that truncate the file at every
-  byte offset and flip bits. Avoid in-place paged layouts without that header flip (OLE/HDF5
-  style), which are the ones that corrupt after crashes.
+- **Single-file project container.** Built: `stitched_up_core::store` reads and writes one zip
+  (`project.json` plus `assets/<content-hash>.<ext>`, stored uncompressed, entries CRC-checked),
+  `.json` projects keep opening (it sniffs the `PK` signature), the editor and `stitched-up
+  build` open either, and the editor saves by writing a temporary file, flushing it and renaming
+  it over the target (`std::fs::rename`, not `ReplaceFileW`). A project saves as a container only
+  when it has reference layers, otherwise as plain JSON. Not done: the editor's autosave
+  (crash recovery) writes plain JSON, so a recovered project's reference files are missing and
+  must be re-added; no compression and no zip64 (the reader refuses compressed entries, so a
+  zip made by another tool can't be opened); no small "store interface" trait yet (callers use
+  the `store` functions directly); `.stitched` is our own extension choice. **Revisit if saves get
+  slow** (big embedded images, a rewrite on every save and autosave): move to a custom
+  single-file layout, either (a) two alternating checksummed headers with a generation counter
+  pointing at a directory of named blobs, writing changed blobs into free space and flipping the
+  inactive header (LMDB/bbolt style; the `redb` crate is a ready-made version), or (b)
+  append-only blobs plus a trailing directory, compacted atomically when mostly garbage (PDF
+  incremental update style). Either needs real flushes in the right order, checksums, fallback
+  to the previous header on open, and tests that truncate the file at every byte offset and flip
+  bits. Avoid in-place paged layouts without that header flip (OLE/HDF5 style), which are the
+  ones that corrupt after crashes.

@@ -18,6 +18,7 @@ pub mod model;
 mod order;
 pub mod preview;
 mod skeleton;
+pub mod store;
 pub mod svg;
 pub mod text;
 

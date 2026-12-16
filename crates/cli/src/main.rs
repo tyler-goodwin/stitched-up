@@ -49,10 +49,11 @@ fn main() -> Result<()> {
 }
 
 fn build(input: &Path, output: Option<PathBuf>, svg: Option<PathBuf>) -> Result<()> {
-    let json =
-        std::fs::read_to_string(input).with_context(|| format!("reading {}", input.display()))?;
-    let project =
-        Project::from_json(&json).with_context(|| format!("parsing {}", input.display()))?;
+    // A project is plain JSON or a single-file container (see `stitched_up_core::store`).
+    let raw = std::fs::read(input).with_context(|| format!("reading {}", input.display()))?;
+    let project = stitched_up_core::store::open(&raw)
+        .with_context(|| format!("parsing {}", input.display()))?
+        .project;
     let compiled = compile(&project)?;
     let bytes = compiled.to_jef(None)?;
 

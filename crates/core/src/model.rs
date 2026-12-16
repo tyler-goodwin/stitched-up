@@ -20,8 +20,56 @@ pub struct Project {
     /// Alignment guides for the editor. They never affect the stitches.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub guides: Vec<Guide>,
+    /// Locked background layers (a JEF file or a picture) shown behind the design in the editor
+    /// to place and trace over. They never affect the stitches. The files themselves live in the
+    /// single-file container (see [`crate::store`]), not in this JSON.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub references: Vec<Reference>,
     /// Sewn in this order.
     pub objects: Vec<Object>,
+}
+
+/// A background layer of the editor: a stitched design or a picture to trace.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Reference {
+    #[serde(default)]
+    pub name: String,
+    pub kind: ReferenceKind,
+    /// The asset's name in the container (`assets/<hash>.<ext>`).
+    pub asset: String,
+    /// Where it sits: the center of a picture, or the offset of a JEF from the hoop center.
+    #[serde(default)]
+    pub x_mm: f64,
+    #[serde(default)]
+    pub y_mm: f64,
+    /// Millimetres per pixel for a picture; a size factor (1 = as sewn) for a JEF.
+    #[serde(default = "one")]
+    pub scale: f64,
+    /// 0 (invisible) to 1 (solid).
+    #[serde(default = "half")]
+    pub opacity: f64,
+    #[serde(default = "yes")]
+    pub visible: bool,
+}
+
+fn one() -> f64 {
+    1.0
+}
+fn half() -> f64 {
+    0.5
+}
+fn yes() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReferenceKind {
+    /// A Janome JEF file, drawn as its stitches.
+    Jef,
+    /// A PNG or JPEG picture.
+    Image,
 }
 
 /// A ruler guide: a straight line across the whole canvas that snapping can use.

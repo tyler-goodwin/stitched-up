@@ -35,7 +35,7 @@ sewing it. `inspect` prints a JEF file's hoop, size, stitch count and threads.
 
 ## Project format
 
-Projects are JSON. Units are millimetres, origin at the hoop center, +y pointing down.
+Projects are JSON (or, when they carry reference files, a single `.stitched` zip container holding `project.json` plus `assets/`; both open everywhere). Units are millimetres, origin at the hoop center, +y pointing down.
 
 ```json
 {

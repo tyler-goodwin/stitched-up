@@ -1578,6 +1578,74 @@ fn two_open_lines_combine_into_a_two_rail_satin() {
     assert_eq!(h.app.project, before);
 }
 
+// ---- the single-file container ------------------------------------------------------------
+
+fn add_picture_reference(h: &mut Harness, bytes: &[u8]) {
+    use stitched_up_core::model::{Reference, ReferenceKind};
+    let asset = stitched_up_core::store::asset_name(bytes, "png");
+    h.app.assets.insert(asset.clone(), bytes.to_vec());
+    h.app.project.references.push(Reference {
+        name: "photo".into(),
+        kind: ReferenceKind::Image,
+        asset,
+        x_mm: 3.0,
+        y_mm: -2.0,
+        scale: 0.5,
+        opacity: 0.4,
+        visible: true,
+    });
+}
+
+#[test]
+fn a_project_with_reference_files_saves_as_a_container_and_reopens_with_them() {
+    let dir = crate::persist::scratch("container");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut h = Harness::new();
+    make_rect(&mut h, [-10.0, -10.0], [10.0, 10.0]);
+    // Plain projects stay plain JSON.
+    let plain = dir.join("plain.json");
+    h.app.save_to(&plain);
+    assert!(std::fs::read(&plain).unwrap().starts_with(b"{"));
+
+    add_picture_reference(&mut h, b"fake picture bytes");
+    add_picture_reference(&mut h, b"unused later");
+    let asked = dir.join("design.json");
+    h.app.save_to(&asked);
+    // Saving to a .json name would lose the files, so it became a container beside it.
+    let saved = dir.join("design.stitched");
+    assert!(!asked.exists() && saved.exists());
+    assert_eq!(h.app.path.as_deref(), Some(saved.as_path()));
+    assert!(std::fs::read(&saved).unwrap().starts_with(b"PK"));
+
+    let mut g = Harness::new();
+    g.app.open_path(&saved);
+    assert_eq!(g.app.project.references.len(), 2);
+    assert_eq!(g.app.assets.len(), 2);
+    assert_eq!(g.app.project.references[0].scale, 0.5);
+    assert_eq!(g.app.project.objects.len(), 1);
+    assert!(g.app.message.is_none() || !g.app.message.as_ref().unwrap().1);
+    // Dropping a reference and saving again leaves its file out of the container.
+    g.app.project.references.pop();
+    g.app.save_to(&saved);
+    let again = stitched_up_core::store::open(&std::fs::read(&saved).unwrap()).unwrap();
+    assert_eq!(again.assets.len(), 1);
+    // A plain .json project opens through the same path.
+    let mut p = Harness::new();
+    p.app.open_path(&plain);
+    assert_eq!(p.app.project.objects.len(), 1);
+    assert!(p.app.assets.is_empty());
+    // And a damaged container is refused with a message, leaving the open project alone.
+    let mut bytes = std::fs::read(&saved).unwrap();
+    let cut = bytes.len() / 2;
+    bytes.truncate(cut);
+    let broken = dir.join("broken.stitched");
+    std::fs::write(&broken, bytes).unwrap();
+    p.app.open_path(&broken);
+    assert!(matches!(&p.app.message, Some((_, true))));
+    assert_eq!(p.app.project.objects.len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // ---- filled shapes on the canvas ---------------------------------------------------------
 
 #[test]

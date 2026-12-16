@@ -14,4 +14,4 @@ stitched-up-core = { path = "../core" }
 jef = { path = "../jef" }
 eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts"] }
 rfd = "0.18.0"
-image = { version = "0.25.10", default-features = false, features = ["png"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }

@@ -176,6 +176,10 @@ pub struct App {
     pub group_rotate: Option<GroupRotate>,
     /// The angle of the rotation in progress, for the on-canvas readout.
     pub rotate_deg: f64,
+    /// Files the project refers to (reference layers), by asset name. They are kept outside
+    /// `project` so cloning the project for undo doesn't copy them, and are written into the
+    /// single-file container on save.
+    pub assets: std::collections::BTreeMap<String, Vec<u8>>,
     /// While moving a selection: the geometry of each moved object as it was when the drag began,
     /// where the pointer started (world mm), and the top-left of the selection's bounding box.
     /// Moves are computed from this, so snapping doesn't accumulate error.
@@ -250,6 +254,7 @@ pub fn blank_project() -> Project {
             ..Settings::default()
         },
         guides: Vec::new(),
+        references: Vec::new(),
         objects: Vec::new(),
     }
 }
@@ -359,6 +364,7 @@ impl App {
             drag: Drag::None,
             handle_drag: None,
             group_resize: None,
+            assets: Default::default(),
             group_rotate: None,
             rotate_deg: 0.0,
             move_drag: None,
@@ -599,7 +605,7 @@ impl App {
 
     pub fn open_dialog(&mut self) {
         if let Some(path) = rfd::FileDialog::new()
-            .add_filter("stitched-up project", &["json"])
+            .add_filter("stitched-up project", &["json", "stitched"])
             .pick_file()
         {
             self.open_path(&path);
@@ -638,12 +644,13 @@ impl App {
     }
 
     pub fn open_path(&mut self, path: &Path) {
-        let result = std::fs::read_to_string(path)
+        let result = std::fs::read(path)
             .map_err(|e| e.to_string())
-            .and_then(|s| Project::from_json(&s).map_err(|e| e.to_string()));
+            .and_then(|bytes| stitched_up_core::store::open(&bytes).map_err(|e| e.to_string()));
         match result {
-            Ok(project) => {
-                self.replace_project(project);
+            Ok(container) => {
+                self.assets = container.assets;
+                self.replace_project(container.project);
                 self.path = Some(path.to_owned());
                 self.mark_clean();
                 self.remember(path);
@@ -670,21 +677,53 @@ impl App {
         } else {
             &self.project.name
         };
+        // A project with reference files can't be plain JSON: it goes in a container.
+        let ext = if self.needs_container() { "stitched" } else { "json" };
         if let Some(path) = rfd::FileDialog::new()
-            .add_filter("stitched-up project", &["json"])
-            .set_file_name(format!("{name}.json"))
+            .add_filter("stitched-up project", &["json", "stitched"])
+            .set_file_name(format!("{name}.{ext}"))
             .save_file()
         {
             self.save_to(&path);
         }
     }
 
+    /// Whether the project has files that only the container can hold.
+    pub fn needs_container(&self) -> bool {
+        !self.project.references.is_empty()
+    }
+
     pub fn save_to(&mut self, path: &Path) {
-        let result = self
-            .project
-            .to_json()
+        let mut path = path.to_owned();
+        let container = self.needs_container();
+        if container && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("json")) {
+            // Plain JSON would lose the files.
+            path.set_extension("stitched");
+        }
+        let result = if container {
+            // Keep only the files something still refers to.
+            let used: std::collections::HashSet<&str> = self
+                .project
+                .references
+                .iter()
+                .map(|r| r.asset.as_str())
+                .collect();
+            self.assets.retain(|name, _| used.contains(name.as_str()));
+            stitched_up_core::store::write(&stitched_up_core::store::Container {
+                project: self.project.clone(),
+                assets: self.assets.clone(),
+            })
             .map_err(|e| e.to_string())
-            .and_then(|json| std::fs::write(path, json).map_err(|e| e.to_string()));
+        } else {
+            self.project
+                .to_json()
+                .map(String::into_bytes)
+                .map_err(|e| e.to_string())
+        }
+        .and_then(|bytes| {
+            stitched_up_core::store::save_atomic(&path, &bytes).map_err(|e| e.to_string())
+        });
+        let path = path.as_path();
         match result {
             Ok(()) => {
                 self.path = Some(path.to_owned());
