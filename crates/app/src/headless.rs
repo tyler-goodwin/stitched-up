@@ -21,6 +21,19 @@ struct Texture {
     pixels: Vec<Color32>,
 }
 
+/// A dropped file for tests: only its path matters to the app.
+#[derive(Debug)]
+struct DroppedPath(std::path::PathBuf);
+
+impl egui::DroppedFile for DroppedPath {
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
+    }
+}
+
 pub struct Runner {
     pub ctx: egui::Context,
     /// Window size in physical pixels.
@@ -28,6 +41,7 @@ pub struct Runner {
     ppp: f32,
     time: f64,
     close_next: bool,
+    dropped: Vec<std::path::PathBuf>,
     /// Modifier keys held during frames (e.g. Ctrl for ctrl-click).
     pub modifiers: egui::Modifiers,
     textures: HashMap<TextureId, Texture>,
@@ -43,9 +57,16 @@ impl Runner {
             ppp: pixels_per_point,
             time: 0.0,
             close_next: false,
+            dropped: Vec::new(),
             modifiers: egui::Modifiers::NONE,
             textures: HashMap::new(),
         }
+    }
+
+    /// Make the next frame report these files as dropped on the window.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn drop_files(&mut self, paths: Vec<std::path::PathBuf>) {
+        self.dropped = paths;
     }
 
     /// Make the next frame report that the user asked to close the window.
@@ -66,6 +87,9 @@ impl Runner {
             events,
             ..Default::default()
         };
+        for path in std::mem::take(&mut self.dropped) {
+            raw.dropped_files.push(std::sync::Arc::new(DroppedPath(path)));
+        }
         if std::mem::take(&mut self.close_next) {
             raw.viewports.insert(
                 egui::ViewportId::ROOT,

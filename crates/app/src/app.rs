@@ -180,6 +180,7 @@ pub struct App {
     /// `project` so cloning the project for undo doesn't copy them, and are written into the
     /// single-file container on save.
     pub assets: std::collections::BTreeMap<String, Vec<u8>>,
+    pub ref_cache: crate::refs::RefCache,
     /// While moving a selection: the geometry of each moved object as it was when the drag began,
     /// where the pointer started (world mm), and the top-left of the selection's bounding box.
     /// Moves are computed from this, so snapping doesn't accumulate error.
@@ -365,6 +366,7 @@ impl App {
             handle_drag: None,
             group_resize: None,
             assets: Default::default(),
+            ref_cache: Default::default(),
             group_rotate: None,
             rotate_deg: 0.0,
             move_drag: None,
@@ -1227,6 +1229,13 @@ impl App {
         if let Some(path) = self.pending_svg.take() {
             self.import_svg_path(&path);
         }
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect()
+        });
+        if !dropped.is_empty() {
+            self.handle_dropped(dropped);
+        }
+        self.prepare_references(&ctx);
 
         if ctx.input(|i| i.viewport().close_requested()) && self.modified && !self.allow_close {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);

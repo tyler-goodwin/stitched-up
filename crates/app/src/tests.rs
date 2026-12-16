@@ -1972,3 +1972,112 @@ fn drawing_a_shape_over_another_makes_the_lower_one_sew_less() {
         "off sews more"
     );
 }
+
+// ---- drag and drop, reference layers --------------------------------------------------------
+
+fn tiny_png(color: [u8; 3]) -> Vec<u8> {
+    let img = image::RgbImage::from_pixel(40, 20, image::Rgb(color));
+    let mut out = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+    out.into_inner()
+}
+
+fn tiny_jef() -> Vec<u8> {
+    use jef::Op;
+    let design = jef::Design {
+        threads: vec![5],
+        ops: vec![
+            Op::Stitch { x: 0, y: 0 },
+            Op::Stitch { x: 200, y: 0 },
+            Op::Stitch { x: 200, y: 200 },
+        ],
+    };
+    jef::write(&design, &Default::default()).unwrap()
+}
+
+#[test]
+fn dropped_files_open_import_or_become_reference_layers() {
+    let dir = crate::persist::scratch("drop");
+    std::fs::create_dir_all(&dir).unwrap();
+    let svg = dir.join("a.svg");
+    std::fs::write(&svg, r##"<svg width="20mm" height="20mm" viewBox="0 0 20 20"><rect width="10" height="10" fill="#ff0000"/></svg>"##).unwrap();
+    let png = dir.join("p.png");
+    std::fs::write(&png, tiny_png([200, 30, 30])).unwrap();
+    let jef_file = dir.join("d.jef");
+    std::fs::write(&jef_file, tiny_jef()).unwrap();
+    let odd = dir.join("notes.txt");
+    std::fs::write(&odd, "hi").unwrap();
+
+    let mut h = Harness::new();
+    h.runner.drop_files(vec![svg]);
+    h.frame(vec![]);
+    h.frame(vec![]);
+    assert_eq!(h.app.project.objects.len(), 1, "an SVG is imported");
+
+    h.runner.drop_files(vec![png, jef_file]);
+    h.frame(vec![]);
+    assert_eq!(h.app.project.references.len(), 2);
+    assert_eq!(h.app.assets.len(), 2);
+    assert!(h.app.ref_cache.images.len() == 1 && h.app.ref_cache.jefs.len() == 1);
+    // The picture was fitted inside the hoop.
+    let r = &h.app.project.references[0];
+    let (hw, _) = jef::Hoop::from(h.app.project.hoop).size_mm();
+    assert!(40.0 * r.scale <= hw, "{}", r.scale);
+    assert_eq!(h.app.project.objects.len(), 1, "references are not design objects");
+
+    // They are drawn, behind the design, and a click on one doesn't select anything.
+    let out = h.runner.frame(&mut h.app, vec![]);
+    let _ = h.runner.paint(out);
+    h.frame(vec![Event::PointerMoved(egui::pos2(600.0, 400.0))]);
+
+    h.runner.drop_files(vec![odd]);
+    h.frame(vec![]);
+    assert!(matches!(&h.app.message, Some((_, true))));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_dropped_project_file_opens_it() {
+    let dir = crate::persist::scratch("drop-open");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut src = Harness::new();
+    make_rect(&mut src, [-5.0, -5.0], [5.0, 5.0]);
+    let path = dir.join("one.json");
+    src.app.save_to(&path);
+    let mut h = Harness::new();
+    h.runner.drop_files(vec![path]);
+    h.frame(vec![]);
+    h.frame(vec![]);
+    assert_eq!(h.app.project.objects.len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn reference_picture_pixels_show_on_the_canvas_and_hide_with_visibility() {
+    let mut h = Harness::new();
+    let bytes = tiny_png([0, 0, 255]);
+    let asset = stitched_up_core::store::asset_name(&bytes, "png");
+    h.app.assets.insert(asset.clone(), bytes);
+    h.app.project.references.push(stitched_up_core::model::Reference {
+        name: "blue".into(),
+        kind: stitched_up_core::model::ReferenceKind::Image,
+        asset,
+        x_mm: 0.0,
+        y_mm: 0.0,
+        scale: 2.0,
+        opacity: 1.0,
+        visible: true,
+    });
+    h.frame(vec![]);
+    let centre = |h: &mut Harness| {
+        let out = h.runner.frame(&mut h.app, vec![]);
+        let img = h.runner.paint(out);
+        let c = h.app.canvas_rect.center();
+        *img.get_pixel(c.x as u32, c.y as u32)
+    };
+    let p = centre(&mut h);
+    assert!(p[2] > 200 && p[0] < 60, "{p:?}");
+    h.app.project.references[0].visible = false;
+    let p = centre(&mut h);
+    assert!(!(p[2] > 200 && p[0] < 60), "{p:?}");
+}

@@ -14,7 +14,7 @@ cargo run -p stitched-up-app -- examples/hello.json
 
 Draw rectangles, ellipses, polylines and text (tool keys: V select, R rectangle, E ellipse, P polyline, T text, M measure), pick a stitch type (running, satin, fill, cross-stitch, sequins, appliqué) and a
 Janome thread color for each, and see the stitches rendered live. Save projects as JSON and
-import SVG artwork (File > Import SVG; curves are flattened, holes kept) and export a `.jef` from the File menu. Scroll to zoom, middle- or right-drag (or hold Space and
+import SVG artwork (File > Import SVG; curves are flattened, holes kept) add a JEF or PNG/JPEG picture as a locked reference layer behind the design (File > Add reference), drop `.svg`, `.jef`, pictures or projects onto the window, and export a `.jef` from the File menu. Scroll to zoom, middle- or right-drag (or hold Space and
 drag) to pan, drag a box over empty space to select what it touches (Shift adds; Alt: only what it fully contains), Ctrl+Z / Ctrl+Y to undo and redo. Select a shape to get handles: drag
 a corner or edge to resize, drag a polyline point to reshape it, double-click a segment to add a
 point, Ctrl+click a point to delete it. Shift+click (or Ctrl+A) selects several objects to move, resize (drag the handles on the group's box), delete, duplicate or recolor together;

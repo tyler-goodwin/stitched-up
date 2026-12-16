@@ -13,7 +13,7 @@ by the owner.
 
 ```
 crates/jef/    JEF reader/writer + Janome palette. No stitch logic, no serde.
-crates/core/   JSON model, stitch generation, compile to jef::Design, SVG preview, text layout
+crates/core/   JSON model, single-file zip container (`store.rs`), stitch generation, compile to jef::Design, SVG preview, text layout
                (`text.rs`, bundled DejaVu fonts in `assets/fonts/`), satin lettering
                (`skeleton.rs`: rasterize, thin, trace strokes, columns across them), thread-saving cuts of
                fills under later fills (`knockout.rs`, uses the `i_overlay` crate).
@@ -22,7 +22,7 @@ crates/app/    egui desktop editor (`stitched-up-app`). Modules: app (state, fil
                loop), canvas (drawing + mouse tools), panels (menus, inspector), edit (hit
                testing, object defaults; pure), view (world<->screen math; pure), persist
                (recent files + autosave in the config dir; tests must point it at a scratch
-               dir, never the real one), tests.
+               dir, never the real one), refs (locked JEF/picture reference layers, drag-and-drop), tests.
 examples/      Sample projects (hello.json is also used by a core test).
 tools/         Python script that cross-checks output with pyembroidery.
 ```

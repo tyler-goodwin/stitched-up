@@ -131,8 +131,6 @@ Entries are roughly ordered by importance within each section.
 
 ## Import and export
 
-- **Drag and drop of files.** Dropping an SVG (or later an image) onto the window should import
-  it; today files only come in through the File menu.
 - **SVG import gaps.** Paths, basic shapes, groups, transforms, `use`, units, viewBox,
   `fill-rule` (nonzero by default, merging overlapping subpaths), `stroke-dasharray` and
   `stroke-dashoffset` (one stitch line per dash) and `<style>` sheets are imported (File >
@@ -145,8 +143,15 @@ Entries are roughly ordered by importance within each section.
   other than the default. Gradients become their first color. Overlapping shapes are not merged
   and stroke widths over 7 mm are clamped. Colors snap to the nearest Janome thread with no
   palette reduction, so a many-colored drawing gives many color changes.
-- **JEF import into a project.** The reader exists, but there is no way to load a JEF as a
-  locked reference layer in a project.
+- **Reference layers.** A JEF file or PNG/JPEG picture can be added (File > Add reference, or
+  by dropping it on the window; dropping `.svg` imports and dropping `.json`/`.stitched` opens)
+  and is drawn behind the design, locked, with opacity, position and size set in the panel.
+  A JEF is shown as thread-colored stitch lines at its recorded positions; it is not turned
+  into editable objects (JEF can't be). Missing: moving or scaling a reference by dragging on
+  the canvas, rotation, a pick-a-color eyedropper, and cropping. Pictures over 2048 px are
+  shrunk for display only. Files dropped while unsaved changes exist ask before opening a
+  project but add references or import SVGs straight away. No test drives a real OS drop; the
+  tests inject dropped-file events.
 - **Other machine formats** (DST, PES, etc.). Only JEF is written.
 - **Machine-specific hoop limits** beyond the five hoop codes.
 
@@ -181,11 +186,9 @@ JEF export, and asks before discarding unsaved changes. Missing:
 
 ## Images
 
-- **Image import.** Two distinct uses, neither built: (1) a reference/trace layer shown
-  behind the design in the editor (scale, position, opacity), and (2) auto-digitizing a raster
-  into stitch objects (color quantization to the Janome palette plus region fills; hard).
-  Both need images stored with the project, which the plain-JSON format can't do. The
-  container is decided: see "Single-file project container" below.
+- **Auto-digitizing a picture.** The picture can be shown as a reference to trace over by
+  hand, but turning a raster into stitch objects (color quantization to the Janome palette plus
+  region fills, or edge tracing) is not built; it is hard to do well.
 - **Single-file project container.** Built: `stitched_up_core::store` reads and writes one zip
   (`project.json` plus `assets/<content-hash>.<ext>`, stored uncompressed, entries CRC-checked),
   `.json` projects keep opening (it sniffs the `PK` signature), the editor and `stitched-up

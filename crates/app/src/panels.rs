@@ -102,6 +102,15 @@ impl App {
                         self.import_svg_dialog();
                         ui.close();
                     }
+                    if ui.button("Add reference (JEF or picture)...").clicked() {
+                        if let Some(path) = rfd::FileDialog::new()
+                            .add_filter("JEF or picture", &["jef", "png", "jpg", "jpeg"])
+                            .pick_file()
+                        {
+                            self.add_reference_file(&path);
+                        }
+                        ui.close();
+                    }
                     ui.add_enabled_ui(!self.recent.is_empty(), |ui| {
                         ui.menu_button("Open Recent", |ui| {
                             for path in self.recent.clone() {
@@ -592,6 +601,10 @@ impl App {
                     ui.add_space(4.0);
                     self.project_section(ui);
                     ui.separator();
+                    if !self.project.references.is_empty() {
+                        self.references_section(ui);
+                        ui.separator();
+                    }
                     self.object_section(ui);
                     ui.separator();
                     self.palette_section(ui);

@@ -601,6 +601,7 @@ impl App {
         painter.line_segment([o - Vec2::new(8.0, 0.0), o + Vec2::new(8.0, 0.0)], axis);
         painter.line_segment([o - Vec2::new(0.0, 8.0), o + Vec2::new(0.0, 8.0)], axis);
 
+        self.paint_references(painter, rect);
         if self.mode != ViewMode::Stitches {
             self.paint_shapes(painter, rect);
         }
