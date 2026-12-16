@@ -86,6 +86,8 @@ Entries are roughly ordered by importance within each section.
 
 ## Import and export
 
+- **Drag and drop of files.** Dropping an SVG (or later an image) onto the window should import
+  it; today files only come in through the File menu.
 - **SVG import gaps.** Paths, basic shapes, groups, transforms, `use`, units and viewBox are
   imported (File > Import SVG, or `stitched-up import-svg`), with fills as fill stitch (even-odd
   only; `fill-rule` is ignored) and strokes as running or satin. Not imported: text (convert to
@@ -121,8 +123,8 @@ JEF export, and asks before discarding unsaved changes. Missing:
   what it touches (Shift adds; Space+drag pans). Missing: resizing a multi-selection, selecting
   only what the box fully contains,
   snapping to other objects or guides (View > Snap to grid snaps drawing, moving, resizing and
-  polyline points to the visible grid; Alt bypasses it), persistent groups, aligning/distributing objects, and copying to or from the system
-  clipboard (the clipboard is internal to the running app).
+  polyline points to the visible grid; Alt bypasses it), persistent groups, and
+  aligning/distributing objects.
 - **Concave shapes in the shapes view.** egui only fills convex polygons, so concave polylines
   (like the star in `hello.json`) show as outlines; rects and ellipses are filled.
 - **Stitch preview performance.** Stitches are drawn as immediate-mode lines with only
@@ -130,11 +132,7 @@ JEF export, and asks before discarding unsaved changes. Missing:
   every frame of a drag). Large designs (tens of thousands of stitches and up) will get slow.
   Likely fixes: render to a cached texture or a GPU callback, and compile off the UI thread.
 - **Stitch simulation/playback** and a more thread-like rendering (shading, thickness).
-- **Workflow niceties:** a
-  full color picker (a hex box snaps to the nearest Janome thread; there is no eyedropper or
-  other-brand thread chart).
 - **Other platforms.** Only built and run on Windows so far.
-- **Stitch-level (point) editing.** Only object-based design is supported.
 - **Web build.** The core has no native dependencies and egui can target WASM, but neither has
   been tried (file dialogs and the screenshot tool would need web equivalents).
 
