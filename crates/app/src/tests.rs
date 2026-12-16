@@ -700,3 +700,36 @@ fn pasting_with_an_empty_clipboard_does_nothing() {
     h.chord(Key::V, Modifiers::COMMAND);
     assert_eq!(h.app.project.objects.len(), 2);
 }
+
+fn type_hex(h: &mut Harness, text: &str) {
+    let id = egui::Id::new(crate::panels::HEX_INPUT_ID);
+    h.runner.ctx.memory_mut(|m| m.request_focus(id));
+    h.frame(vec![]);
+    h.frame(vec![Event::Text(text.to_string())]);
+    h.key(Key::Enter);
+}
+
+#[test]
+fn typing_a_hex_color_recolors_the_selection_to_the_nearest_thread() {
+    let mut h = Harness::new();
+    make_rect(&mut h, [-20.0, -10.0], [20.0, 10.0]);
+    let before = h.app.project.objects[0].color.resolve().unwrap();
+    type_hex(&mut h, "#0000ff");
+    let after = h.app.project.objects[0].color.resolve().unwrap();
+    assert_eq!(after, jef::palette::nearest([0, 0, 255]));
+    assert_ne!(after, before);
+    assert!(h.app.hex_input.is_empty(), "the box clears after applying");
+}
+
+#[test]
+fn a_bad_hex_color_is_rejected_with_a_message() {
+    let mut h = Harness::new();
+    make_rect(&mut h, [-20.0, -10.0], [20.0, 10.0]);
+    let before = h.app.project.objects[0].color.clone();
+    type_hex(&mut h, "#12");
+    assert_eq!(h.app.project.objects[0].color, before);
+    assert!(
+        matches!(&h.app.message, Some((_, true))),
+        "an error is shown"
+    );
+}

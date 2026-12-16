@@ -91,6 +91,8 @@ pub struct App {
     suppress_history: bool,
     /// The primary selected object (shown in the inspector and given handles).
     pub selected: Option<usize>,
+    /// Text in the hex color box.
+    pub hex_input: String,
     /// Further selected objects beyond `selected` (Shift/Ctrl-click). Empty for a single
     /// selection; anything else treats the selection as a group.
     pub extra: std::collections::BTreeSet<usize>,
@@ -149,6 +151,7 @@ impl App {
             in_gesture: false,
             suppress_history: false,
             selected: None,
+            hex_input: String::new(),
             extra: Default::default(),
             clipboard: Vec::new(),
             paste_count: 0,
@@ -309,7 +312,7 @@ impl App {
 
     // ---- files -----------------------------------------------------------------------
 
-    fn say(&mut self, text: impl Into<String>, error: bool) {
+    pub fn say(&mut self, text: impl Into<String>, error: bool) {
         self.message = Some((text.into(), error));
     }
 

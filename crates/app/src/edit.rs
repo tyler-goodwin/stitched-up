@@ -264,6 +264,21 @@ pub fn nearest_segment(
         .min_by(|a, b| a.2.total_cmp(&b.2))
 }
 
+/// Parse `#rgb`, `#rrggbb` (the `#` is optional, case-insensitive) into RGB.
+pub fn parse_hex(text: &str) -> Option<[u8; 3]> {
+    let t = text.trim().trim_start_matches('#');
+    if !t.is_ascii() || !matches!(t.len(), 3 | 6) {
+        return None;
+    }
+    let digit = |s: &str| u8::from_str_radix(s, 16).ok();
+    if t.len() == 3 {
+        let d = |i: usize| digit(&t[i..=i]).map(|v| v * 17);
+        Some([d(0)?, d(1)?, d(2)?])
+    } else {
+        Some([digit(&t[0..2])?, digit(&t[2..4])?, digit(&t[4..6])?])
+    }
+}
+
 pub fn default_fill() -> StitchSpec {
     StitchSpec::Fill {
         density_mm: 0.4,
@@ -419,6 +434,16 @@ mod tests {
             y,
             width: w,
             height: h,
+        }
+    }
+
+    #[test]
+    fn hex_colors_parse() {
+        assert_eq!(parse_hex("#1e77ac"), Some([0x1e, 0x77, 0xac]));
+        assert_eq!(parse_hex("FF0000"), Some([255, 0, 0]));
+        assert_eq!(parse_hex("  #f80 "), Some([255, 0x88, 0]));
+        for bad in ["", "#", "#12", "#12345", "#gggggg", "#1234567", "é12345"] {
+            assert_eq!(parse_hex(bad), None, "{bad:?}");
         }
     }
 

@@ -27,6 +27,9 @@ fn mm_range(ui: &mut Ui, label: &str, value: &mut f64, min: f64, max: f64) {
     ui.end_row();
 }
 
+/// Widget id of the hex color box (so tests can focus it).
+pub const HEX_INPUT_ID: &str = "hex_input";
+
 const HOOPS: [(HoopSpec, &str); 5] = [
     (HoopSpec::H110x110, "110 x 110 mm"),
     (HoopSpec::H50x50, "50 x 50 mm"),
@@ -619,6 +622,24 @@ impl App {
             .weak(),
         );
         let mut picked = None;
+        ui.horizontal(|ui| {
+            ui.label("Hex");
+            let r = ui.add(
+                egui::TextEdit::singleline(&mut self.hex_input)
+                    .id(egui::Id::new(HEX_INPUT_ID))
+                    .hint_text("#rrggbb")
+                    .desired_width(80.0),
+            );
+            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                match edit::parse_hex(&self.hex_input) {
+                    Some(rgb) => {
+                        picked = Some(jef::palette::nearest(rgb));
+                        self.hex_input.clear();
+                    }
+                    None => self.say("Enter a color like #1e77ac", true),
+                }
+            }
+        });
         ui.spacing_mut().item_spacing = vec2(3.0, 3.0);
         ui.horizontal_wrapped(|ui| {
             let (order, neutrals) = edit::palette_display_order();

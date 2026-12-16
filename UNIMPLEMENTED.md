@@ -85,8 +85,9 @@ JEF export, and asks before discarding unsaved changes. Missing:
   every frame of a drag). Large designs (tens of thousands of stitches and up) will get slow.
   Likely fixes: render to a cached texture or a GPU callback, and compile off the UI thread.
 - **Stitch simulation/playback** and a more thread-like rendering (shading, thickness).
-- **Workflow niceties:** recent files, autosave/crash recovery, tool keyboard shortcuts,
-  a hex/custom color input (the palette is the only picker).
+- **Workflow niceties:** recent files, autosave/crash recovery, tool keyboard shortcuts, and a
+  full color picker (a hex box snaps to the nearest Janome thread; there is no eyedropper or
+  other-brand thread chart).
 - **Other platforms.** Only built and run on Windows so far.
 - **Stitch-level (point) editing.** Only object-based design is supported.
 - **Web build.** The core has no native dependencies and egui can target WASM, but neither has
