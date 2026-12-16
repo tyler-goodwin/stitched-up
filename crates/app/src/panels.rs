@@ -356,6 +356,7 @@ impl App {
                     .auto_shrink([false, false])
                     .max_height(ui.available_height() - 36.0)
                     .show(ui, |ui| {
+                        let mut rows: Vec<egui::Rect> = Vec::new();
                         for i in 0..self.project.objects.len() {
                             let obj = &self.project.objects[i];
                             let swatch = thread_color(obj.color.resolve().unwrap_or(1));
@@ -370,7 +371,10 @@ impl App {
                                     Stroke::new(1.0, Color32::from_gray(90)),
                                     StrokeKind::Inside,
                                 );
-                                if ui.selectable_label(self.is_selected(i), label).clicked() {
+                                let row = ui
+                                    .selectable_label(self.is_selected(i), label)
+                                    .interact(Sense::click_and_drag());
+                                if row.clicked() {
                                     if ui.input(|inp| inp.modifiers.shift || inp.modifiers.command)
                                     {
                                         self.toggle_selected(i);
@@ -378,8 +382,17 @@ impl App {
                                         self.select_only(Some(i));
                                     }
                                 }
+                                if row.drag_started() {
+                                    self.list_drag = Some(i);
+                                    if !self.is_selected(i) {
+                                        self.select_only(Some(i));
+                                    }
+                                }
+                                rows.push(row.rect);
                             });
                         }
+                        self.list_drag_update(ui, &rows);
+                        self.list_rows = rows;
                     });
                 ui.separator();
                 ui.horizontal(|ui| {
@@ -402,6 +415,41 @@ impl App {
                     }
                 });
             });
+    }
+
+    /// While a row is being dragged: draw the insertion marker, and on release move the selected
+    /// objects (just the grabbed one if it is not part of a selection) to that slot.
+    fn list_drag_update(&mut self, ui: &mut Ui, rows: &[egui::Rect]) {
+        if self.list_drag.is_none() {
+            return;
+        }
+        let Some(pos) = ui.input(|i| i.pointer.interact_pos()) else {
+            self.list_drag = None;
+            return;
+        };
+        // The gap before the first row whose middle is below the pointer.
+        let slot = rows
+            .iter()
+            .position(|r| pos.y < r.center().y)
+            .unwrap_or(rows.len());
+        let y = match rows.get(slot) {
+            Some(r) => r.top() - 1.0,
+            None => rows.last().map_or(0.0, |r| r.bottom() + 1.0),
+        };
+        if let (Some(first), true) = (rows.first(), !rows.is_empty()) {
+            ui.painter().hline(
+                first.left()..=first.right().max(first.left() + 160.0),
+                y,
+                Stroke::new(2.0, Color32::from_rgb(90, 170, 255)),
+            );
+        }
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        if !ui.input(|i| i.pointer.any_down()) {
+            self.list_drag = None;
+            let moving = self.all_selected();
+            let new = edit::move_objects(&mut self.project, &moving, slot);
+            self.select_set(new);
+        }
     }
 
     pub fn right_panel(&mut self, ui: &mut Ui) {

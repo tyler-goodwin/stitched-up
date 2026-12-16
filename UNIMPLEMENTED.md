@@ -107,9 +107,6 @@ The desktop editor (`crates/app`, egui) covers drawing rectangles, ellipses and 
 selecting and moving, per-object stitch and color settings, undo/redo, project save/open, and
 JEF export, and asks before discarding unsaved changes. Missing:
 
-- **Reordering objects by dragging.** The object list has only Up and Down buttons. Wanted:
-  drag an entry to a new position (with an insertion marker, one undo step, and moving a
-  multi-selection together), since sewing order also decides what covers what.
 - **Rulers and measuring.** The canvas has a grid but no rulers. Wanted: rulers along the top
   and left edges in mm (following zoom and pan, with the hoop origin marked), a cursor position
   readout, and ideally a measure tool (click two points for a distance) and drag-out guides

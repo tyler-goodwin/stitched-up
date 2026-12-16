@@ -146,6 +146,10 @@ pub struct App {
     pending_open: Option<PathBuf>,
     /// An SVG to import at the start of the next frame, so change detection sees the edit.
     pub pending_svg: Option<PathBuf>,
+    /// The list row being dragged to a new position in the object list.
+    pub list_drag: Option<usize>,
+    /// Where each row of the object list was drawn last frame (for drag targets and tests).
+    pub list_rows: Vec<eframe::egui::Rect>,
     /// An autosave left behind by a session that didn't exit cleanly, awaiting a decision.
     pub recover: Option<(Project, Option<PathBuf>)>,
     /// Seconds between autosaves of a modified project.
@@ -287,6 +291,8 @@ impl App {
             recent: Vec::new(),
             pending_open: None,
             pending_svg: None,
+            list_drag: None,
+            list_rows: Vec::new(),
             recover: None,
             autosave_interval: 20.0,
             last_autosave: 0.0,

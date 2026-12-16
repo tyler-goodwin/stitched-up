@@ -1243,3 +1243,83 @@ fn importing_an_svg_adds_selected_objects_that_undo_as_one_step() {
     assert!(matches!(h.app.message, Some((_, true))));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ---- reordering the object list --------------------------------------------------------
+
+fn three_rects(h: &mut Harness) {
+    make_rect(h, [-40.0, -10.0], [-30.0, 0.0]);
+    make_rect(h, [-10.0, -10.0], [0.0, 0.0]);
+    make_rect(h, [20.0, -10.0], [30.0, 0.0]);
+    h.frame(vec![]);
+}
+
+fn left_edges(app: &App) -> Vec<i32> {
+    app.project
+        .objects
+        .iter()
+        .map(|o| match o.geometry {
+            Geometry::Rect { x, .. } => x.round() as i32,
+            _ => unreachable!(),
+        })
+        .collect()
+}
+
+#[test]
+fn dragging_a_list_row_reorders_objects_as_one_undo_step() {
+    let mut h = Harness::new();
+    three_rects(&mut h);
+    assert_eq!(left_edges(&h.app), vec![-40, -10, 20]);
+    assert_eq!(h.app.list_rows.len(), 3);
+    let (first, last) = (h.app.list_rows[0], h.app.list_rows[2]);
+    // Grab the first row and drop it below the last one.
+    h.drag(
+        first.center(),
+        Pos2::new(last.center().x, last.bottom() + 4.0),
+    );
+    assert_eq!(
+        left_edges(&h.app),
+        vec![-10, 20, -40],
+        "the first object is now sewn last"
+    );
+    assert_eq!(
+        h.app.all_selected(),
+        vec![2],
+        "it stays selected at its new place"
+    );
+    h.app.undo();
+    h.frame(vec![]);
+    assert_eq!(
+        left_edges(&h.app),
+        vec![-40, -10, 20],
+        "one undo restores the order"
+    );
+}
+
+#[test]
+fn a_plain_click_on_a_list_row_still_selects_and_dropping_in_place_changes_nothing() {
+    let mut h = Harness::new();
+    three_rects(&mut h);
+    let mid = h.app.list_rows[1];
+    h.click(mid.center());
+    assert_eq!(h.app.all_selected(), vec![1]);
+    let before = h.app.project.clone();
+    h.drag(mid.center(), mid.center() + vec2(0.0, 2.0));
+    assert_eq!(h.app.project, before);
+    assert!(h.app.list_drag.is_none(), "the drag ended");
+}
+
+#[test]
+fn dragging_a_selected_group_moves_all_of_it() {
+    let mut h = Harness::new();
+    three_rects(&mut h);
+    h.click(h.app.list_rows[0].center());
+    h.shift_click(h.app.list_rows[1].center());
+    assert_eq!(h.app.all_selected(), vec![0, 1]);
+    let (grab, last) = (h.app.list_rows[0], h.app.list_rows[2]);
+    h.drag(
+        grab.center(),
+        Pos2::new(last.center().x, last.bottom() + 4.0),
+    );
+    assert_eq!(left_edges(&h.app), vec![20, -40, -10]);
+    assert_eq!(h.app.all_selected(), vec![1, 2]);
+}

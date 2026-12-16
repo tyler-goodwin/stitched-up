@@ -47,6 +47,36 @@ pub fn point_in_rings(p: [f64; 2], rings: &[Vec<[f64; 2]>]) -> bool {
     rings.iter().filter(|r| point_in_polygon(p, r)).count() % 2 == 1
 }
 
+/// Move the objects at `moving` (indices, any order) so they sit together, in their current
+/// relative order, at insertion `slot`: the gap before the object that is at index `slot` now
+/// (`slot == len` means the end). Returns their new indices, which is also where the selection
+/// should go. Does nothing (and returns the same indices) if they would not move.
+pub fn move_objects(project: &mut Project, moving: &[usize], slot: usize) -> Vec<usize> {
+    let n = project.objects.len();
+    let mut moving: Vec<usize> = moving.iter().copied().filter(|&i| i < n).collect();
+    moving.sort_unstable();
+    moving.dedup();
+    if moving.is_empty() {
+        return moving;
+    }
+    let slot = slot.min(n);
+    // Where the gap lands once the moving objects are taken out.
+    let at = slot - moving.iter().filter(|&&i| i < slot).count();
+    let mut taken = Vec::with_capacity(moving.len());
+    let mut rest = Vec::with_capacity(n - moving.len());
+    for (i, obj) in std::mem::take(&mut project.objects).into_iter().enumerate() {
+        if moving.binary_search(&i).is_ok() {
+            taken.push(obj);
+        } else {
+            rest.push(obj);
+        }
+    }
+    let new: Vec<usize> = (at..at + taken.len()).collect();
+    rest.splice(at..at, taken);
+    project.objects = rest;
+    new
+}
+
 /// The topmost (last-sewn) object under `p`. Filled shapes are hit anywhere inside;
 /// everything is hit within `tol` mm of its outline (plus half the width of a satin).
 pub fn hit(project: &Project, p: [f64; 2], tol: f64) -> Option<usize> {
@@ -509,6 +539,59 @@ mod tests {
             "near the hole's edge"
         );
         assert_eq!(hit(&project, [50.0, 50.0], 0.5), None);
+    }
+
+    fn numbered(n: usize) -> Project {
+        let mut p = Project::from_json(r#"{"objects":[]}"#).unwrap();
+        for i in 0..n {
+            p.objects.push(Object {
+                id: Some(format!("o{i}")),
+                geometry: Geometry::Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 1.0,
+                    height: 1.0,
+                },
+                stitch: default_fill(),
+                color: ColorSpec::Jef { jef: 1 },
+            });
+        }
+        p
+    }
+
+    fn order(p: &Project) -> Vec<String> {
+        p.objects.iter().map(|o| o.id.clone().unwrap()).collect()
+    }
+
+    #[test]
+    fn moving_objects_to_a_slot() {
+        // Move o1 down to the end.
+        let mut p = numbered(4);
+        assert_eq!(move_objects(&mut p, &[1], 4), vec![3]);
+        assert_eq!(order(&p), ["o0", "o2", "o3", "o1"]);
+        // Move o3 to the front.
+        let mut p = numbered(4);
+        assert_eq!(move_objects(&mut p, &[3], 0), vec![0]);
+        assert_eq!(order(&p), ["o3", "o0", "o1", "o2"]);
+        // Dropping into the gap just after itself or just before itself changes nothing.
+        for slot in [1, 2] {
+            let mut p = numbered(4);
+            move_objects(&mut p, &[1], slot);
+            assert_eq!(order(&p), ["o0", "o1", "o2", "o3"], "slot {slot}");
+        }
+    }
+
+    #[test]
+    fn moving_a_group_keeps_its_order_and_lands_together() {
+        let mut p = numbered(6);
+        // o0 and o4 (not adjacent) go before o3.
+        assert_eq!(move_objects(&mut p, &[4, 0], 3), vec![2, 3]);
+        assert_eq!(order(&p), ["o1", "o2", "o0", "o4", "o3", "o5"]);
+        // Out-of-range indices and an empty set are ignored.
+        let mut p = numbered(3);
+        assert!(move_objects(&mut p, &[], 1).is_empty());
+        assert_eq!(move_objects(&mut p, &[9], 1), Vec::<usize>::new());
+        assert_eq!(order(&p), ["o0", "o1", "o2"]);
     }
 
     #[test]
