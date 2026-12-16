@@ -253,7 +253,7 @@ impl App {
             if let (Drag::Marquee { start, additive }, Some(end)) =
                 (self.drag, self.cursor_or_pointer(response, rect))
             {
-                self.finish_marquee(start, end, additive);
+                self.finish_marquee(start, end, additive, alt_now);
             }
             self.drag = Drag::None;
             self.handle_drag = None;
@@ -301,9 +301,10 @@ impl App {
         }
     }
 
-    /// Select every object whose bounding box touches the box from `a` to `b`; with `additive`,
-    /// add them to the current selection instead of replacing it.
-    fn finish_marquee(&mut self, a: [f64; 2], b: [f64; 2], additive: bool) {
+    /// Select every object whose bounding box touches the box from `a` to `b` (or, with
+    /// `contain`, lies entirely inside it); with `additive`, add them to the current selection
+    /// instead of replacing it.
+    fn finish_marquee(&mut self, a: [f64; 2], b: [f64; 2], additive: bool, contain: bool) {
         let (lo, hi) = (
             [a[0].min(b[0]), a[1].min(b[1])],
             [a[0].max(b[0]), a[1].max(b[1])],
@@ -315,7 +316,11 @@ impl App {
             .enumerate()
             .filter(|(_, o)| {
                 o.geometry.bounds().is_some_and(|(l, h)| {
-                    l[0] <= hi[0] && h[0] >= lo[0] && l[1] <= hi[1] && h[1] >= lo[1]
+                    if contain {
+                        l[0] >= lo[0] && h[0] <= hi[0] && l[1] >= lo[1] && h[1] <= hi[1]
+                    } else {
+                        l[0] <= hi[0] && h[0] >= lo[0] && l[1] <= hi[1] && h[1] >= lo[1]
+                    }
                 })
             })
             .map(|(i, _)| i)

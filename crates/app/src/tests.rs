@@ -1532,3 +1532,45 @@ fn concave_and_compound_fills_get_canvas_triangles_but_plain_rects_do_not() {
     // And the frame draws without trouble.
     h.frame(vec![]);
 }
+
+// ---- box selection ------------------------------------------------------------------------
+
+impl Harness {
+    fn drag_with(&mut self, modifiers: Modifiers, from: Pos2, to: Pos2) {
+        self.runner.modifiers = modifiers;
+        self.drag(from, to);
+        self.runner.modifiers = Modifiers::NONE;
+    }
+}
+
+#[test]
+fn a_box_selects_what_it_touches_and_alt_only_what_it_fully_contains() {
+    let mut h = Harness::new();
+    two_rects(&mut h); // object 0 spans x -40..-20, object 1 spans x 20..40
+    h.app.select_set(vec![]);
+    // The box covers all of object 0 and just the edge of object 1.
+    let (a, b) = (h.at([-50.0, -20.0]), h.at([25.0, 20.0]));
+    h.drag(a, b);
+    assert_eq!(
+        h.app.all_selected(),
+        vec![0, 1],
+        "touching counts by default"
+    );
+    h.app.select_set(vec![]);
+    h.drag_with(Modifiers::ALT, a, b);
+    assert_eq!(
+        h.app.all_selected(),
+        vec![0],
+        "Alt: only the one fully inside"
+    );
+    // A box that overlaps object 0 without containing it selects nothing under Alt.
+    h.app.select_set(vec![]);
+    h.drag_with(Modifiers::ALT, h.at([-50.0, 25.0]), h.at([-30.0, 5.0]));
+    assert!(h.app.all_selected().is_empty());
+    h.drag(h.at([-50.0, 25.0]), h.at([-30.0, 5.0]));
+    assert_eq!(
+        h.app.all_selected(),
+        vec![0],
+        "the same box selects it without Alt"
+    );
+}

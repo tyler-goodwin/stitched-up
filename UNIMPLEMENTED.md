@@ -113,8 +113,7 @@ JEF export, and asks before discarding unsaved changes. Missing:
   together. Rotation and flipping are
   applied in place (rects and ellipses at non-right angles become polylines; text keeps an
   `angle_deg` but can't be mirrored, and there is no drag-to-rotate handle). A drag box over empty space selects
-  what it touches (Shift adds; Space+drag pans). Missing: resizing a multi-selection, selecting
-  only what the box fully contains,
+  what it touches (Shift adds; Space+drag pans). Missing: resizing a multi-selection,
   snapping to other objects' edges and centers (View > Snap snaps drawing, moving, resizing and
   polyline points to the visible grid and to ruler guides; Alt bypasses it), persistent groups,
   and aligning/distributing relative to the hoop (selections align to each other). Guides are straight horizontal/vertical lines only (no
