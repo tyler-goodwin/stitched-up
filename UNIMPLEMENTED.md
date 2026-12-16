@@ -139,7 +139,19 @@ JEF export, and asks before discarding unsaved changes. Missing:
 - **Image import.** Two distinct uses, neither built: (1) a reference/trace layer shown
   behind the design in the editor (scale, position, opacity), and (2) auto-digitizing a raster
   into stitch objects (color quantization to the Janome palette plus region fills; hard).
-  Both need images stored with the project, which the plain-JSON format can't do. Open
-  question: the container. Options are a zip (`project.json` plus `assets/`), JSON followed by
-  a binary section, JSON with base64 images, or sidecar files. Decide before implementing, and
-  keep plain `.json` projects loadable.
+  Both need images stored with the project, which the plain-JSON format can't do. The
+  container is decided: see "Single-file project container" below.
+- **Single-file project container.** Decided: one file, a zip holding `project.json` plus
+  `assets/<content-hash>.<ext>`, saved by atomic replace (write a temp file, flush it, rename
+  over the original; on Windows `ReplaceFileW`), so a crash leaves the old or the new file, never
+  a mix. Plain `.json` projects must keep loading (sniff the `PK` magic). Put it behind a small
+  store interface (open, read blob, save) so the format can change without touching the rest.
+  Not built yet. **Revisit if saves get slow** (big embedded images, a rewrite on every save and
+  autosave): move to a custom single-file layout, either (a) two alternating checksummed headers
+  with a generation counter pointing at a directory of named blobs, writing changed blobs into
+  free space and flipping the inactive header (LMDB/bbolt style; the `redb` crate is a ready-made
+  version), or (b) append-only blobs plus a trailing directory, compacted atomically when mostly
+  garbage (PDF incremental update style). Either needs real flushes in the right order,
+  checksums, fallback to the previous header on open, and tests that truncate the file at every
+  byte offset and flip bits. Avoid in-place paged layouts without that header flip (OLE/HDF5
+  style), which are the ones that corrupt after crashes.
