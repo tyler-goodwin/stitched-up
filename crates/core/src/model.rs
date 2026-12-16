@@ -172,6 +172,9 @@ pub enum Geometry {
         align: Align,
         #[serde(default)]
         letter_spacing_mm: f64,
+        /// Rotation about the anchor (`x`, `y`) in degrees, clockwise on screen.
+        #[serde(default)]
+        angle_deg: f64,
     },
 }
 
@@ -188,18 +191,26 @@ impl Geometry {
                 font,
                 align,
                 letter_spacing_mm,
-            } => crate::text::layout(&TextSpec {
-                text,
-                x: *x,
-                y: *y,
-                height_mm: *height_mm,
-                font: *font,
-                align: *align,
-                letter_spacing_mm: *letter_spacing_mm,
-            })
-            .into_iter()
-            .map(|c| (c, true))
-            .collect(),
+                angle_deg,
+            } => {
+                let mut contours = crate::text::layout(&TextSpec {
+                    text,
+                    x: *x,
+                    y: *y,
+                    height_mm: *height_mm,
+                    font: *font,
+                    align: *align,
+                    letter_spacing_mm: *letter_spacing_mm,
+                });
+                if *angle_deg != 0.0 {
+                    let (s, c) = angle_deg.to_radians().sin_cos();
+                    for p in contours.iter_mut().flatten() {
+                        let (dx, dy) = (p[0] - x, p[1] - y);
+                        *p = [x + dx * c - dy * s, y + dx * s + dy * c];
+                    }
+                }
+                contours.into_iter().map(|c| (c, true)).collect()
+            }
             _ => vec![self.to_points()],
         }
     }
@@ -255,7 +266,8 @@ impl Geometry {
 
     /// The shape rotated by `deg` about `pivot`. Positive is clockwise on screen (+y is down).
     /// Rectangles and ellipses stay themselves for multiples of 90 degrees and become closed
-    /// polylines at other angles. Text has no rotation yet, so it returns `None`.
+    /// polylines at other angles. Text keeps its glyphs and turns (its anchor moves and its
+    /// `angle_deg` grows).
     pub fn rotated(&self, deg: f64, pivot: [f64; 2]) -> Option<Geometry> {
         let quarters = (deg / 90.0).round();
         let square = (deg - quarters * 90.0).abs() < 1e-9;
@@ -273,7 +285,22 @@ impl Geometry {
         };
         let odd = square && (quarters as i64).rem_euclid(2) == 1;
         match self {
-            Geometry::Text { .. } => None,
+            Geometry::Text {
+                x, y, angle_deg, ..
+            } => {
+                let mut g = self.clone();
+                if let Geometry::Text {
+                    x: nx,
+                    y: ny,
+                    angle_deg: na,
+                    ..
+                } = &mut g
+                {
+                    [*nx, *ny] = rot([*x, *y]);
+                    *na = (*angle_deg + deg) % 360.0;
+                }
+                Some(g)
+            }
             Geometry::Polyline { points, closed } => Some(Geometry::Polyline {
                 points: points.iter().map(|&p| rot(p)).collect(),
                 closed: *closed,
@@ -660,8 +687,71 @@ there"
             font: Default::default(),
             align: Default::default(),
             letter_spacing_mm: 0.0,
+            angle_deg: 0.0,
         };
-        assert!(text.flipped(true, 0.0).is_none() && text.rotated(90.0, [0.0, 0.0]).is_none());
+        assert!(
+            text.flipped(true, 0.0).is_none(),
+            "mirrored text would be unreadable"
+        );
+    }
+
+    fn sample_text(x: f64, y: f64, angle_deg: f64) -> Geometry {
+        Geometry::Text {
+            text: "HI".into(),
+            x,
+            y,
+            height_mm: 10.0,
+            font: Default::default(),
+            align: Default::default(),
+            letter_spacing_mm: 0.0,
+            angle_deg,
+        }
+    }
+
+    #[test]
+    fn text_rotates_about_its_anchor() {
+        let flat = sample_text(5.0, 7.0, 0.0);
+        let turned = sample_text(5.0, 7.0, 90.0);
+        let (lo, hi) = flat.bounds().unwrap();
+        let (tlo, thi) = turned.bounds().unwrap();
+        // A quarter turn swaps width and height of the ink box.
+        assert!(((thi[0] - tlo[0]) - (hi[1] - lo[1])).abs() < 0.01);
+        assert!(((thi[1] - tlo[1]) - (hi[0] - lo[0])).abs() < 0.01);
+        // The anchor (baseline start) stays put: it was the origin of the rotation.
+        let first = |g: &Geometry| g.rings()[0].0[0];
+        let (a, b) = (first(&flat), first(&turned));
+        let (dx, dy) = (a[0] - 5.0, a[1] - 7.0);
+        assert!((b[0] - (5.0 - dy)).abs() < 1e-6 && (b[1] - (7.0 + dx)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn rotating_text_moves_its_anchor_and_accumulates_the_angle() {
+        let t = sample_text(10.0, 0.0, 30.0);
+        let Some(Geometry::Text {
+            x, y, angle_deg, ..
+        }) = t.rotated(90.0, [0.0, 0.0])
+        else {
+            panic!()
+        };
+        assert!(x.abs() < 1e-9 && (y - 10.0).abs() < 1e-9, "({x}, {y})");
+        assert!((angle_deg - 120.0).abs() < 1e-9);
+        // Rotating the same text in two steps equals one rotation.
+        let two = t
+            .rotated(40.0, [3.0, 4.0])
+            .unwrap()
+            .rotated(50.0, [3.0, 4.0])
+            .unwrap();
+        let one = t.rotated(90.0, [3.0, 4.0]).unwrap();
+        let (a, b) = (two.bounds().unwrap(), one.bounds().unwrap());
+        assert!((a.0[0] - b.0[0]).abs() < 1e-6 && (a.1[1] - b.1[1]).abs() < 1e-6);
+    }
+
+    #[test]
+    fn angle_defaults_to_zero_for_old_files() {
+        let g: Geometry =
+            serde_json::from_str(r#"{"type":"text","text":"A","x":0,"y":0,"height_mm":8}"#)
+                .unwrap();
+        assert!(matches!(g, Geometry::Text { angle_deg, .. } if angle_deg == 0.0));
     }
 
     #[test]

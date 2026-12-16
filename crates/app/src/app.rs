@@ -646,7 +646,7 @@ impl App {
     }
 
     /// Rotate or mirror the selected objects about the center of their combined bounding box.
-    /// Text can't be transformed yet and is left alone (with a message).
+    /// Text rotates but can't be mirrored; mirroring leaves it alone (with a message).
     pub fn transform_selected(&mut self, t: Transform) {
         let all = self.all_selected();
         let boxes = all
@@ -675,7 +675,7 @@ impl App {
             }
         }
         if skipped > 0 {
-            self.say("Text can't be rotated or flipped yet", true);
+            self.say("Text can't be flipped (mirrored) yet", true);
         }
     }
 
@@ -746,6 +746,7 @@ impl App {
             font: Default::default(),
             align: Default::default(),
             letter_spacing_mm: 0.0,
+            angle_deg: 0.0,
         });
     }
 

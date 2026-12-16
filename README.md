@@ -50,7 +50,7 @@ Projects are JSON. Units are millimetres, origin at the hoop center, +y pointing
 ```
 
 Text is laid out from bundled fonts (`sans`, `sans_bold`, `serif_bold`); `height_mm` is the height of
-capital letters and `x`, `y` is the start of the first baseline. Fill it for bold lettering (about
+capital letters and `x`, `y` is the start of the first baseline (`angle_deg` turns it clockwise about that point). Fill it for bold lettering (about
 5 mm tall or more) or use a running stitch for an outline. See `examples/text.json`.
 
 Objects are sewn in order. Consecutive objects of the same color share a thread.
@@ -58,7 +58,7 @@ Objects are sewn in order. Consecutive objects of the same color share a thread.
 | | Options |
 |---|---|
 | `hoop` | `110x110` (default), `50x50`, `140x200`, `126x110`, `200x200` |
-| `geometry` | `polyline` (`points`, `closed`), `rect` (`x`, `y`, `width`, `height`), `ellipse` (`cx`, `cy`, `rx`, `ry`), `text` (`text`, `x`, `y`, `height_mm`, `font`, `align`, `letter_spacing_mm`) |
+| `geometry` | `polyline` (`points`, `closed`), `rect` (`x`, `y`, `width`, `height`), `ellipse` (`cx`, `cy`, `rx`, `ry`), `text` (`text`, `x`, `y`, `height_mm`, `font`, `align`, `letter_spacing_mm`, `angle_deg`) |
 | `stitch` | `running` (`length_mm`), `satin` (`width_mm`, `density_mm`, `underlay`), `fill` (`density_mm`, `angle_deg`, `stitch_length_mm`, `underlay`) |
 | `color` | `"#rrggbb"`, snapped to the nearest Janome thread, or `{"jef": 10}` for a palette index (1-78) |
 | `settings` | `lock_stitches` (default on), `lock_length_mm`, `underlay_spacing_mm`, `satin_underlay_length_mm`, `min_text_height_mm`, `trim_jumps`, `trim_threshold_mm`, `max_stitch_mm` |

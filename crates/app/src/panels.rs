@@ -523,6 +523,7 @@ impl App {
                     font,
                     align,
                     letter_spacing_mm,
+                    angle_deg,
                 } => {
                     ui.label("Text");
                     ui.add(
@@ -556,6 +557,14 @@ impl App {
                     ui.end_row();
                     mm_range(ui, "Cap height", height_mm, 1.0, 300.0);
                     mm_range(ui, "Letter spacing", letter_spacing_mm, -5.0, 50.0);
+                    ui.label("Angle");
+                    ui.add(
+                        DragValue::new(angle_deg)
+                            .speed(1.0)
+                            .range(-360.0..=360.0)
+                            .suffix(" deg"),
+                    );
+                    ui.end_row();
                     mm(ui, "Baseline X", x);
                     mm(ui, "Baseline Y", y);
                 }

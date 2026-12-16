@@ -204,9 +204,11 @@ fn rings(index: usize, g: &Geometry) -> Result<Vec<Ring>, Error> {
             y,
             height_mm,
             letter_spacing_mm,
+            angle_deg,
             ..
         } => {
-            if !finite(&[*x, *y, *height_mm, *letter_spacing_mm]) || !(*height_mm > 0.0) {
+            if !finite(&[*x, *y, *height_mm, *letter_spacing_mm, *angle_deg]) || !(*height_mm > 0.0)
+            {
                 return invalid(index, "text needs a positive height_mm");
             }
             if text.trim().is_empty() {

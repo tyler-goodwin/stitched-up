@@ -772,7 +772,7 @@ fn a_group_rotates_about_its_shared_center() {
 }
 
 #[test]
-fn flipping_mirrors_the_group_and_text_is_skipped_with_a_message() {
+fn flipping_mirrors_the_group_and_text_refuses_to_mirror() {
     let mut h = Harness::new();
     two_rects(&mut h);
     h.app.select_all();
@@ -789,11 +789,19 @@ fn flipping_mirrors_the_group_and_text_is_skipped_with_a_message() {
     h.click(h.at([0.0, 40.0]));
     let before = h.app.project.objects[2].geometry.clone();
     h.app
-        .transform_selected(crate::app::Transform::Rotate(45.0));
+        .transform_selected(crate::app::Transform::FlipHorizontal);
     h.frame(vec![]);
     assert_eq!(
         h.app.project.objects[2].geometry, before,
-        "text is left alone"
+        "mirrored text is left alone"
     );
     assert!(matches!(&h.app.message, Some((m, true)) if m.contains("Text")));
+
+    // Rotation does work on text: the angle grows.
+    h.app
+        .transform_selected(crate::app::Transform::Rotate(45.0));
+    match &h.app.project.objects[2].geometry {
+        Geometry::Text { angle_deg, .. } => assert!((angle_deg - 45.0).abs() < 1e-9),
+        g => panic!("{g:?}"),
+    }
 }

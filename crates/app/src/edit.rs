@@ -463,6 +463,7 @@ mod tests {
             font: Default::default(),
             align: Default::default(),
             letter_spacing_mm: 0.0,
+            angle_deg: 0.0,
         };
         let h = handles(&text);
         assert_eq!(h.len(), 4, "corners only");
@@ -532,6 +533,7 @@ mod tests {
             font: Default::default(),
             align: Default::default(),
             letter_spacing_mm: 1.0,
+            angle_deg: 0.0,
         };
         let (lo, hi) = text.bounds().unwrap();
         // Drag the bottom-right corner so the box doubles in both directions.
