@@ -28,9 +28,10 @@ Entries are roughly ordered by importance within each section.
   more fonts or user-supplied fonts (only three bundled DejaVu faces; the project stores the font
   by name, not the font data), text on a path, and underline/outline effects. Filled text also
   inherits the generic fill gaps below (jumps between letters, no underlay).
-- **Satin quality.** Normals jump at sharp corners (visible kink), there is no handling of
-  closed paths' seam, no width limit (wide satins should split or switch to a different
-  stitch), and no support for two-rail satin (explicit left/right edges).
+- **Satin quality.** The column direction is smoothed over half its width, so corners fan
+  out, but stitches still bunch on the inside of tight corners, there is no width limit (wide
+  satins should split or switch to a different stitch), and no two-rail satin (explicit
+  left/right edges). The smoothing window is fixed.
 - **Underlay.** Satin has an optional center-run and fills an optional sparse crosswise layer
   (`underlay: true`), both fixed-parameter and unverified on fabric. Missing: edge-run and
   zig-zag underlay, per-object spacing (spacing and length are project-wide settings), and automatic underlay for wide satins.

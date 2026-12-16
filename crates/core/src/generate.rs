@@ -280,8 +280,6 @@ fn sample(pts: &[Pt], step: f64) -> Vec<(Pt, Pt)> {
     out
 }
 
-/// A zig-zag across the path: alternate sides at half the density spacing, so
-/// needle holes on each side end up `density` apart.
 /// Center-run underlay for a satin column: one running stitch along the path.
 fn satin_underlay(r: &Ring, length: f64) -> Vec<Pt> {
     let mut pts = r.pts.clone();
@@ -291,15 +289,59 @@ fn satin_underlay(r: &Ring, length: f64) -> Vec<Pt> {
     running(&Ring { pts, closed: false }, length)
 }
 
+/// Replace each sample's tangent with the average over the samples within `half` indices, so the
+/// direction turns gradually through a corner instead of jumping. Closed paths wrap around
+/// (their last sample repeats the first). A tangent that averages to nothing (a hairpin turn)
+/// keeps its own direction.
+fn smooth_tangents(samples: &[(Pt, Pt)], half: usize, closed: bool) -> Vec<Pt> {
+    let n = samples.len();
+    let period = if closed {
+        n.saturating_sub(1).max(1)
+    } else {
+        n
+    };
+    (0..n)
+        .map(|i| {
+            let (mut sx, mut sy) = (0.0, 0.0);
+            for k in -(half as isize)..=(half as isize) {
+                let j = i as isize + k;
+                let j = if closed {
+                    j.rem_euclid(period as isize) as usize
+                } else if (0..n as isize).contains(&j) {
+                    j as usize
+                } else {
+                    continue;
+                };
+                sx += samples[j].1[0];
+                sy += samples[j].1[1];
+            }
+            let len = sx.hypot(sy);
+            if len < 0.2 {
+                samples[i].1
+            } else {
+                [sx / len, sy / len]
+            }
+        })
+        .collect()
+}
+
+/// A zig-zag across the path: alternate sides at half the density spacing, so
+/// needle holes on each side end up `density` apart. The column's direction is smoothed over
+/// half its width, so corners fan out instead of kinking.
 fn satin(r: &Ring, width: f64, density: f64) -> Vec<Pt> {
     let mut pts = r.pts.clone();
     if r.closed {
         pts.push(pts[0]);
     }
-    sample(&pts, density / 2.0)
+    let step = density / 2.0;
+    let samples = sample(&pts, step);
+    let half = ((width / 2.0) / step).round() as usize;
+    let tangents = smooth_tangents(&samples, half, r.closed);
+    samples
         .iter()
+        .zip(&tangents)
         .enumerate()
-        .map(|(i, &(p, t))| {
+        .map(|(i, (&(p, _), t))| {
             let side = if i % 2 == 0 { 0.5 } else { -0.5 } * width;
             [p[0] - t[1] * side, p[1] + t[0] * side]
         })
@@ -602,6 +644,61 @@ mod tests {
         assert!(n(r#""underlay_spacing_mm":1.0"#) > n(r#""underlay_spacing_mm":4.0"#));
         let bad = Project::from_json(&json(r#""lock_length_mm":0"#)).unwrap();
         assert!(plan(&bad).is_err());
+    }
+
+    /// Largest angle (degrees) between consecutive zigzag stitch directions' normals, i.e. how
+    /// abruptly the column turns.
+    fn max_turn_deg(pts: &[Pt]) -> f64 {
+        // Each pair of stitches (one left, one right) gives a cross-direction; compare successive
+        // cross-directions two apart (same side).
+        let dirs: Vec<Pt> = pts
+            .windows(2)
+            .map(|w| {
+                let (dx, dy) = (w[1][0] - w[0][0], w[1][1] - w[0][1]);
+                let l = dx.hypot(dy);
+                [dx / l, dy / l]
+            })
+            .collect();
+        dirs.windows(3)
+            .map(|d| {
+                let dot = (d[0][0] * d[2][0] + d[0][1] * d[2][1]).clamp(-1.0, 1.0);
+                dot.acos().to_degrees()
+            })
+            .fold(0.0, f64::max)
+    }
+
+    #[test]
+    fn satin_turns_gradually_at_a_sharp_corner() {
+        // An L with a 90 degree corner. Unsmoothed, the stitch direction flips 90 degrees between
+        // neighbouring stitches; smoothed over the width it should take many small steps.
+        let l = Ring {
+            pts: vec![[0.0, 0.0], [20.0, 0.0], [20.0, 20.0]],
+            closed: false,
+        };
+        let pts = satin(&l, 4.0, 0.4);
+        let turn = max_turn_deg(&pts);
+        assert!(turn < 35.0, "max turn {turn} degrees");
+        // And straight stretches are unchanged: stitches stay perpendicular to a straight line.
+        let line = Ring {
+            pts: vec![[0.0, 0.0], [30.0, 0.0]],
+            closed: false,
+        };
+        assert!(
+            satin(&line, 4.0, 0.4)
+                .iter()
+                .all(|p| (p[1].abs() - 2.0).abs() < 1e-9)
+        );
+    }
+
+    #[test]
+    fn closed_satin_wraps_smoothly_through_its_seam() {
+        let sq = Ring {
+            pts: vec![[0.0, 0.0], [20.0, 0.0], [20.0, 20.0], [0.0, 20.0]],
+            closed: true,
+        };
+        let pts = satin(&sq, 3.0, 0.4);
+        assert!(max_turn_deg(&pts) < 45.0);
+        assert!(pts.iter().all(|p| p[0].is_finite() && p[1].is_finite()));
     }
 
     #[test]
