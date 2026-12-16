@@ -1,0 +1,74 @@
+# stitched-up
+
+Design embroidery for Janome machines. Describe a design in JSON, get a `.jef` file you can
+copy to a USB stick.
+
+Status: early. The core library and CLI work; there is no graphical editor yet, and output
+has not been sewn on a real machine.
+
+## Quick start
+
+```
+cargo run -p stitched-up-cli -- build examples/hello.json --svg hello.svg
+cargo run -p stitched-up-cli -- inspect examples/hello.jef
+```
+
+`build` writes `hello.jef` next to the input (or wherever `-o` says) and prints a summary.
+`--svg` also writes a preview of the stitches, which is handy for checking a design without
+sewing it. `inspect` prints a JEF file's hoop, size, stitch count and threads.
+
+## Project format
+
+Projects are JSON. Units are millimetres, origin at the hoop center, +y pointing down.
+
+```json
+{
+  "version": 1,
+  "hoop": "110x110",
+  "objects": [
+    {
+      "geometry": { "type": "ellipse", "cx": 0, "cy": 0, "rx": 30, "ry": 22 },
+      "stitch": { "type": "fill", "density_mm": 0.4, "angle_deg": 45 },
+      "color": "#1e77ac"
+    }
+  ]
+}
+```
+
+Objects are sewn in order. Consecutive objects of the same color share a thread.
+
+| | Options |
+|---|---|
+| `hoop` | `110x110` (default), `50x50`, `140x200`, `126x110`, `200x200` |
+| `geometry` | `polyline` (`points`, `closed`), `rect` (`x`, `y`, `width`, `height`), `ellipse` (`cx`, `cy`, `rx`, `ry`) |
+| `stitch` | `running` (`length_mm`), `satin` (`width_mm`, `density_mm`), `fill` (`density_mm`, `angle_deg`, `stitch_length_mm`) |
+| `color` | `"#rrggbb"`, snapped to the nearest Janome thread, or `{"jef": 10}` for a palette index (1-78) |
+| `settings` | `trim_jumps`, `trim_threshold_mm`, `max_stitch_mm` |
+
+Unknown fields are rejected, so typos produce an error instead of being silently ignored.
+A warning is printed if the design doesn't fit the chosen hoop.
+
+The JSON file is the real source of truth: a JEF contains only stitches and can't be turned
+back into shapes, fonts, or fill settings.
+
+## Layout
+
+- `crates/jef`: JEF reader/writer and the Janome thread palette.
+- `crates/core`: project model, stitch generation, and the compile step.
+- `crates/cli`: the `stitched-up` command.
+- `tools/`: a script that cross-checks output with [pyembroidery](https://github.com/EmbroidePy/pyembroidery).
+
+## Development
+
+```
+cargo test --workspace
+```
+
+See [AGENTS.md](AGENTS.md) for conventions and the list of known gaps (text, better satin,
+underlay, lock stitches).
+
+## Licensing and trademarks
+
+The thread palette comes from pyembroidery (MIT); see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+"Janome" and "JEF" are trademarks of their respective owners; this project is not affiliated
+with or endorsed by Janome.
