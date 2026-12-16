@@ -61,10 +61,10 @@ Entries are roughly ordered by importance within each section.
   width; not running stitch), keep underlay inside the remaining area, and handle compound
   shapes and text (the result is rings with holes, which fills already accept). Also needs
   warnings for near-total overlap.
-- **Satin border on fills.** A fill can have a running-stitch lap (`outline`), but not a satin
-  border, which is the usual way to finish a filled shape. Wanted: a fill plus satin edge combo
-  for shapes (width, density, optional underlay), sewn after the fill and covering the row ends.
-  It could share the knockout work: the fill is trimmed under the border.
+- **Satin border refinements.** A fill can have a satin border (`border_mm`, centered on the
+  edge, sewn after the fill, using the fill's row spacing). Missing: its own density, underlay,
+  and trimming the fill under it (so no thread is wasted under the column; shares the knockout
+  work), and corners are not specially handled beyond the normal satin smoothing.
 - **Stitch-density safety.** Warns on spacing under 0.25 mm or over 0.8 mm, satin wider than
   7 mm, and designs over 100,000 stitches. The thresholds are fixed guesses (not settings, not
   checked on a machine), and nothing checks stitch length or overlapping objects.
@@ -76,7 +76,7 @@ Entries are roughly ordered by importance within each section.
   Bezier/arc paths: SVG import flattens curves to polylines (about 0.35 mm segments), so imported
   curves are not editable as curves and many points result.
 - **Transforms and structure.** Rotation and flipping are applied to the geometry, so there is
-  no stored transform, no scale other than resizing, no persistent groups, and no reusable
+  no stored transform, no scale other than resizing, only flat groups, and no reusable
   components.
 - **Color and thread ordering.** Objects sew in file order; there is no color-change
   minimization or travel-distance optimization.

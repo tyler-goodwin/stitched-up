@@ -118,9 +118,13 @@ pub fn plan(project: &Project) -> Result<Vec<Block>, Error> {
                 stitch_length_mm,
                 underlay,
                 outline,
+                border_mm,
             } => {
                 if !(density_mm > 0.0) || !(stitch_length_mm > 0.0) || !angle_deg.is_finite() {
                     return invalid(i, "fill density_mm and stitch_length_mm must be positive");
+                }
+                if !(border_mm >= 0.0) || !border_mm.is_finite() {
+                    return invalid(i, "fill border_mm must be zero or positive");
                 }
                 if rings.iter().any(|r| r.pts.len() < 3) {
                     return invalid(i, "a fill needs at least 3 points per outline");
@@ -141,6 +145,19 @@ pub fn plan(project: &Project) -> Result<Vec<Block>, Error> {
                 if outline {
                     let from = runs.last().and_then(|r| r.last()).copied();
                     runs.extend(outline_laps(&rings, from, OUTLINE_LENGTH_MM));
+                }
+                if border_mm > 0.0 {
+                    let columns = rings
+                        .iter()
+                        .map(|r| {
+                            let closed = Ring {
+                                pts: r.pts.clone(),
+                                closed: true,
+                            };
+                            satin(&closed, border_mm, density_mm)
+                        })
+                        .collect();
+                    runs.extend(order_runs(columns));
                 }
                 runs
             }

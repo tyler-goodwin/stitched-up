@@ -1131,6 +1131,7 @@ fn crate_default_fill() -> StitchSpec {
         stitch_length_mm: 3.5,
         underlay: false,
         outline: false,
+        border_mm: 0.0,
     }
 }
 

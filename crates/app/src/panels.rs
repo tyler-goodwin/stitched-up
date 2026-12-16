@@ -834,6 +834,7 @@ impl App {
                     stitch_length_mm,
                     underlay,
                     outline,
+                    border_mm,
                 } => {
                     mm_range(ui, "Row spacing", density_mm, 0.15, 2.0);
                     ui.label("Angle");
@@ -851,6 +852,7 @@ impl App {
                     ui.label("Border");
                     ui.checkbox(outline, "Running lap");
                     ui.end_row();
+                    mm_range(ui, "Satin border", border_mm, 0.0, 6.0);
                 }
             });
         if matches!(obj.stitch, StitchSpec::Fill { .. })

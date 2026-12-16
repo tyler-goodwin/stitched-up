@@ -221,7 +221,12 @@ pub fn compile(project: &Project) -> Result<Compiled, Error> {
                 ));
             }
         }
-        if let StitchSpec::Satin { width_mm, .. } = obj.stitch
+        let satin_width = match obj.stitch {
+            StitchSpec::Satin { width_mm, .. } => Some(width_mm),
+            StitchSpec::Fill { border_mm, .. } if border_mm > 0.0 => Some(border_mm),
+            _ => None,
+        };
+        if let Some(width_mm) = satin_width
             && width_mm > MAX_SATIN_WIDTH_MM
         {
             warnings.push(format!(
@@ -516,6 +521,78 @@ mod tests {
             outer + inner >= tail.len() - 4,
             "stray lap stitches: {outer}+{inner} of {}",
             tail.len()
+        );
+    }
+
+    #[test]
+    fn a_fill_with_a_satin_border_sews_a_column_along_the_edge() {
+        let json = |extra: &str| {
+            format!(
+                r##"{{"objects":[{{"geometry":{{"type":"rect","x":-10,"y":-10,"width":20,"height":20}},
+                "stitch":{{"type":"fill"{extra}}},"color":"#000000"}}]}}"##
+            )
+        };
+        let plain = compile(&Project::from_json(&json("")).unwrap()).unwrap();
+        let bordered = compile(&Project::from_json(&json(r#","border_mm":2"#)).unwrap()).unwrap();
+        // 80 mm of edge at 0.2 mm per half-row: hundreds of extra stitches.
+        let added = bordered.stats.stitches - plain.stats.stitches;
+        assert!(added > 250, "{added} stitches added");
+        // The border is the tail of the object; every stitch of it is within 1 mm (half the width)
+        // of the square's edge, and never wanders inside the fill.
+        for p in needle_points(&bordered).iter().rev().take(added - 10) {
+            let edge_dist = (p[0].abs().max(p[1].abs()) - 10.0).abs();
+            assert!(
+                edge_dist <= 1.0 + 0.15,
+                "{p:?} is {edge_dist} from the edge"
+            );
+        }
+        // It is not applied by default, and a bad width is rejected.
+        assert_eq!(
+            plain.stats.stitches,
+            compile(&Project::from_json(&json(r#","border_mm":0"#)).unwrap())
+                .unwrap()
+                .stats
+                .stitches
+        );
+        assert!(compile(&Project::from_json(&json(r#","border_mm":-1"#)).unwrap()).is_err());
+    }
+
+    #[test]
+    fn a_satin_border_goes_around_holes_and_a_wide_one_warns() {
+        let plain = compile(&compound_project(DONUT, r#"{"type":"fill"}"#)).unwrap();
+        let bordered = compile(&compound_project(
+            DONUT,
+            r#"{"type":"fill","border_mm":1.5}"#,
+        ))
+        .unwrap();
+        // The hole's edge (40 mm) and the outer edge (120 mm) both get a column.
+        let added = bordered.stats.stitches - plain.stats.stitches;
+        assert!(added > 700, "{added}");
+        let tail: Vec<_> = needle_points(&bordered)
+            .into_iter()
+            .rev()
+            .take(added - 12)
+            .collect();
+        let near = |p: &[f64; 2], lo: f64, hi: f64| {
+            let (dx, dy) = ((p[0] - lo).min(hi - p[0]), (p[1] - lo).min(hi - p[1]));
+            let inside = p[0] >= lo && p[0] <= hi && p[1] >= lo && p[1] <= hi;
+            let d = if inside { dx.min(dy).abs() } else { 0.0 };
+            d <= 0.9
+        };
+        let on_outer = tail.iter().filter(|p| near(p, 0.0, 30.0)).count();
+        let on_hole = tail
+            .iter()
+            .filter(|p| near(p, 10.0, 20.0) && p[0] > 8.9 && p[0] < 21.1)
+            .count();
+        assert!(
+            on_outer > 100 && on_hole > 30,
+            "outer {on_outer}, hole {on_hole}"
+        );
+        let wide = compile(&compound_project(DONUT, r#"{"type":"fill","border_mm":9}"#)).unwrap();
+        assert!(
+            wide.warnings.iter().any(|w| w.contains("satin")),
+            "{:?}",
+            wide.warnings
         );
     }
 

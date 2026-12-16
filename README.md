@@ -62,7 +62,7 @@ Objects are sewn in order. Consecutive objects of the same color share a thread.
 |---|---|
 | `hoop` | `110x110` (default), `50x50`, `140x200`, `126x110`, `200x200` |
 | `geometry` | `polyline` (`points`, `closed`), `rect` (`x`, `y`, `width`, `height`), `ellipse` (`cx`, `cy`, `rx`, `ry`), `text` (`text`, `x`, `y`, `height_mm`, `font`, `align`, `letter_spacing_mm`, `angle_deg`), `compound` (`rings`: closed outlines filled even-odd, so inner ones are holes) |
-| `stitch` | `running` (`length_mm`), `satin` (`width_mm`, `density_mm`, `underlay`), `fill` (`density_mm`, `angle_deg`, `stitch_length_mm`, `underlay`, `outline`: sew a running lap around the edge after the fill) |
+| `stitch` | `running` (`length_mm`), `satin` (`width_mm`, `density_mm`, `underlay`), `fill` (`density_mm`, `angle_deg`, `stitch_length_mm`, `underlay`, `outline`: sew a running lap around the edge after the fill, `border_mm`: a satin column of that width around the edge) |
 | `color` | `"#rrggbb"`, snapped to the nearest Janome thread, or `{"jef": 10}` for a palette index (1-78) |
 | `settings` | `lock_stitches` (default on), `lock_length_mm`, `underlay_spacing_mm`, `satin_underlay_length_mm`, `min_text_height_mm`, `trim_jumps`, `trim_threshold_mm`, `max_stitch_mm` |
 

@@ -503,6 +503,10 @@ pub enum StitchSpec {
         /// hides ragged row ends). Open outlines are treated as closed, as the fill does.
         #[serde(default)]
         outline: bool,
+        /// Sew a satin column of this width (mm) centered on every outline after the fill, the
+        /// usual way to finish a filled shape. 0 means none. It uses the fill's `density_mm`.
+        #[serde(default)]
+        border_mm: f64,
     },
 }
 
