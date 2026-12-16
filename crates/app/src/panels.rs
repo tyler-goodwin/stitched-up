@@ -192,6 +192,16 @@ impl App {
                             }
                         });
                     });
+                    if ui
+                        .add_enabled(
+                            self.all_selected().len() == 2,
+                            egui::Button::new("Two open lines to two-rail satin"),
+                        )
+                        .clicked()
+                    {
+                        self.make_two_rail();
+                        ui.close();
+                    }
                     ui.separator();
                     if ui
                         .add_enabled(self.selected.is_some(), egui::Button::new("Delete   Del"))
@@ -838,6 +848,11 @@ impl App {
                     ui.end_row();
                     mm(ui, "Baseline X", x);
                     mm(ui, "Baseline Y", y);
+                }
+                Geometry::Rails { left, right } => {
+                    ui.label("Two-rail");
+                    ui.label(format!("{} + {} points", left.len(), right.len()));
+                    ui.end_row();
                 }
                 Geometry::Compound { rings } => {
                     ui.label("Shape");

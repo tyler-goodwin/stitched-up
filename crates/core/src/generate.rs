@@ -186,7 +186,21 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
                 if !(width_mm > 0.0) || !(density_mm > 0.0) {
                     return invalid(i, "satin width_mm and density_mm must be positive");
                 }
-                if matches!(obj.geometry, Geometry::Text { .. }) {
+                if let Geometry::Rails { left, right } = &obj.geometry {
+                    let mut runs = Vec::new();
+                    if underlay {
+                        let mid = rail_middle(left, right);
+                        runs.push(running(
+                            &Ring {
+                                pts: mid,
+                                closed: false,
+                            },
+                            project.settings.satin_underlay_length_mm,
+                        ));
+                    }
+                    runs.push(two_rail_satin(left, right, density_mm, pull));
+                    runs
+                } else if matches!(obj.geometry, Geometry::Text { .. }) {
                     // Lettering: satin columns along each stroke of every glyph (the stroke's own
                     // width sets the column width, so `width_mm` isn't used).
                     let contours: Vec<Vec<Pt>> = rings.iter().map(|r| r.pts.clone()).collect();
@@ -284,14 +298,13 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
                 if border_mm > 0.0 {
                     let columns = rings
                         .iter()
-                        .map(|r| {
+                        .flat_map(|r| {
                             let closed = Ring {
                                 pts: r.pts.clone(),
                                 closed: true,
                             };
                             satin_columns(&closed, (border_mm + 2.0 * pull).max(0.2), density_mm, split)
                         })
-                        .flatten()
                         .collect();
                     runs.extend(order_runs(columns));
                 }
@@ -395,6 +408,14 @@ fn rings(index: usize, g: &Geometry) -> Result<Vec<Ring>, Error> {
             }
             if text.trim().is_empty() {
                 return invalid(index, "text is empty");
+            }
+        }
+        Geometry::Rails { left, right } => {
+            if left.len() < 2 || right.len() < 2 {
+                return invalid(index, "a two-rail shape needs at least 2 points on each rail");
+            }
+            if !left.iter().chain(right.iter()).all(|p| finite(p)) {
+                return invalid(index, "two-rail shape has a non-finite coordinate");
             }
         }
         Geometry::Compound { rings } => {
@@ -701,6 +722,65 @@ fn satin_offset(r: &Ring, width: f64, offset: f64, density: f64) -> Vec<Pt> {
                 u = u.signum() * u.abs().min(0.5 / k.abs());
             }
             [p[0] - t[1] * u, p[1] + t[0] * u]
+        })
+        .collect()
+}
+
+/// Point at fraction `t` (0..=1) of the way along a path, by length.
+fn along(pts: &[Pt], cum: &[f64], t: f64) -> Pt {
+    let total = *cum.last().unwrap();
+    let d = t.clamp(0.0, 1.0) * total;
+    let k = cum.partition_point(|&c| c < d).clamp(1, pts.len() - 1);
+    let seg = cum[k] - cum[k - 1];
+    let f = if seg < 1e-12 { 0.0 } else { (d - cum[k - 1]) / seg };
+    [
+        pts[k - 1][0] + (pts[k][0] - pts[k - 1][0]) * f,
+        pts[k - 1][1] + (pts[k][1] - pts[k - 1][1]) * f,
+    ]
+}
+
+fn cumulative(pts: &[Pt]) -> Vec<f64> {
+    let mut cum = vec![0.0];
+    for w in pts.windows(2) {
+        cum.push(cum.last().unwrap() + dist(w[0], w[1]));
+    }
+    cum
+}
+
+/// Points halfway between the rails, as many as the longer rail would need at about 1 mm.
+fn rail_middle(left: &[Pt], right: &[Pt]) -> Vec<Pt> {
+    let (cl, cr) = (cumulative(left), cumulative(right));
+    let len = cl.last().unwrap().max(*cr.last().unwrap());
+    let n = (len / 1.0).ceil().max(1.0) as usize;
+    (0..=n)
+        .map(|i| {
+            let t = i as f64 / n as f64;
+            let (a, b) = (along(left, &cl, t), along(right, &cr, t));
+            [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0]
+        })
+        .collect()
+}
+
+/// Satin between two edges: the needle alternates between a point on the left rail and the point
+/// the same fraction of the way along the right one, every `density / 2` of the longer rail, so
+/// each rail gets holes about `density` apart. `pull` pushes the two ends of every stitch
+/// apart (the satin widens by `2 * pull`).
+fn two_rail_satin(left: &[Pt], right: &[Pt], density: f64, pull: f64) -> Vec<Pt> {
+    let (cl, cr) = (cumulative(left), cumulative(right));
+    let len = cl.last().unwrap().max(*cr.last().unwrap());
+    let n = ((len / (density / 2.0)).ceil() as usize).max(1);
+    (0..=n)
+        .map(|i| {
+            let t = i as f64 / n as f64;
+            let (a, b) = (along(left, &cl, t), along(right, &cr, t));
+            let (p, q) = if i % 2 == 0 { (a, b) } else { (b, a) };
+            // `p` is this stitch's end; push it away from the other end.
+            let d = dist(p, q);
+            if pull == 0.0 || d < 1e-9 {
+                p
+            } else {
+                [p[0] + (p[0] - q[0]) / d * pull, p[1] + (p[1] - q[1]) / d * pull]
+            }
         })
         .collect()
 }
@@ -1553,5 +1633,45 @@ mod tests {
             assert!((w[0].1 - w[1].0).abs() < 1e-6, "columns touch: {spans:?}");
         }
         assert!(spans.iter().all(|s| (s.1 - s.0 - 5.0).abs() < 1e-6));
+    }
+
+    const RAILS: &str = r#"{"type":"rails","left":[[0,0],[10,0],[20,5]],"right":[[0,8],[10,8],[20,16]]}"#;
+
+    #[test]
+    fn two_rail_satin_zigzags_from_one_rail_to_the_other() {
+        let runs = runs_of(RAILS, r#"{"type":"satin","density_mm":0.4}"#);
+        assert_eq!(runs.len(), 1);
+        let pts = &runs[0];
+        assert!(pts.len() > 80, "{}", pts.len());
+        // Points alternate between the rails: on the first stretch, y = 0 then y = 8.
+        let start: Vec<f64> = pts.iter().take(6).map(|p| p[1]).collect();
+        assert!(start.iter().step_by(2).all(|y| y.abs() < 0.5) || start.iter().step_by(2).all(|y| (y - 8.0).abs() < 0.5), "{start:?}");
+        // Every stitch spans between the rails: at least the rail gap minus a little.
+        let long = pts.windows(2).filter(|w| dist(w[0], w[1]) > 7.0).count();
+        assert!(long as f64 > pts.len() as f64 * 0.9, "{long} of {}", pts.len());
+        // Both ends are reached.
+        assert!(pts.iter().any(|p| p[0] > 19.9) && pts.iter().any(|p| p[0] < 0.1));
+    }
+
+    #[test]
+    fn two_rail_pull_widens_each_stitch_and_underlay_runs_between_rails() {
+        let plain = two_rail_satin(&[[0.0, 0.0], [10.0, 0.0]], &[[0.0, 4.0], [10.0, 4.0]], 0.4, 0.0);
+        let pulled = two_rail_satin(&[[0.0, 0.0], [10.0, 0.0]], &[[0.0, 4.0], [10.0, 4.0]], 0.4, 0.5);
+        assert!((dist(plain[0], plain[1]) - 4.0).abs() < 0.05);
+        assert!((dist(pulled[0], pulled[1]) - 5.0).abs() < 0.05);
+        let with = runs_of(RAILS, r#"{"type":"satin","underlay":true}"#);
+        assert_eq!(with.len(), 2);
+        assert!(with[0].iter().all(|p| p[1] > -0.1 && p[1] < 16.1), "underlay is between the rails");
+    }
+
+    #[test]
+    fn rails_fill_as_the_area_between_them_and_reject_short_rails() {
+        let runs = runs_of(RAILS, r#"{"type":"fill"}"#);
+        assert!(runs.iter().map(|r| r.len()).sum::<usize>() > 100);
+        let bad = Project::from_json(
+            r##"{"objects":[{"geometry":{"type":"rails","left":[[0,0]],"right":[[0,1],[1,1]]},"stitch":{"type":"satin"},"color":"#000000"}]}"##,
+        )
+        .unwrap();
+        assert!(plan(&bad).is_err());
     }
 }

@@ -35,8 +35,11 @@ Entries are roughly ordered by importance within each section.
   out, and the inside end of a column is pulled in to half the local turn radius so holes don't
   crowd (a heuristic, not tuned on fabric). Satin wider than `settings.satin_split_mm` (on, 7 mm,
   for new designs; off in files that don't say) is sewn as equal side-by-side columns, which
-  leaves a visible seam and extra jumps. Missing: two-rail satin (explicit left/right edges),
-  and the smoothing window is fixed.
+  leaves a visible seam and extra jumps. A two-rail satin (geometry `rails`: left and right edges,
+  made in the editor from two selected open polylines under Edit) zig-zags straight between the
+  rails, matching them by fraction of length; it has no inside-corner handling, no splitting and
+  no editing of the rails as separate lines once combined (no way to split it back). The smoothing
+  window is fixed.
 - **Underlay.** Satin has an optional center-run and fills an optional sparse crosswise layer
   (`underlay: true`), both unverified on fabric. Missing: edge-run and zig-zag underlay,
   per-object spacing (spacing and length are project-wide settings), and automatic underlay

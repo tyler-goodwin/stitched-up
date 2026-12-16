@@ -4,7 +4,7 @@ use crate::edit;
 use crate::view::View;
 use eframe::egui::{self, Color32, Key, KeyboardShortcut, Modifiers, Pos2};
 use std::path::{Path, PathBuf};
-use stitched_up_core::model::{CURRENT_VERSION, HoopSpec, Project, Settings};
+use stitched_up_core::model::{CURRENT_VERSION, HoopSpec, Project, Settings, StitchSpec};
 use stitched_up_core::{Compiled, Error, Stats, compile, preview};
 
 /// State of an in-progress move of the selection; see `App::move_drag`.
@@ -930,6 +930,32 @@ impl App {
         for i in all {
             self.project.objects[i].group = Some(id);
         }
+    }
+
+    /// Turn two selected open polylines into one two-rail satin shape (the first is the left
+    /// rail). The result takes the first object's color and stitch if that is satin.
+    pub fn make_two_rail(&mut self) {
+        let all = self.all_selected();
+        let &[a, b] = all.as_slice() else {
+            self.say("Select exactly two open polylines first", true);
+            return;
+        };
+        let Some(geometry) = edit::two_rail_from(&self.project, a, b) else {
+            self.say("Both objects must be open polylines", true);
+            return;
+        };
+        let first = &mut self.project.objects[a];
+        first.geometry = geometry;
+        if !matches!(first.stitch, StitchSpec::Satin { .. }) {
+            first.stitch = StitchSpec::Satin {
+                width_mm: 3.0,
+                density_mm: 0.4,
+                underlay: false,
+            };
+        }
+        self.project.objects.remove(b);
+        let keep = if b < a { a - 1 } else { a };
+        self.select_only(Some(keep));
     }
 
     /// Dissolve the groups of the selected objects (the objects stay as they are).

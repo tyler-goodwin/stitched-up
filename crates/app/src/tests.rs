@@ -1527,6 +1527,44 @@ fn dragging_the_rotate_handle_turns_a_multi_selection_as_one_undo_step() {
     assert_eq!(left_edges(&h.app), vec![-40, -10, 20], "one undo restores all");
 }
 
+#[test]
+fn two_open_lines_combine_into_a_two_rail_satin() {
+    use stitched_up_core::model::Object;
+    let mut h = Harness::new();
+    let line = |pts: Vec<[f64; 2]>| Object {
+        id: None,
+        group: None,
+        geometry: Geometry::Polyline {
+            points: pts,
+            closed: false,
+        },
+        stitch: stitched_up_core::model::StitchSpec::Running { length_mm: 2.5 },
+        color: stitched_up_core::model::ColorSpec::Jef { jef: 1 },
+    };
+    h.app.project.objects.push(line(vec![[-20.0, -10.0], [20.0, -10.0]]));
+    h.app.project.objects.push(line(vec![[-20.0, 10.0], [20.0, 10.0]]));
+    h.frame(vec![]);
+    h.app.select_set(vec![0, 1]);
+    h.app.make_two_rail();
+    h.frame(vec![]);
+    assert_eq!(h.app.project.objects.len(), 1);
+    assert!(matches!(
+        h.app.project.objects[0].geometry,
+        Geometry::Rails { .. }
+    ));
+    assert!(matches!(
+        h.app.project.objects[0].stitch,
+        stitched_up_core::model::StitchSpec::Satin { .. }
+    ));
+    h.app.recompile(); // (this test edits between frames, which the frame's change check misses)
+    assert!(h.app.preview.error.is_none() && h.app.preview.stats.is_some());
+    // A single selection is refused and changes nothing.
+    let before = h.app.project.clone();
+    h.app.select_set(vec![0]);
+    h.app.make_two_rail();
+    assert_eq!(h.app.project, before);
+}
+
 // ---- filled shapes on the canvas ---------------------------------------------------------
 
 #[test]

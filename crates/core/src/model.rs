@@ -227,6 +227,13 @@ pub enum Geometry {
     Compound {
         rings: Vec<Vec<[f64; 2]>>,
     },
+    /// Two open edges. Satin zig-zags straight from one to the other (a two-rail satin, whose
+    /// column can change width and bend freely). Fill and running stitch treat it as the closed
+    /// outline `left` then `right` reversed.
+    Rails {
+        left: Vec<[f64; 2]>,
+        right: Vec<[f64; 2]>,
+    },
 }
 
 impl Geometry {
@@ -263,6 +270,11 @@ impl Geometry {
                 contours.into_iter().map(|c| (c, true)).collect()
             }
             Geometry::Compound { rings } => rings.iter().map(|r| (r.clone(), true)).collect(),
+            Geometry::Rails { left, right } => {
+                let mut outline = left.clone();
+                outline.extend(right.iter().rev());
+                vec![(outline, true)]
+            }
             _ => vec![self.to_points()],
         }
     }
@@ -299,6 +311,8 @@ impl Geometry {
                     .collect();
                 (pts, true)
             }
+            // The outline of the area between the rails.
+            Geometry::Rails { .. } => self.rings().remove(0),
             // The ink bounding box: enough for hit-testing and selection.
             Geometry::Text { .. } | Geometry::Compound { .. } => {
                 let rings = self.rings();
@@ -342,6 +356,10 @@ impl Geometry {
                     .iter()
                     .map(|r| r.iter().map(|&p| rot(p)).collect())
                     .collect(),
+            }),
+            Geometry::Rails { left, right } => Some(Geometry::Rails {
+                left: left.iter().map(|&p| rot(p)).collect(),
+                right: right.iter().map(|&p| rot(p)).collect(),
             }),
             Geometry::Text {
                 x, y, angle_deg, ..
@@ -416,6 +434,10 @@ impl Geometry {
                     .map(|r| r.iter().map(|&p| pt(p)).collect())
                     .collect(),
             }),
+            Geometry::Rails { left, right } => Some(Geometry::Rails {
+                left: left.iter().map(|&p| pt(p)).collect(),
+                right: right.iter().map(|&p| pt(p)).collect(),
+            }),
             Geometry::Polyline { points, closed } => Some(Geometry::Polyline {
                 points: points.iter().map(|&p| pt(p)).collect(),
                 closed: *closed,
@@ -469,6 +491,12 @@ impl Geometry {
             }
             Geometry::Compound { rings } => {
                 for p in rings.iter_mut().flatten() {
+                    p[0] += dx;
+                    p[1] += dy;
+                }
+            }
+            Geometry::Rails { left, right } => {
+                for p in left.iter_mut().chain(right.iter_mut()) {
                     p[0] += dx;
                     p[1] += dy;
                 }

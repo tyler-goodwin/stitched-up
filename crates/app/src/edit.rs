@@ -266,6 +266,10 @@ pub fn remap(g: &Geometry, lo: [f64; 2], hi: [f64; 2], nlo: [f64; 2], nhi: [f64;
                 .map(|r| r.iter().map(|&p| map(p)).collect())
                 .collect(),
         },
+        Geometry::Rails { left, right } => Geometry::Rails {
+            left: left.iter().map(|&p| map(p)).collect(),
+            right: right.iter().map(|&p| map(p)).collect(),
+        },
         &Geometry::Rect {
             x,
             y,
@@ -353,6 +357,26 @@ pub fn rotate_group(
         .iter()
         .map(|(i, g)| (*i, g.rotated(deg, pivot).unwrap_or_else(|| g.clone())))
         .collect()
+}
+
+/// A two-rail shape from two open polylines. The second rail is reversed if that makes its
+/// start the nearer one to the first rail's start, so the stitches don't cross.
+pub fn two_rail_from(project: &Project, a: usize, b: usize) -> Option<Geometry> {
+    let open = |i: usize| match &project.objects.get(i)?.geometry {
+        Geometry::Polyline {
+            points,
+            closed: false,
+        } if points.len() >= 2 => Some(points.clone()),
+        _ => None,
+    };
+    let (left, mut right) = (open(a)?, open(b)?);
+    let d = |p: [f64; 2], q: [f64; 2]| (p[0] - q[0]).hypot(p[1] - q[1]);
+    let straight = d(left[0], right[0]) + d(left[left.len() - 1], right[right.len() - 1]);
+    let crossed = d(left[0], right[right.len() - 1]) + d(left[left.len() - 1], right[0]);
+    if crossed < straight {
+        right.reverse();
+    }
+    Some(Geometry::Rails { left, right })
 }
 
 /// How to line up a group of objects with each other.
@@ -550,7 +574,8 @@ pub fn hit(project: &Project, p: [f64; 2], tol: f64) -> Option<usize> {
                     StitchSpec::Satin { width_mm, .. } => width_mm / 2.0,
                     _ => 0.0,
                 };
-            let filled = matches!(obj.stitch, StitchSpec::Fill { .. });
+            let filled = matches!(obj.stitch, StitchSpec::Fill { .. })
+                || matches!(obj.geometry, Geometry::Rails { .. });
             if let Geometry::Compound { rings } = &obj.geometry {
                 // Holes are not hit: even-odd over all the outlines.
                 let on_outline = rings.iter().any(|r| dist_to_polyline(p, r, true) <= reach);
@@ -629,7 +654,7 @@ fn box_of(g: &Geometry) -> Option<([f64; 2], [f64; 2])> {
             height,
         } => Some(([x, y], [x + width, y + height])),
         &Geometry::Ellipse { cx, cy, rx, ry } => Some(([cx - rx, cy - ry], [cx + rx, cy + ry])),
-        Geometry::Text { .. } | Geometry::Compound { .. } => g.bounds(),
+        Geometry::Text { .. } | Geometry::Compound { .. } | Geometry::Rails { .. } => g.bounds(),
         Geometry::Polyline { .. } => None,
     }
 }
@@ -733,6 +758,13 @@ pub fn apply_handle(original: &Geometry, handle: Handle, to: [f64; 2]) -> Geomet
                     // Stretch every point from the old box to the new one.
                     let (w, h) = ((hi[0] - lo[0]).max(1e-9), (hi[1] - lo[1]).max(1e-9));
                     for p in rings.iter_mut().flatten() {
+                        p[0] = nlo[0] + (p[0] - lo[0]) / w * (nhi[0] - nlo[0]);
+                        p[1] = nlo[1] + (p[1] - lo[1]) / h * (nhi[1] - nlo[1]);
+                    }
+                }
+                Geometry::Rails { left, right } => {
+                    let (w, h) = ((hi[0] - lo[0]).max(1e-9), (hi[1] - lo[1]).max(1e-9));
+                    for p in left.iter_mut().chain(right.iter_mut()) {
                         p[0] = nlo[0] + (p[0] - lo[0]) / w * (nhi[0] - nlo[0]);
                         p[1] = nlo[1] + (p[1] - lo[1]) / h * (nhi[1] - nlo[1]);
                     }
@@ -850,6 +882,7 @@ pub fn label(obj: &Object) -> String {
         Geometry::Rect { .. } => "Rectangle",
         Geometry::Ellipse { .. } => "Ellipse",
         Geometry::Compound { .. } => "Shape",
+        Geometry::Rails { .. } => "Two-rail",
         Geometry::Text { .. } => unreachable!("handled above"),
     };
     let stitch = match obj.stitch {
@@ -1220,6 +1253,35 @@ mod tests {
         // A box in another row isn't a neighbor.
         let (d, _) = snap_move([0.0, 0.0], [4.0, 5.0], [35.8, 20.0], &[], &others, None, 0.5);
         assert!((d[0] - 35.8).abs() < 1e-9);
+    }
+
+    #[test]
+    fn two_open_polylines_become_one_two_rail_shape() {
+        let line = |pts: &[[f64; 2]]| Object {
+            id: None,
+            group: None,
+            geometry: Geometry::Polyline {
+                points: pts.to_vec(),
+                closed: false,
+            },
+            stitch: StitchSpec::Running { length_mm: 2.5 },
+            color: ColorSpec::Jef { jef: 1 },
+        };
+        let mut p = Project::from_json("{\"objects\":[]}").unwrap();
+        p.objects.push(line(&[[0.0, 0.0], [10.0, 0.0]]));
+        // Drawn in the opposite direction: it gets reversed so the rails run the same way.
+        p.objects.push(line(&[[10.0, 5.0], [0.0, 5.0]]));
+        let Some(Geometry::Rails { left, right }) = two_rail_from(&p, 0, 1) else {
+            panic!("expected rails")
+        };
+        assert_eq!(left[0], [0.0, 0.0]);
+        assert_eq!(right[0], [0.0, 5.0]);
+        p.objects[1].geometry = Geometry::Polyline {
+            points: vec![[0.0, 5.0], [10.0, 5.0]],
+            closed: true,
+        };
+        assert!(two_rail_from(&p, 0, 1).is_none(), "closed shapes aren't rails");
+        assert!(two_rail_from(&p, 0, 7).is_none());
     }
 
     #[test]

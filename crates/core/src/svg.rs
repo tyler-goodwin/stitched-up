@@ -1166,6 +1166,9 @@ fn map_points(g: &mut Geometry, f: impl Fn(Pt) -> Pt + Copy) {
     match g {
         Geometry::Polyline { points, .. } => points.iter_mut().for_each(|p| *p = f(*p)),
         Geometry::Compound { rings } => rings.iter_mut().flatten().for_each(|p| *p = f(*p)),
+        Geometry::Rails { left, right } => {
+            left.iter_mut().chain(right.iter_mut()).for_each(|p| *p = f(*p))
+        }
         Geometry::Rect {
             x,
             y,
