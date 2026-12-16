@@ -12,6 +12,10 @@ Entries are roughly ordered by importance within each section.
   unjudged. Findings from the first sew-out should become entries below.
 - **Fourth hoop-clearance slot in the JEF header.** We copy the 140x200 values, as other
   writers do. Its real meaning is unknown.
+- **Lock stitch pattern.** Tie-in/tie-off stitches are a 0.8 mm forward-and-back stroke at the
+  start and end of each object and around trims (`settings.lock_stitches`, on by default). The
+  length and shape are a reasonable guess, not checked against a real sew-out, and a machine that
+  adds its own locks on trim may double up.
 - **Trim encoding.** A trim is written as three zero-length jumps (`80 02 00 00`). Unverified
   on hardware, and the count may be machine-dependent.
 
@@ -25,7 +29,6 @@ Entries are roughly ordered by importance within each section.
   stitch), and no support for two-rail satin (explicit left/right edges).
 - **Underlay.** No underlay (center-run, edge-run, zig-zag) beneath fills or satin.
 - **Pull compensation.** Shapes are not widened to offset fabric pull.
-- **Lock stitches.** No tie-in/tie-off stitches at run starts and ends.
 - **Fill travel.** In concave shapes, rows that can't be chained start a new run and become a
   jump. Better: travel along the shape's edge under the fill, or reorder rows to minimize jumps.
 - **Other fill styles.** Only straight, uniform-angle tatami. No contour/spiral fill, no
@@ -60,9 +63,8 @@ Entries are roughly ordered by importance within each section.
 
 The desktop editor (`crates/app`, egui) covers drawing rectangles, ellipses and polylines,
 selecting and moving, per-object stitch and color settings, undo/redo, project save/open, and
-JEF export. Missing:
+JEF export, and asks before discarding unsaved changes. Missing:
 
-- **Unsaved-changes prompt.** New, Open and closing the window discard edits silently.
 - **Canvas editing tools.** No resize/rotate handles, no dragging individual polyline points
   (points are editable only numerically in the inspector), no snapping, no multi-select, no
   copy/paste, no groups.

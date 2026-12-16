@@ -336,6 +336,9 @@ impl App {
                             }
                         });
                     ui.end_row();
+                    ui.label("Lock stitches");
+                    ui.checkbox(&mut self.project.settings.lock_stitches, "");
+                    ui.end_row();
                     ui.label("Trim long jumps");
                     ui.checkbox(&mut self.project.settings.trim_jumps, "");
                     ui.end_row();

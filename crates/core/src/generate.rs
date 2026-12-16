@@ -13,7 +13,17 @@ pub type Pt = [f64; 2];
 #[derive(Debug, Clone)]
 pub struct Block {
     pub color: u8,
-    pub runs: Vec<Vec<Pt>>,
+    pub runs: Vec<Run>,
+}
+
+/// One connected sequence of stitch points.
+#[derive(Debug, Clone)]
+pub struct Run {
+    pub pts: Vec<Pt>,
+    /// First run of an object: it gets a tie-in (lock) stitch when locks are enabled.
+    pub lock_start: bool,
+    /// Last run of an object: it gets a tie-off.
+    pub lock_end: bool,
 }
 
 struct Ring {
@@ -73,16 +83,25 @@ pub fn plan(project: &Project) -> Result<Vec<Block>, Error> {
                 fill(&rings, density_mm, angle_deg, stitch_length_mm)
             }
         };
-        let runs = runs
+        let mut runs: Vec<Run> = runs
             .into_iter()
             .map(|r| subdivide(&r, max_stitch))
-            .filter(|r| !r.is_empty());
+            .filter(|r| !r.is_empty())
+            .map(|pts| Run {
+                pts,
+                lock_start: false,
+                lock_end: false,
+            })
+            .collect();
+        if let Some(first) = runs.first_mut() {
+            first.lock_start = true;
+        }
+        if let Some(last) = runs.last_mut() {
+            last.lock_end = true;
+        }
         match blocks.last_mut() {
             Some(b) if b.color == color => b.runs.extend(runs),
-            _ => blocks.push(Block {
-                color,
-                runs: runs.collect(),
-            }),
+            _ => blocks.push(Block { color, runs }),
         }
     }
     Ok(blocks)

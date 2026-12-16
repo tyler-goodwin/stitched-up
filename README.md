@@ -54,7 +54,7 @@ Objects are sewn in order. Consecutive objects of the same color share a thread.
 | `geometry` | `polyline` (`points`, `closed`), `rect` (`x`, `y`, `width`, `height`), `ellipse` (`cx`, `cy`, `rx`, `ry`) |
 | `stitch` | `running` (`length_mm`), `satin` (`width_mm`, `density_mm`), `fill` (`density_mm`, `angle_deg`, `stitch_length_mm`) |
 | `color` | `"#rrggbb"`, snapped to the nearest Janome thread, or `{"jef": 10}` for a palette index (1-78) |
-| `settings` | `trim_jumps`, `trim_threshold_mm`, `max_stitch_mm` |
+| `settings` | `lock_stitches` (default on), `trim_jumps`, `trim_threshold_mm`, `max_stitch_mm` |
 
 Unknown fields are rejected, so typos produce an error instead of being silently ignored.
 A warning is printed if the design doesn't fit the chosen hoop.

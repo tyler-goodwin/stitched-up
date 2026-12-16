@@ -74,6 +74,9 @@ pub struct Settings {
     pub trim_threshold_mm: f64,
     /// No stitch is allowed to be longer than this; longer ones are subdivided.
     pub max_stitch_mm: f64,
+    /// Sew a few tiny back-and-forth stitches at the start and end of each object, and around
+    /// trims, so the thread doesn't pull out.
+    pub lock_stitches: bool,
 }
 
 impl Default for Settings {
@@ -82,6 +85,7 @@ impl Default for Settings {
             trim_jumps: false,
             trim_threshold_mm: 3.0,
             max_stitch_mm: 12.0,
+            lock_stitches: true,
         }
     }
 }

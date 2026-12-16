@@ -43,13 +43,44 @@ fn to_units(p: Pt) -> (i32, i32) {
     ((p[0] * UNITS).round() as i32, (p[1] * UNITS).round() as i32)
 }
 
+/// Length of the forward stroke of a lock stitch, in machine units (0.8 mm).
+const LOCK_UNITS: f64 = 8.0;
+/// Segments shorter than this (0.3 mm) are too small to lock into.
+const MIN_LOCK_SEGMENT: f64 = 3.0;
+
+/// A tie stitch at `from`: sew a short way toward `toward` and come back. Does nothing if the
+/// neighbouring segment is too short to take it.
+fn lock(ops: &mut Vec<Op>, from: (i32, i32), toward: (i32, i32)) {
+    let (dx, dy) = ((toward.0 - from.0) as f64, (toward.1 - from.1) as f64);
+    let len = dx.hypot(dy);
+    if len < MIN_LOCK_SEGMENT {
+        return;
+    }
+    let k = LOCK_UNITS.min(len / 2.0) / len;
+    ops.push(Op::Stitch {
+        x: from.0 + (dx * k).round() as i32,
+        y: from.1 + (dy * k).round() as i32,
+    });
+    ops.push(Op::Stitch {
+        x: from.0,
+        y: from.1,
+    });
+}
+
 pub fn compile(project: &Project) -> Result<Compiled, Error> {
     let blocks = plan(project)?;
     let trim_len = project.settings.trim_threshold_mm * UNITS;
+    let locks = project.settings.lock_stitches;
 
     let mut ops: Vec<Op> = Vec::new();
     let mut threads = Vec::new();
     let mut at = (0, 0);
+    // The point sewn just before `at`, used to aim a tie-off along the stitching.
+    let mut before: Option<(i32, i32)> = None;
+    // The run that ended at `at` already got its tie-off.
+    let mut tied_off = false;
+    // The next run must start with a tie-in, because a trim cut the thread.
+    let mut after_trim = false;
 
     for (i, block) in blocks.iter().enumerate() {
         if i > 0 {
@@ -57,7 +88,7 @@ pub fn compile(project: &Project) -> Result<Compiled, Error> {
         }
         threads.push(block.color);
         for run in &block.runs {
-            let mut pts: Vec<(i32, i32)> = run.iter().map(|&p| to_units(p)).collect();
+            let mut pts: Vec<(i32, i32)> = run.pts.iter().map(|&p| to_units(p)).collect();
             pts.dedup();
             let Some(&start) = pts.first() else { continue };
 
@@ -68,7 +99,13 @@ pub fn compile(project: &Project) -> Result<Compiled, Error> {
                     && d > trim_len
                     && matches!(ops.last(), Some(Op::Stitch { .. }))
                 {
+                    if locks && !tied_off {
+                        if let Some(prev) = before {
+                            lock(&mut ops, at, prev);
+                        }
+                    }
                     ops.push(Op::Trim);
+                    after_trim = true;
                 }
                 ops.push(Op::Jump {
                     x: start.0,
@@ -83,10 +120,24 @@ pub fn compile(project: &Project) -> Result<Compiled, Error> {
                     y: start.1,
                 });
             }
+            if locks && (run.lock_start || after_trim) {
+                if let Some(&next) = pts.get(1) {
+                    lock(&mut ops, start, next);
+                }
+            }
+            after_trim = false;
             for &(x, y) in &pts[1..] {
                 ops.push(Op::Stitch { x, y });
             }
             at = *pts.last().unwrap();
+            before = pts.len().checked_sub(2).map(|k| pts[k]);
+            tied_off = false;
+            if locks && run.lock_end {
+                if let Some(prev) = before {
+                    lock(&mut ops, at, prev);
+                    tied_off = true;
+                }
+            }
         }
     }
 
@@ -205,6 +256,55 @@ mod tests {
             "110x110",
         );
         assert!(matches!(compile(&p), Err(Error::Invalid(_))));
+    }
+
+    fn lock_project(lock: bool) -> Project {
+        Project::from_json(&format!(
+            r##"{{"settings":{{"lock_stitches":{lock}}},"objects":[
+              {{"geometry":{{"type":"polyline","points":[[0,0],[10,0]]}},"stitch":{{"type":"running","length_mm":5}},"color":"#000000"}}]}}"##
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn lock_stitches_tie_in_and_tie_off() {
+        let off = compile(&lock_project(false)).unwrap().design.ops;
+        let on = compile(&lock_project(true)).unwrap().design.ops;
+        // Without locks: anchor at 0, then 50 and 100 (5 mm stitches over 10 mm).
+        let xs = |ops: &[Op]| -> Vec<(i32, i32)> {
+            ops.iter()
+                .filter_map(|o| match *o {
+                    Op::Stitch { x, y } => Some((x, y)),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(xs(&off), vec![(0, 0), (50, 0), (100, 0)]);
+        // With locks: tie-in 0 -> 8 -> 0 at the start, tie-off 100 -> 92 -> 100 at the end.
+        assert_eq!(
+            xs(&on),
+            vec![(0, 0), (8, 0), (0, 0), (50, 0), (100, 0), (92, 0), (100, 0)]
+        );
+    }
+
+    #[test]
+    fn locks_surround_a_trim() {
+        let json = r##"{"settings":{"trim_jumps":true},"objects":[
+          {"geometry":{"type":"polyline","points":[[0,0],[10,0]]},"stitch":{"type":"running"},"color":"#000000"},
+          {"geometry":{"type":"polyline","points":[[30,0],[40,0]]},"stitch":{"type":"running"},"color":"#000000"}]}"##;
+        let ops = compile(&Project::from_json(json).unwrap())
+            .unwrap()
+            .design
+            .ops;
+        let trim = ops.iter().position(|o| *o == Op::Trim).expect("a trim");
+        // The thread end before the trim was tied off by the first object's own tie-off
+        // (not doubled up), and the second object starts with a tie-in.
+        assert_eq!(ops[trim - 1], Op::Stitch { x: 100, y: 0 });
+        assert_eq!(ops[trim - 2], Op::Stitch { x: 92, y: 0 });
+        assert_eq!(ops[trim + 1], Op::Jump { x: 300, y: 0 });
+        assert_eq!(ops[trim + 2], Op::Stitch { x: 300, y: 0 });
+        assert_eq!(ops[trim + 3], Op::Stitch { x: 308, y: 0 });
+        assert_eq!(ops[trim + 4], Op::Stitch { x: 300, y: 0 });
     }
 
     #[test]
