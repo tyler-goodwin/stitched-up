@@ -1772,3 +1772,46 @@ fn deleting_a_group_deletes_every_member() {
     assert_eq!(h.app.project.objects.len(), 1);
     assert_eq!(left_edges(&h.app), vec![-10]);
 }
+
+// ---- saving thread -----------------------------------------------------------------------
+
+#[test]
+fn new_projects_save_thread_by_default_but_old_files_keep_their_setting() {
+    let h = Harness::new();
+    assert!(
+        h.app.project.settings.knockout,
+        "a new design skips hidden fill"
+    );
+    let old = stitched_up_core::Project::from_json(r#"{"objects":[]}"#).unwrap();
+    assert!(
+        !old.settings.knockout,
+        "a file that never mentioned it is unchanged"
+    );
+}
+
+#[test]
+fn drawing_a_shape_over_another_makes_the_lower_one_sew_less() {
+    let mut h = Harness::new();
+    make_rect(&mut h, [-30.0, -30.0], [30.0, 30.0]);
+    let alone = h.app.preview.stats.as_ref().unwrap().stitches;
+    make_rect(&mut h, [-10.0, -10.0], [10.0, 10.0]);
+    let both = h.app.preview.stats.as_ref().unwrap().stitches;
+    // The top square alone is about 1/9 of the area; with knockout the total is less than
+    // simply adding it to the bottom one.
+    let top_alone = {
+        let mut g = Harness::new();
+        make_rect(&mut g, [-10.0, -10.0], [10.0, 10.0]);
+        g.app.preview.stats.as_ref().unwrap().stitches
+    };
+    assert!(
+        both < alone + top_alone,
+        "{both} should be under {alone} + {top_alone}"
+    );
+    h.app.project.settings.knockout = false;
+    h.app.recompile();
+    assert_eq!(
+        h.app.preview.stats.as_ref().unwrap().stitches > both,
+        true,
+        "off sews more"
+    );
+}

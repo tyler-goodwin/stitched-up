@@ -35,8 +35,22 @@ fn invalid<T>(index: usize, msg: impl std::fmt::Display) -> Result<T, Error> {
     Err(Error::Invalid(format!("object {index}: {msg}")))
 }
 
+/// A fill's area, kept to cut it by the fills sewn after it (see `crate::knockout`).
+struct Cover {
+    bbox: (Pt, Pt),
+    region: Vec<Vec<Vec<Pt>>>,
+    /// The region pulled in by the overlap margin: what it hides of the fills below it.
+    shrunk: Vec<Vec<Vec<Pt>>>,
+}
+
 /// Generate the stitch runs for every object, grouped into color blocks.
 pub fn plan(project: &Project) -> Result<Vec<Block>, Error> {
+    plan_with_notes(project).map(|(blocks, _)| blocks)
+}
+
+/// Like [`plan`], plus notes about what was left out (an object completely covered by later
+/// fills when `settings.knockout` is on).
+pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), Error> {
     let max_stitch = project.settings.max_stitch_mm;
     let st = &project.settings;
     if !(st.lock_length_mm > 0.0
@@ -53,6 +67,37 @@ pub fn plan(project: &Project) -> Result<Vec<Block>, Error> {
             "settings.max_stitch_mm must be greater than 0.5".into(),
         ));
     }
+    if !(st.knockout_overlap_mm >= 0.0) || !st.knockout_overlap_mm.is_finite() {
+        return Err(Error::Invalid(
+            "settings.knockout_overlap_mm must be zero or positive".into(),
+        ));
+    }
+    let covers: Vec<Option<Cover>> = if st.knockout {
+        project
+            .objects
+            .iter()
+            .enumerate()
+            .map(|(i, o)| {
+                if !matches!(o.stitch, StitchSpec::Fill { .. }) {
+                    return None;
+                }
+                let pts: Vec<Vec<Pt>> = rings(i, &o.geometry)
+                    .ok()?
+                    .into_iter()
+                    .map(|r| r.pts)
+                    .collect();
+                let region = crate::knockout::region(&pts);
+                Some(Cover {
+                    bbox: crate::knockout::bbox(&pts)?,
+                    shrunk: crate::knockout::shrink(&region, st.knockout_overlap_mm),
+                    region,
+                })
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mut notes: Vec<String> = Vec::new();
     let mut blocks: Vec<Block> = Vec::new();
     for (i, obj) in project.objects.iter().enumerate() {
         let color = obj
@@ -60,6 +105,32 @@ pub fn plan(project: &Project) -> Result<Vec<Block>, Error> {
             .resolve()
             .map_err(|e| Error::Invalid(format!("object {i}: {e}")))?;
         let rings = rings(i, &obj.geometry)?;
+        // The part of a fill still visible after later fills are sewn over it.
+        let mut visible: Option<Vec<Ring>> = None;
+        if let Some(Some(me)) = covers.get(i) {
+            let later: Vec<&Vec<Vec<Vec<Pt>>>> = covers[i + 1..]
+                .iter()
+                .flatten()
+                .filter(|c| crate::knockout::boxes_overlap(me.bbox, c.bbox))
+                .map(|c| &c.shrunk)
+                .collect();
+            if !later.is_empty() {
+                let left = crate::knockout::visible(&me.region, &later);
+                if left.is_empty() {
+                    notes.push(format!(
+                        "object {}: completely covered by later fills, so it was left out",
+                        i + 1
+                    ));
+                    continue;
+                }
+                visible = Some(
+                    left.into_iter()
+                        .map(|pts| Ring { pts, closed: true })
+                        .collect(),
+                );
+            }
+        }
+        let target: &[Ring] = visible.as_deref().unwrap_or(&rings);
         let runs: Vec<Vec<Pt>> = match obj.stitch {
             StitchSpec::Running { length_mm } => {
                 if !(length_mm > 0.0) {
@@ -133,15 +204,15 @@ pub fn plan(project: &Project) -> Result<Vec<Block>, Error> {
                 if underlay {
                     // Sparse layer across the top rows (perpendicular), sewn first.
                     let under = fill(
-                        &rings,
+                        target,
                         project.settings.underlay_spacing_mm,
                         angle_deg + 90.0,
                         stitch_length_mm,
                     );
-                    runs.extend(join_inside(order_runs(under), &rings));
+                    runs.extend(join_inside(order_runs(under), target));
                 }
-                let top = order_runs(fill(&rings, density_mm, angle_deg, stitch_length_mm));
-                runs.extend(join_inside(top, &rings));
+                let top = order_runs(fill(target, density_mm, angle_deg, stitch_length_mm));
+                runs.extend(join_inside(top, target));
                 if outline {
                     let from = runs.last().and_then(|r| r.last()).copied();
                     runs.extend(outline_laps(&rings, from, OUTLINE_LENGTH_MM));
@@ -183,7 +254,7 @@ pub fn plan(project: &Project) -> Result<Vec<Block>, Error> {
             _ => blocks.push(Block { color, runs }),
         }
     }
-    Ok(blocks)
+    Ok((blocks, notes))
 }
 
 /// Reorder runs so the needle travels less between them: starting from the first run, repeatedly

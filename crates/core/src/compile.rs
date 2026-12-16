@@ -1,6 +1,6 @@
 //! Turns stitch runs into a machine-level [`jef::Design`].
 
-use crate::generate::{Pt, plan};
+use crate::generate::{Pt, plan_with_notes};
 use crate::model::{Geometry, StitchSpec};
 use crate::{Error, Project};
 use jef::{Design, Op};
@@ -77,7 +77,7 @@ fn lock(ops: &mut Vec<Op>, lock_units: f64, from: (i32, i32), toward: (i32, i32)
 }
 
 pub fn compile(project: &Project) -> Result<Compiled, Error> {
-    let blocks = plan(project)?;
+    let (blocks, notes) = plan_with_notes(project)?;
     let trim_len = project.settings.trim_threshold_mm * UNITS;
     let locks = project.settings.lock_stitches;
     let lock_units = project.settings.lock_length_mm * UNITS;
@@ -162,7 +162,7 @@ pub fn compile(project: &Project) -> Result<Compiled, Error> {
 
     let hoop: jef::Hoop = project.hoop.into();
     let (hw, hh) = hoop.size_mm();
-    let mut warnings = Vec::new();
+    let mut warnings = notes;
     let (w, h) = (
         (max_x - min_x) as f64 / UNITS,
         (max_y - min_y) as f64 / UNITS,
@@ -521,6 +521,145 @@ mod tests {
             outer + inner >= tail.len() - 4,
             "stray lap stitches: {outer}+{inner} of {}",
             tail.len()
+        );
+    }
+
+    fn stacked(knockout: bool, top: &str, settings: &str) -> Compiled {
+        compile(
+            &Project::from_json(&format!(
+                r##"{{"settings":{{"knockout":{knockout}{settings}}},"objects":[
+                {{"geometry":{{"type":"rect","x":-20,"y":-20,"width":40,"height":40}},
+                  "stitch":{{"type":"fill"}},"color":{{"jef":1}}}},
+                {top}]}}"##
+            ))
+            .unwrap(),
+        )
+        .unwrap()
+    }
+
+    const TOP_FILL: &str = r##"{"geometry":{"type":"rect","x":-10,"y":-10,"width":20,"height":20},
+        "stitch":{"type":"fill"},"color":{"jef":2}}"##;
+
+    /// Needle points sewn before the first color change (the bottom object).
+    fn first_block(c: &Compiled) -> Vec<[f64; 2]> {
+        let mut out = Vec::new();
+        for op in &c.design.ops {
+            match *op {
+                Op::ColorChange => break,
+                Op::Stitch { x, y } => out.push([x as f64 / 10.0, y as f64 / 10.0]),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn knockout_keeps_the_lower_fill_out_of_the_area_a_later_fill_covers() {
+        let off = stacked(false, TOP_FILL, "");
+        let on = stacked(true, TOP_FILL, "");
+        assert!(
+            on.stats.stitches < off.stats.stitches,
+            "{} vs {}",
+            on.stats.stitches,
+            off.stats.stitches
+        );
+        // Without it the bottom fill runs straight through the middle.
+        let inside = |p: &[f64; 2], r: f64| p[0].abs() < r && p[1].abs() < r;
+        assert!(first_block(&off).iter().any(|p| inside(p, 9.0)));
+        // With it, nothing of the bottom fill is inside the top shape shrunk by the 0.3 mm margin
+        // (allowing a little for rounding to 0.1 mm).
+        let bad: Vec<_> = first_block(&on)
+            .into_iter()
+            .filter(|p| inside(p, 9.55))
+            .collect();
+        assert!(
+            bad.is_empty(),
+            "{} stitches under the top shape, e.g. {:?}",
+            bad.len(),
+            bad.first()
+        );
+        // But the margin is kept: the bottom fill does reach in under the edge of the top one.
+        assert!(
+            first_block(&on)
+                .iter()
+                .any(|p| inside(p, 10.0) && !inside(p, 9.55)),
+            "the bottom fill should run a little way under the top"
+        );
+        // The top fill is sewn in full.
+        assert_eq!(on.stats.color_changes, 1);
+    }
+
+    #[test]
+    fn the_overlap_margin_is_a_setting() {
+        let tight = stacked(true, TOP_FILL, r#","knockout_overlap_mm":0"#);
+        let none: Vec<_> = first_block(&tight)
+            .into_iter()
+            .filter(|p| p[0].abs() < 9.9 && p[1].abs() < 9.9)
+            .collect();
+        assert!(
+            none.is_empty(),
+            "with no margin nothing may be under the top shape: {none:?}"
+        );
+        let wide = stacked(true, TOP_FILL, r#","knockout_overlap_mm":1.5"#);
+        assert!(
+            first_block(&wide).iter().any(|p| {
+                let m = p[0].abs().max(p[1].abs());
+                (8.4..9.0).contains(&m)
+            }),
+            "a 1.5 mm margin reaches well under the top shape"
+        );
+        assert!(compile(&Project::from_json(r#"{"settings":{"knockout_overlap_mm":-1},"objects":[
+            {"geometry":{"type":"rect","x":0,"y":0,"width":5,"height":5},"stitch":{"type":"fill"},"color":{"jef":1}}]}"#).unwrap()).is_err());
+    }
+
+    #[test]
+    fn a_fill_that_is_completely_covered_is_left_out_and_reported() {
+        let big_top = r##"{"geometry":{"type":"rect","x":-25,"y":-25,"width":50,"height":50},
+            "stitch":{"type":"fill"},"color":{"jef":2}}"##;
+        let c = stacked(true, big_top, "");
+        assert!(
+            c.warnings
+                .iter()
+                .any(|w| w.contains("object 1") && w.contains("covered")),
+            "{:?}",
+            c.warnings
+        );
+        assert_eq!(c.stats.color_changes, 0, "only the top fill is sewn");
+        let alone =
+            compile(&Project::from_json(&format!(r##"{{"objects":[{big_top}]}}"##)).unwrap())
+                .unwrap();
+        assert_eq!(c.stats.stitches, alone.stats.stitches);
+    }
+
+    #[test]
+    fn only_later_fills_cut_not_satin_running_or_earlier_objects() {
+        let satin = r##"{"geometry":{"type":"rect","x":-10,"y":-10,"width":20,"height":20},
+            "stitch":{"type":"satin"},"color":{"jef":2}}"##;
+        let off = stacked(false, satin, "");
+        let on = stacked(true, satin, "");
+        assert_eq!(
+            on.stats.stitches, off.stats.stitches,
+            "a satin outline does not cover"
+        );
+        // Order matters: a small fill *under* a big one is cut, but a big fill under a small one
+        // only loses what the small one covers (checked above); a lone fill is never cut.
+        let lone = compile(&Project::from_json(r##"{"settings":{"knockout":true},"objects":[
+            {"geometry":{"type":"rect","x":-5,"y":-5,"width":10,"height":10},"stitch":{"type":"fill"},"color":{"jef":1}}]}"##).unwrap()).unwrap();
+        let plain = compile(&Project::from_json(r##"{"objects":[
+            {"geometry":{"type":"rect","x":-5,"y":-5,"width":10,"height":10},"stitch":{"type":"fill"},"color":{"jef":1}}]}"##).unwrap()).unwrap();
+        assert_eq!(lone.stats.stitches, plain.stats.stitches);
+    }
+
+    #[test]
+    fn knockout_is_off_by_default_so_old_files_sew_the_same() {
+        let json = format!(
+            r##"{{"objects":[{{"geometry":{{"type":"rect","x":-20,"y":-20,"width":40,"height":40}},"stitch":{{"type":"fill"}},"color":{{"jef":1}}}},{TOP_FILL}]}}"##
+        );
+        let p = Project::from_json(&json).unwrap();
+        assert!(!p.settings.knockout);
+        assert_eq!(
+            compile(&p).unwrap().stats.stitches,
+            stacked(false, TOP_FILL, "").stats.stitches
         );
     }
 

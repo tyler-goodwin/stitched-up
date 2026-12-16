@@ -592,6 +592,23 @@ impl App {
                         0.0,
                         20.0,
                     );
+                    ui.label("Save thread");
+                    ui.checkbox(&mut self.project.settings.knockout, "Skip fill under fills")
+                        .on_hover_text(
+                            "Leave out the part of a fill that a later fill will cover.                              The lower fill still runs a little way under the top one.",
+                        );
+                    ui.end_row();
+                    ui.add_enabled_ui(self.project.settings.knockout, |ui| {
+                        ui.label("Overlap");
+                    });
+                    ui.add_enabled(
+                        self.project.settings.knockout,
+                        DragValue::new(&mut self.project.settings.knockout_overlap_mm)
+                            .speed(0.05)
+                            .range(0.0..=2.0)
+                            .suffix(" mm"),
+                    );
+                    ui.end_row();
                     ui.label("Trim long jumps");
                     ui.checkbox(&mut self.project.settings.trim_jumps, "");
                     ui.end_row();

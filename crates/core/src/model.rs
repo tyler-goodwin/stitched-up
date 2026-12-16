@@ -130,6 +130,11 @@ pub struct Settings {
     pub satin_underlay_length_mm: f64,
     /// Filled text shorter than this (cap height) gets a warning.
     pub min_text_height_mm: f64,
+    /// Leave out the part of each fill that a later fill will cover, to save thread.
+    pub knockout: bool,
+    /// How far (mm) a fill runs under the fill that covers it when `knockout` is on, so
+    /// fabric can't show through at the seam when the thread pulls.
+    pub knockout_overlap_mm: f64,
 }
 
 impl Default for Settings {
@@ -143,6 +148,8 @@ impl Default for Settings {
             underlay_spacing_mm: 2.0,
             satin_underlay_length_mm: 2.5,
             min_text_height_mm: 4.0,
+            knockout: false,
+            knockout_overlap_mm: 0.3,
         }
     }
 }

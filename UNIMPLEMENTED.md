@@ -51,16 +51,13 @@ Entries are roughly ordered by importance within each section.
   satin option, and it starts at the vertex nearest the end of the fill, not at a chosen point.
 - **Edge quality for fills.** Row ends sit exactly on the outline with no inset or overlap
   control.
-- **Overlap knockout (thread saving).** Objects sew in order and each is stitched in full, so
-  where a shape sits on top of another the hidden part underneath is sewn anyway: wasted thread
-  and time, extra bulk, and puckering. Wanted: subtract the area covered by later objects from
-  earlier fills, at generation time, so the JSON keeps the original shapes. Needs a polygon
-  boolean (union/difference) library or our own, per-object or project-wide control, and care:
-  leave a small overlap under the top shape (about the pull compensation) so fabric does not show
-  at the seam, only knock out under things that fully cover (fills, and satins including their
-  width; not running stitch), keep underlay inside the remaining area, and handle compound
-  shapes and text (the result is rings with holes, which fills already accept). Also needs
-  warnings for near-total overlap.
+- **Overlap knockout limits.** With `settings.knockout` (on for new designs, off for files that
+  don't say), each fill skips the area that later fills cover, keeping a `knockout_overlap_mm`
+  (0.3) margin under the top shape. Not done: satin and running stitches never cover or get cut
+  (only fills do), satin/outline borders and underlay edges are not cut under covers, there is no
+  per-object control, no overlap correction for different pull directions, and cutting breaks
+  fills into more pieces, so jumps go up a little. Unverified on fabric: the 0.3 mm margin is a
+  guess.
 - **Satin border refinements.** A fill can have a satin border (`border_mm`, centered on the
   edge, sewn after the fill, using the fill's row spacing). Missing: its own density, underlay,
   and trimming the fill under it (so no thread is wasted under the column; shares the knockout

@@ -6,6 +6,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+i_overlay = "9.3.0"
 jef = { path = "../jef" }
 roxmltree = "0.21.3"
 serde = { version = "1", features = ["derive"] }

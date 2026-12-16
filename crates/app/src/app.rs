@@ -223,7 +223,11 @@ pub fn blank_project() -> Project {
         version: CURRENT_VERSION,
         name: String::new(),
         hoop: HoopSpec::default(),
-        settings: Settings::default(),
+        settings: Settings {
+            // New designs save thread by default; files without the field keep the old behavior.
+            knockout: true,
+            ..Settings::default()
+        },
         guides: Vec::new(),
         objects: Vec::new(),
     }

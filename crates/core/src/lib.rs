@@ -13,6 +13,7 @@
 pub mod compile;
 mod error;
 pub mod generate;
+mod knockout;
 pub mod model;
 pub mod preview;
 mod skeleton;
