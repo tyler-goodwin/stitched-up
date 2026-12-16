@@ -37,6 +37,14 @@ impl Compiled {
     }
 }
 
+/// Row spacing under this is too dense to sew cleanly; over `MAX_DENSITY_MM` it leaves gaps.
+const MIN_DENSITY_MM: f64 = 0.25;
+const MAX_DENSITY_MM: f64 = 0.8;
+/// Satin columns wider than this tend to snag.
+const MAX_SATIN_WIDTH_MM: f64 = 7.0;
+/// Stitch count above which we warn.
+const MAX_STITCHES: usize = 100_000;
+
 /// Machine units per millimetre.
 const UNITS: f64 = 10.0;
 
@@ -180,6 +188,41 @@ pub fn compile(project: &Project) -> Result<Compiled, Error> {
                     project.settings.min_text_height_mm
                 ));
         }
+    }
+    for (i, obj) in project.objects.iter().enumerate() {
+        let spacing = match obj.stitch {
+            StitchSpec::Satin { density_mm, .. } | StitchSpec::Fill { density_mm, .. } => {
+                Some(density_mm)
+            }
+            StitchSpec::Running { .. } => None,
+        };
+        if let Some(d) = spacing {
+            if d < MIN_DENSITY_MM {
+                warnings.push(format!(
+                    "object {}: spacing {d} mm is very dense and may break thread or pucker the fabric",
+                    i + 1
+                ));
+            } else if d > MAX_DENSITY_MM {
+                warnings.push(format!(
+                    "object {}: spacing {d} mm is sparse enough that fabric will show through",
+                    i + 1
+                ));
+            }
+        }
+        if let StitchSpec::Satin { width_mm, .. } = obj.stitch
+            && width_mm > MAX_SATIN_WIDTH_MM
+        {
+            warnings.push(format!(
+                "object {}: satin {width_mm} mm wide is likely to snag or sag; consider a fill",
+                i + 1
+            ));
+        }
+    }
+    if design.stitch_count() > MAX_STITCHES {
+        warnings.push(format!(
+            "design has {} stitches, which is very large for a home machine",
+            design.stitch_count()
+        ));
     }
     let stats = Stats {
         stitches: design.stitch_count(),
@@ -330,6 +373,39 @@ mod tests {
         };
         assert!(compile(&text(4.0)).unwrap().warnings.is_empty());
         assert!(!compile(&text(6.0)).unwrap().warnings.is_empty());
+    }
+
+    #[test]
+    fn density_and_size_warnings() {
+        let mk = |stitch: &str| {
+            Project::from_json(&format!(
+                r##"{{"objects":[{{"geometry":{{"type":"rect","x":-10,"y":-10,"width":20,"height":20}},
+                "stitch":{stitch},"color":"#000000"}}]}}"##
+            ))
+            .unwrap()
+        };
+        let warns = |stitch: &str| compile(&mk(stitch)).unwrap().warnings;
+        assert!(warns(r#"{"type":"fill"}"#).is_empty(), "defaults are fine");
+        assert!(
+            warns(r#"{"type":"fill","density_mm":0.15}"#)
+                .iter()
+                .any(|w| w.contains("very dense"))
+        );
+        assert!(
+            warns(r#"{"type":"fill","density_mm":1.2}"#)
+                .iter()
+                .any(|w| w.contains("sparse"))
+        );
+        assert!(
+            warns(r#"{"type":"satin","width_mm":9}"#)
+                .iter()
+                .any(|w| w.contains("snag"))
+        );
+        assert!(warns(r#"{"type":"satin","width_mm":4}"#).is_empty());
+        assert!(
+            warns(r#"{"type":"running"}"#).is_empty(),
+            "running has no density"
+        );
     }
 
     #[test]

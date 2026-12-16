@@ -29,8 +29,8 @@ Entries are roughly ordered by importance within each section.
   by name, not the font data), text on a path, and underline/outline effects. Filled text also
   inherits the generic fill gaps below (jumps between letters, no underlay).
 - **Satin quality.** The column direction is smoothed over half its width, so corners fan
-  out, but stitches still bunch on the inside of tight corners, there is no width limit (wide
-  satins should split or switch to a different stitch), and no two-rail satin (explicit
+  out, but stitches still bunch on the inside of tight corners, there is wide
+  satins only get a warning (they should split or switch to a different stitch), and no two-rail satin (explicit
   left/right edges). The smoothing window is fixed.
 - **Underlay.** Satin has an optional center-run and fills an optional sparse crosswise layer
   (`underlay: true`), both fixed-parameter and unverified on fabric. Missing: edge-run and
@@ -43,8 +43,9 @@ Entries are roughly ordered by importance within each section.
   gradient or varying angle, no patterned fills, no fill-with-running-outline convenience.
 - **Edge quality for fills.** Row ends sit exactly on the outline with no inset or overlap
   control.
-- **Stitch-density safety.** No warning for absurdly dense or sparse settings or for huge
-  stitch counts.
+- **Stitch-density safety.** Warns on spacing under 0.25 mm or over 0.8 mm, satin wider than
+  7 mm, and designs over 100,000 stitches. The thresholds are fixed guesses (not settings, not
+  checked on a machine), and nothing checks stitch length or overlapping objects.
 - **Appliqué**, **cross-stitch**, **sequins**, and other special stitch types.
 
 ## Project model
