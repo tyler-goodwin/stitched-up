@@ -230,6 +230,20 @@ pub enum Geometry {
         /// Rotation about the anchor (`x`, `y`) in degrees, clockwise on screen.
         #[serde(default)]
         angle_deg: f64,
+        /// Apply the font's pair kerning (off in files that don't say, so old layouts keep).
+        #[serde(default, skip_serializing_if = "is_default")]
+        kerning: bool,
+        /// Mirror the text left to right about the anchor's vertical line.
+        #[serde(default, skip_serializing_if = "is_default")]
+        mirror: bool,
+        /// A TrueType/OpenType file to use instead of `font`. A path, relative to where the
+        /// program runs or absolute; the project stores the path, not the font.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        font_file: Option<String>,
+        /// Lay the text along this path instead of a straight line; `x`, `y` and `angle_deg`
+        /// then don't place it (the path does), and the shape can't be mirrored by flipping.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        path: Vec<[f64; 2]>,
     },
     /// Several closed outlines filled together with the even-odd rule, so an outline inside
     /// another is a hole. This is what an imported drawing with holes (an "O", a ring) becomes.
@@ -259,6 +273,10 @@ impl Geometry {
                 align,
                 letter_spacing_mm,
                 angle_deg,
+                kerning,
+                mirror,
+                font_file,
+                path,
             } => {
                 let mut contours = crate::text::layout(&TextSpec {
                     text,
@@ -268,8 +286,12 @@ impl Geometry {
                     font: *font,
                     align: *align,
                     letter_spacing_mm: *letter_spacing_mm,
+                    kerning: *kerning,
+                    mirror: *mirror,
+                    font_file: font_file.as_deref(),
+                    path,
                 });
-                if *angle_deg != 0.0 {
+                if *angle_deg != 0.0 && path.len() < 2 {
                     let (s, c) = angle_deg.to_radians().sin_cos();
                     for p in contours.iter_mut().flatten() {
                         let (dx, dy) = (p[0] - x, p[1] - y);
@@ -378,11 +400,13 @@ impl Geometry {
                     x: nx,
                     y: ny,
                     angle_deg: na,
+                    path,
                     ..
                 } = &mut g
                 {
                     [*nx, *ny] = rot([*x, *y]);
                     *na = (*angle_deg + deg) % 360.0;
+                    path.iter_mut().for_each(|p| *p = rot(*p));
                 }
                 Some(g)
             }
@@ -425,7 +449,8 @@ impl Geometry {
     }
 
     /// The shape mirrored left-right about the vertical line `x = axis` (or, with `horizontal`
-    /// false, top-bottom about `y = axis`). Text can't be mirrored: `None`.
+    /// false, top-bottom about `y = axis`). Text is mirrored too (its glyphs come out reversed,
+    /// as a flipped drawing would); text laid along a path can't be: `None`.
     pub fn flipped(&self, horizontal: bool, axis: f64) -> Option<Geometry> {
         let flip = |v: f64| 2.0 * axis - v;
         let pt = |p: [f64; 2]| {
@@ -436,7 +461,34 @@ impl Geometry {
             }
         };
         match self {
-            Geometry::Text { .. } => None,
+            Geometry::Text { path, .. } if path.len() >= 2 => None,
+            Geometry::Text {
+                x,
+                y,
+                angle_deg,
+                mirror,
+                ..
+            } => {
+                let mut g = self.clone();
+                if let Geometry::Text {
+                    x: nx,
+                    y: ny,
+                    angle_deg: na,
+                    mirror: nm,
+                    ..
+                } = &mut g
+                {
+                    [*nx, *ny] = pt([*x, *y]);
+                    *nm = !*mirror;
+                    // A vertical axis reverses the turn; a horizontal one also adds a half turn.
+                    *na = if horizontal {
+                        0.0 - *angle_deg
+                    } else {
+                        180.0 - *angle_deg
+                    } % 360.0;
+                }
+                Some(g)
+            }
             Geometry::Compound { rings } => Some(Geometry::Compound {
                 rings: rings
                     .iter()
@@ -494,9 +546,13 @@ impl Geometry {
                 *cx += dx;
                 *cy += dy;
             }
-            Geometry::Text { x, y, .. } => {
+            Geometry::Text { x, y, path, .. } => {
                 *x += dx;
                 *y += dy;
+                for p in path {
+                    p[0] += dx;
+                    p[1] += dy;
+                }
             }
             Geometry::Compound { rings } => {
                 for p in rings.iter_mut().flatten() {
@@ -533,6 +589,11 @@ pub enum StitchSpec {
     Running {
         #[serde(default = "default_running_length")]
         length_mm: f64,
+        /// For text: sew one line down the middle of each stroke (found by thinning the glyphs,
+        /// like satin lettering) instead of around the glyph outlines, a single-line look that
+        /// works for small text. Ignored for other shapes.
+        #[serde(default, skip_serializing_if = "is_default")]
+        centerline: bool,
     },
     /// A zig-zag column of `width_mm` centered on the path.
     Satin {
@@ -869,7 +930,7 @@ there"
     }
 
     #[test]
-    fn flips_mirror_about_an_axis_and_text_is_refused() {
+    fn flips_mirror_about_an_axis_and_text_mirrors_its_glyphs() {
         let r = Geometry::Rect {
             x: 2.0,
             y: 0.0,
@@ -914,11 +975,40 @@ there"
             align: Default::default(),
             letter_spacing_mm: 0.0,
             angle_deg: 0.0,
+            kerning: false,
+            mirror: false,
+            font_file: None,
+            path: Vec::new(),
         };
-        assert!(
-            text.flipped(true, 0.0).is_none(),
-            "mirrored text would be unreadable"
-        );
+        // Flipping mirrors the glyphs: the reflected outline matches the flipped one exactly.
+        let flipped = text.flipped(true, 3.0).unwrap();
+        let (a, b) = (text.rings(), flipped.rings());
+        assert_eq!(a.len(), b.len());
+        for (ra, rb) in a.iter().zip(&b) {
+            for (p, q) in ra.0.iter().zip(&rb.0) {
+                assert!((q[0] - (6.0 - p[0])).abs() < 1e-6 && (q[1] - p[1]).abs() < 1e-6);
+            }
+        }
+        // Flipping top to bottom reflects y.
+        let upside = text.flipped(false, 1.0).unwrap();
+        for (ra, rb) in text.rings().iter().zip(&upside.rings()) {
+            for (p, q) in ra.0.iter().zip(&rb.0) {
+                assert!((q[0] - p[0]).abs() < 1e-6 && (q[1] - (2.0 - p[1])).abs() < 1e-6);
+            }
+        }
+        // Flipping twice gets the original back.
+        let back = flipped.flipped(true, 3.0).unwrap();
+        for (ra, rb) in text.rings().iter().zip(&back.rings()) {
+            for (p, q) in ra.0.iter().zip(&rb.0) {
+                assert!((q[0] - p[0]).abs() < 1e-6 && (q[1] - p[1]).abs() < 1e-6);
+            }
+        }
+        // Text along a path can't be flipped.
+        let mut on_path = text.clone();
+        if let Geometry::Text { path, .. } = &mut on_path {
+            *path = vec![[0.0, 0.0], [10.0, 0.0]];
+        }
+        assert!(on_path.flipped(true, 0.0).is_none());
     }
 
     fn sample_text(x: f64, y: f64, angle_deg: f64) -> Geometry {
@@ -931,6 +1021,10 @@ there"
             align: Default::default(),
             letter_spacing_mm: 0.0,
             angle_deg,
+            kerning: false,
+            mirror: false,
+            font_file: None,
+            path: Vec::new(),
         }
     }
 

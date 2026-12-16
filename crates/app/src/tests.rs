@@ -774,7 +774,7 @@ fn a_group_rotates_about_its_shared_center() {
 }
 
 #[test]
-fn flipping_mirrors_the_group_and_text_refuses_to_mirror() {
+fn flipping_mirrors_the_group_and_text() {
     let mut h = Harness::new();
     two_rects(&mut h);
     h.app.select_all();
@@ -790,14 +790,24 @@ fn flipping_mirrors_the_group_and_text_refuses_to_mirror() {
     h.app.tool = Tool::Text;
     h.click(h.at([0.0, 40.0]));
     let before = h.app.project.objects[2].geometry.clone();
+    let (lo0, hi0) = before.bounds().unwrap();
     h.app
         .transform_selected(crate::app::Transform::FlipHorizontal);
     h.frame(vec![]);
-    assert_eq!(
-        h.app.project.objects[2].geometry, before,
-        "mirrored text is left alone"
+    let flipped = &h.app.project.objects[2].geometry;
+    assert!(
+        matches!(flipped, Geometry::Text { mirror: true, .. }),
+        "text is mirrored: {flipped:?}"
     );
-    assert!(matches!(&h.app.message, Some((m, true)) if m.contains("Text")));
+    // It stays in the same box (it was flipped about its own middle).
+    let (lo1, hi1) = flipped.bounds().unwrap();
+    assert!((lo1[0] - lo0[0]).abs() < 0.05 && (hi1[0] - hi0[0]).abs() < 0.05);
+    h.app
+        .transform_selected(crate::app::Transform::FlipHorizontal);
+    assert!(matches!(
+        h.app.project.objects[2].geometry,
+        Geometry::Text { mirror: false, .. }
+    ));
 
     // Rotation does work on text: the angle grows.
     h.app
@@ -1538,7 +1548,10 @@ fn two_open_lines_combine_into_a_two_rail_satin() {
             points: pts,
             closed: false,
         },
-        stitch: stitched_up_core::model::StitchSpec::Running { length_mm: 2.5 },
+        stitch: stitched_up_core::model::StitchSpec::Running {
+        length_mm: 2.5,
+        centerline: false,
+    },
         color: stitched_up_core::model::ColorSpec::Jef { jef: 1 },
     };
     h.app.project.objects.push(line(vec![[-20.0, -10.0], [20.0, -10.0]]));

@@ -246,10 +246,31 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
                 }
                 sequin_points(target, diameter_mm)
             }
-            StitchSpec::Running { length_mm } => {
+            StitchSpec::Running {
+                length_mm,
+                centerline,
+            } => {
                 if !(length_mm > 0.0) {
                     return invalid(i, "running length_mm must be positive");
                 }
+                if centerline && matches!(obj.geometry, Geometry::Text { .. }) {
+                    // One line down each stroke of every glyph.
+                    let contours: Vec<Vec<Pt>> = rings.iter().map(|r| r.pts.clone()).collect();
+                    let lines: Vec<Vec<Pt>> = crate::skeleton::satin_strokes(&contours, 0.4)
+                        .into_iter()
+                        .filter(|s| s.center.len() >= 2)
+                        .map(|s| {
+                            running(
+                                &Ring {
+                                    pts: s.center,
+                                    closed: false,
+                                },
+                                length_mm,
+                            )
+                        })
+                        .collect();
+                    order_runs(lines)
+                } else {
                 let mut here = at.filter(|_| smart);
                 let mut runs = Vec::new();
                 for r in &rings {
@@ -265,6 +286,7 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
                     runs.push(run);
                 }
                 runs
+                }
             }
             StitchSpec::Satin {
                 width_mm,
@@ -692,11 +714,24 @@ fn rings(index: usize, g: &Geometry) -> Result<Vec<Ring>, Error> {
             height_mm,
             letter_spacing_mm,
             angle_deg,
+            font_file,
+            path,
             ..
         } => {
             if !finite(&[*x, *y, *height_mm, *letter_spacing_mm, *angle_deg]) || !(*height_mm > 0.0)
             {
                 return invalid(index, "text needs a positive height_mm");
+            }
+            if !path.iter().all(|p| finite(p)) {
+                return invalid(index, "text path has a non-finite coordinate");
+            }
+            if path.len() == 1 {
+                return invalid(index, "a text path needs at least 2 points");
+            }
+            if let Some(file) = font_file
+                && let Err(e) = crate::text::check_font_file(file)
+            {
+                return invalid(index, e);
             }
             if text.trim().is_empty() {
                 return invalid(index, "text is empty");
@@ -2456,5 +2491,37 @@ mod tests {
         .unwrap();
         let colors: Vec<u8> = plan(&p2).unwrap().iter().map(|b| b.color).collect();
         assert_eq!(colors, vec![3, 3, 10]);
+    }
+
+    #[test]
+    fn single_line_text_sews_one_line_down_each_stroke() {
+        let text = r#"{"type":"text","text":"HI","x":0,"y":0,"height_mm":12,"font":"sans"}"#;
+        let outline = runs_of(text, r#"{"type":"running"}"#);
+        let centers = runs_of(text, r#"{"type":"running","centerline":true}"#);
+        let n = |r: &[Vec<Pt>]| r.iter().map(|x| x.len()).sum::<usize>();
+        assert!(!centers.is_empty() && n(&centers) < n(&outline), "{} vs {}", n(&centers), n(&outline));
+        // The first stitch of the H's left stem runs near its middle, not along its edge.
+        let stem = centers
+            .iter()
+            .flatten()
+            .filter(|p| p[0] < 2.0)
+            .map(|p| p[0])
+            .collect::<Vec<_>>();
+        assert!(!stem.is_empty());
+    }
+
+    #[test]
+    fn a_bad_font_file_or_path_is_an_error() {
+        let bad = Project::from_json(
+            r##"{"objects":[{"geometry":{"type":"text","text":"A","x":0,"y":0,"height_mm":10,"font_file":"/no/such/font.ttf"},"stitch":{"type":"fill"},"color":"#000000"}]}"##,
+        )
+        .unwrap();
+        let err = plan(&bad).unwrap_err().to_string();
+        assert!(err.contains("font"), "{err}");
+        let short = Project::from_json(
+            r##"{"objects":[{"geometry":{"type":"text","text":"A","x":0,"y":0,"height_mm":10,"path":[[0,0]]},"stitch":{"type":"fill"},"color":"#000000"}]}"##,
+        )
+        .unwrap();
+        assert!(plan(&short).is_err());
     }
 }

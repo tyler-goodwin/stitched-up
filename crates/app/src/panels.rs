@@ -221,6 +221,16 @@ impl App {
                     if ui
                         .add_enabled(
                             self.all_selected().len() == 2,
+                            egui::Button::new("Text along an open line"),
+                        )
+                        .clicked()
+                    {
+                        self.text_along_line();
+                        ui.close();
+                    }
+                    if ui
+                        .add_enabled(
+                            self.all_selected().len() == 2,
                             egui::Button::new("Two open lines to two-rail satin"),
                         )
                         .clicked()
@@ -809,6 +819,7 @@ impl App {
         };
         let settings = self.project.settings.clone();
         let obj = &mut self.project.objects[i];
+        let is_text = matches!(obj.geometry, Geometry::Text { .. });
 
         Grid::new("obj-id").num_columns(2).show(ui, |ui| {
             ui.label("Name");
@@ -850,6 +861,10 @@ impl App {
                     align,
                     letter_spacing_mm,
                     angle_deg,
+                    kerning,
+                    mirror,
+                    font_file,
+                    path,
                 } => {
                     ui.label("Text");
                     ui.add(
@@ -867,6 +882,39 @@ impl App {
                                 ui.selectable_value(font, f, name);
                             }
                         });
+                    ui.end_row();
+                    ui.label("Font file");
+                    ui.horizontal(|ui| {
+                        match font_file.as_deref() {
+                            Some(f) => {
+                                let name = std::path::Path::new(f)
+                                    .file_name()
+                                    .map_or_else(|| f.to_string(), |n| n.to_string_lossy().into_owned());
+                                ui.label(name).on_hover_text(f);
+                                if ui.small_button("Clear").clicked() {
+                                    *font_file = None;
+                                }
+                            }
+                            None => {
+                                ui.weak("(bundled font)");
+                            }
+                        }
+                        if ui.small_button("Choose...").clicked()
+                            && let Some(picked) = rfd::FileDialog::new()
+                                .add_filter("Fonts", &["ttf", "otf"])
+                                .pick_file()
+                        {
+                            let picked = picked.to_string_lossy().into_owned();
+                            stitched_up_core::text::forget_font_file(&picked);
+                            *font_file = Some(picked);
+                        }
+                    });
+                    ui.end_row();
+                    ui.label("Options");
+                    ui.horizontal(|ui| {
+                        ui.checkbox(kerning, "Kerning");
+                        ui.checkbox(mirror, "Mirror");
+                    });
                     ui.end_row();
                     ui.label("Align");
                     let align_name = Align::ALL
@@ -891,8 +939,19 @@ impl App {
                             .suffix(" deg"),
                     );
                     ui.end_row();
-                    mm(ui, "Baseline X", x);
-                    mm(ui, "Baseline Y", y);
+                    if path.len() >= 2 {
+                        ui.label("Path");
+                        ui.horizontal(|ui| {
+                            ui.label(format!("along a line of {} points", path.len()));
+                            if ui.small_button("Straighten").clicked() {
+                                path.clear();
+                            }
+                        });
+                        ui.end_row();
+                    } else {
+                        mm(ui, "Baseline X", x);
+                        mm(ui, "Baseline Y", y);
+                    }
                 }
                 Geometry::Rails { left, right } => {
                     ui.label("Two-rail");
@@ -955,8 +1014,17 @@ impl App {
         Grid::new("stitch")
             .num_columns(2)
             .show(ui, |ui| match &mut obj.stitch {
-                StitchSpec::Running { length_mm } => {
-                    mm_range(ui, "Stitch length", length_mm, 0.5, 12.0)
+                StitchSpec::Running {
+                    length_mm,
+                    centerline,
+                } => {
+                    mm_range(ui, "Stitch length", length_mm, 0.5, 12.0);
+                    if is_text {
+                        ui.label("Text");
+                        ui.checkbox(centerline, "Single line")
+                            .on_hover_text("Sew down the middle of each stroke, not around the letters.");
+                        ui.end_row();
+                    }
                 }
                 StitchSpec::Cross { size_mm } => {
                     mm_range(ui, "Cell size", size_mm, 0.5, 8.0);

@@ -300,11 +300,13 @@ pub fn remap(g: &Geometry, lo: [f64; 2], hi: [f64; 2], nlo: [f64; 2], nhi: [f64;
                 y,
                 height_mm,
                 letter_spacing_mm,
+                path,
                 ..
             } = &mut t
             {
                 let s = ((sx + sy) / 2.0).abs();
                 [*x, *y] = map([*x, *y]);
+                path.iter_mut().for_each(|p| *p = map(*p));
                 *height_mm *= s;
                 *letter_spacing_mm *= s;
             }
@@ -377,6 +379,27 @@ pub fn two_rail_from(project: &Project, a: usize, b: usize) -> Option<Geometry> 
         right.reverse();
     }
     Some(Geometry::Rails { left, right })
+}
+
+/// Lay the text object `text` along the open polyline object `line`: the text object with its
+/// path set, if the two are a text and an open polyline.
+pub fn text_on_line(project: &Project, text: usize, line: usize) -> Option<Geometry> {
+    let Geometry::Polyline {
+        points,
+        closed: false,
+    } = &project.objects.get(line)?.geometry
+    else {
+        return None;
+    };
+    if points.len() < 2 {
+        return None;
+    }
+    let mut g = project.objects.get(text)?.geometry.clone();
+    let Geometry::Text { path, .. } = &mut g else {
+        return None;
+    };
+    *path = points.clone();
+    Some(g)
 }
 
 /// How to line up a group of objects with each other.
@@ -743,6 +766,7 @@ pub fn apply_handle(original: &Geometry, handle: Handle, to: [f64; 2]) -> Geomet
                     y,
                     height_mm,
                     letter_spacing_mm,
+                    path,
                     ..
                 } => {
                     // Scale uniformly about the opposite corner.
@@ -753,6 +777,9 @@ pub fn apply_handle(original: &Geometry, handle: Handle, to: [f64; 2]) -> Geomet
                     let ay = if sy < 0 { hi[1] } else { lo[1] };
                     *x = ax + (*x - ax) * s;
                     *y = ay + (*y - ay) * s;
+                    for p in path.iter_mut() {
+                        *p = [ax + (p[0] - ax) * s, ay + (p[1] - ay) * s];
+                    }
                     *height_mm *= s;
                     *letter_spacing_mm *= s;
                 }
@@ -839,7 +866,10 @@ pub fn default_fill() -> StitchSpec {
 }
 
 pub fn default_running() -> StitchSpec {
-    StitchSpec::Running { length_mm: 2.5 }
+    StitchSpec::Running {
+        length_mm: 2.5,
+        centerline: false,
+    }
 }
 
 pub fn default_cross() -> StitchSpec {
@@ -1215,6 +1245,10 @@ mod tests {
             align: Default::default(),
             letter_spacing_mm: 1.0,
             angle_deg: 0.0,
+            kerning: false,
+            mirror: false,
+            font_file: None,
+            path: Vec::new(),
         };
         let line = Geometry::Polyline {
             points: vec![[0.0, 0.0], [20.0, 20.0]],
@@ -1290,7 +1324,10 @@ mod tests {
                 points: pts.to_vec(),
                 closed: false,
             },
-            stitch: StitchSpec::Running { length_mm: 2.5 },
+            stitch: StitchSpec::Running {
+        length_mm: 2.5,
+        centerline: false,
+    },
             color: ColorSpec::Jef { jef: 1 },
         };
         let mut p = Project::from_json("{\"objects\":[]}").unwrap();
@@ -1308,6 +1345,48 @@ mod tests {
         };
         assert!(two_rail_from(&p, 0, 1).is_none(), "closed shapes aren't rails");
         assert!(two_rail_from(&p, 0, 7).is_none());
+    }
+
+    #[test]
+    fn a_text_and_an_open_line_make_text_on_a_path() {
+        let mut p = boxes_at(&[(0.0, 0.0, 10.0, 10.0)]);
+        p.objects.push(Object {
+            id: None,
+            group: None,
+            geometry: Geometry::Text {
+                text: "ABC".into(),
+                x: 0.0,
+                y: 0.0,
+                height_mm: 5.0,
+                font: Default::default(),
+                align: Default::default(),
+                letter_spacing_mm: 0.0,
+                angle_deg: 0.0,
+                kerning: false,
+                mirror: false,
+                font_file: None,
+                path: Vec::new(),
+            },
+            stitch: default_fill(),
+            color: ColorSpec::Jef { jef: 1 },
+        });
+        p.objects.push(Object {
+            id: None,
+            group: None,
+            geometry: Geometry::Polyline {
+                points: vec![[0.0, 20.0], [30.0, 20.0]],
+                closed: false,
+            },
+            stitch: default_running(),
+            color: ColorSpec::Jef { jef: 1 },
+        });
+        let g = text_on_line(&p, 1, 2).unwrap();
+        let Geometry::Text { path, .. } = &g else { panic!() };
+        assert_eq!(path.len(), 2);
+        let (lo, _) = g.bounds().unwrap();
+        assert!(lo[1] > 10.0 && lo[1] < 25.0, "the text now sits on the line: {lo:?}");
+        assert!(text_on_line(&p, 0, 2).is_none(), "a rectangle isn't text");
+        assert!(text_on_line(&p, 1, 0).is_none(), "a rectangle isn't a path");
     }
 
     #[test]
@@ -1532,6 +1611,10 @@ mod tests {
             align: Default::default(),
             letter_spacing_mm: 0.0,
             angle_deg: 0.0,
+            kerning: false,
+            mirror: false,
+            font_file: None,
+            path: Vec::new(),
         };
         let h = handles(&text);
         assert_eq!(h.len(), 4, "corners only");
@@ -1602,6 +1685,10 @@ mod tests {
             align: Default::default(),
             letter_spacing_mm: 1.0,
             angle_deg: 0.0,
+            kerning: false,
+            mirror: false,
+            font_file: None,
+            path: Vec::new(),
         };
         let (lo, hi) = text.bounds().unwrap();
         // Drag the bottom-right corner so the box doubles in both directions.

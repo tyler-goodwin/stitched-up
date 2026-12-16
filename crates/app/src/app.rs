@@ -4,7 +4,7 @@ use crate::edit;
 use crate::view::View;
 use eframe::egui::{self, Color32, Key, KeyboardShortcut, Modifiers, Pos2};
 use std::path::{Path, PathBuf};
-use stitched_up_core::model::{CURRENT_VERSION, HoopSpec, Project, Settings, StitchSpec};
+use stitched_up_core::model::{CURRENT_VERSION, Geometry, HoopSpec, Project, Settings, StitchSpec};
 use stitched_up_core::{Compiled, Error, Stats, compile, preview};
 
 /// State of an in-progress move of the selection; see `App::move_drag`.
@@ -962,6 +962,25 @@ impl App {
         self.select_only(Some(keep));
     }
 
+    /// With a text and an open polyline selected, set the text to run along the line and remove
+    /// the line.
+    pub fn text_along_line(&mut self) {
+        let all = self.all_selected();
+        let &[a, b] = all.as_slice() else {
+            self.say("Select one text and one open polyline", true);
+            return;
+        };
+        let is_text = |i: usize| matches!(self.project.objects[i].geometry, Geometry::Text { .. });
+        let (text, line) = if is_text(a) { (a, b) } else { (b, a) };
+        let Some(geometry) = edit::text_on_line(&self.project, text, line) else {
+            self.say("Select one text and one open polyline", true);
+            return;
+        };
+        self.project.objects[text].geometry = geometry;
+        self.project.objects.remove(line);
+        self.select_only(Some(if line < text { text - 1 } else { text }));
+    }
+
     /// Dissolve the groups of the selected objects (the objects stay as they are).
     pub fn ungroup_selected(&mut self) {
         for i in self.all_selected() {
@@ -1119,6 +1138,10 @@ impl App {
             align: Default::default(),
             letter_spacing_mm: 0.0,
             angle_deg: 0.0,
+            kerning: true,
+            mirror: false,
+            font_file: None,
+            path: Vec::new(),
         });
     }
 

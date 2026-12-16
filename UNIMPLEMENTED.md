@@ -21,16 +21,24 @@ Entries are roughly ordered by importance within each section.
 
 ## Stitch generation
 
-- **Text quality.** Text can be filled, outlined (running stitch) or sewn as satin lettering
-  (strokes found by thinning a rasterized glyph, a column laid across each). The satin lettering
-  is a heuristic and unverified on fabric: strokes are separate columns (so many jumps), where
-  strokes cross their columns overlap, tiny shapes like dots get a single short column, it is
-  tuned for strokes of roughly 1.5 to 7 mm (warnings below 4 mm and above 30 mm tall), and
-  `width_mm` is ignored for text. Missing: single-line/skeleton fonts for small text,
-  kerning and complex-script shaping,
-  more fonts or user-supplied fonts (only three bundled DejaVu faces; the project stores the font
-  by name, not the font data), text on a path, and underline/outline effects. Filled text also
-  inherits the generic fill gaps below (jumps between letters).
+- **Text quality.** Text can be filled, outlined (running stitch), sewn as a single line down
+  each stroke (`running` with `centerline`), or as satin lettering (strokes found by thinning a
+  rasterized glyph, a column laid across each). The thinning is a heuristic and unverified on
+  fabric: strokes are separate columns (so many jumps), where strokes cross their columns
+  overlap, tiny shapes like dots get a single short column, it is tuned for strokes of roughly
+  1.5 to 7 mm (warnings below 4 mm and above 30 mm tall), and `width_mm` is ignored for text. The
+  single line is the thinned skeleton of a bundled outline font, not a true single-stroke
+  (Hershey-style) font, so it may have small spurs and breaks at junctions. Kerning applies a
+  font's `kern` table or GPOS pair adjustments (nothing else: no ligatures, contextual forms or
+  complex-script shaping, left-to-right only). Fonts: three bundled DejaVu faces, or any
+  TrueType/OpenType file by path (`font_file`; the project stores the path, not the font, so the
+  file must be there on the other machine; moving it into the project waits for the single-file
+  container below). Text on a path (`path`) places each glyph at its middle on the line,
+  rotated to the local direction, so tight bends open gaps on the outside and overlaps inside;
+  it ignores `x`, `y` and `angle_deg`, takes only the first line's path (later lines offset to the
+  side), can't be flipped, and the path is a polyline (no curve editing). Mirroring reflects the
+  glyphs about the anchor (and flips by Flip H/V in the editor). Underline/outline effects are
+  missing. Filled text also inherits the generic fill gaps (jumps between letters).
 - **Satin quality.** The column direction is smoothed over half its width, so corners fan
   out, and the inside end of a column is pulled in to half the local turn radius so holes don't
   crowd (a heuristic, not tuned on fabric). Satin wider than `settings.satin_split_mm` (on, 7 mm,

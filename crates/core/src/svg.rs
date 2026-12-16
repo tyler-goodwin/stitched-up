@@ -1122,7 +1122,10 @@ fn stroke_stitch(width_mm: f64) -> StitchSpec {
             underlay_mm: None,
         }
     } else {
-        StitchSpec::Running { length_mm: 2.5 }
+        StitchSpec::Running {
+        length_mm: 2.5,
+        centerline: false,
+    }
     }
 }
 
