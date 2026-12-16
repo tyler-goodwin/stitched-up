@@ -52,7 +52,7 @@ pub fn triangulate(rings: &[Vec<Pt>]) -> Vec<[Pt; 3]> {
         active.retain(|e| e.bottom[1] >= y1 - 1e-9);
         let mut crossing: Vec<&Edge> = active.clone();
         crossing.sort_by(|a, b| x_at(a, mid).total_cmp(&x_at(b, mid)));
-        for pair in crossing.chunks_exact(2) {
+        for pair in crossing.as_chunks::<2>().0 {
             let (l, r) = (pair[0], pair[1]);
             let quad = [
                 [x_at(l, y0), y0],
