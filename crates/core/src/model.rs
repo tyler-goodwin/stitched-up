@@ -143,6 +143,9 @@ pub struct Settings {
     /// end and widen satin columns (and satin borders) by this much on each side. Negative values
     /// inset fills instead. Does not apply to running stitch or satin lettering.
     pub pull_compensation_mm: f64,
+    /// Satin (and satin borders) wider than this are sewn as several equal columns side by side,
+    /// none wider than this. 0 means never split.
+    pub satin_split_mm: f64,
 }
 
 impl Default for Settings {
@@ -160,6 +163,7 @@ impl Default for Settings {
             knockout_overlap_mm: 0.3,
             group_colors: false,
             pull_compensation_mm: 0.0,
+            satin_split_mm: 0.0,
         }
     }
 }

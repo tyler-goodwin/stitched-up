@@ -87,6 +87,12 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
         ));
     }
     let pull = st.pull_compensation_mm;
+    if !st.satin_split_mm.is_finite() || st.satin_split_mm < 0.0 {
+        return Err(Error::Invalid(
+            "settings.satin_split_mm must be zero (off) or positive".into(),
+        ));
+    }
+    let split = st.satin_split_mm;
     if !(st.knockout_overlap_mm >= 0.0) || !st.knockout_overlap_mm.is_finite() {
         return Err(Error::Invalid(
             "settings.knockout_overlap_mm must be zero or positive".into(),
@@ -212,7 +218,12 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
                         if underlay {
                             runs.push(satin_underlay(r, project.settings.satin_underlay_length_mm));
                         }
-                        runs.push(satin(r, (width_mm + 2.0 * pull).max(0.2), density_mm));
+                        runs.extend(satin_columns(
+                            r,
+                            (width_mm + 2.0 * pull).max(0.2),
+                            density_mm,
+                            split,
+                        ));
                     }
                     runs
                 }
@@ -278,8 +289,9 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
                                 pts: r.pts.clone(),
                                 closed: true,
                             };
-                            satin(&closed, (border_mm + 2.0 * pull).max(0.2), density_mm)
+                            satin_columns(&closed, (border_mm + 2.0 * pull).max(0.2), density_mm, split)
                         })
+                        .flatten()
                         .collect();
                     runs.extend(order_runs(columns));
                 }
@@ -634,6 +646,40 @@ fn smooth_tangents(samples: &[(Pt, Pt)], half: usize, closed: bool) -> Vec<Pt> {
 /// needle holes on each side end up `density` apart. The column's direction is smoothed over
 /// half its width, so corners fan out instead of kinking.
 fn satin(r: &Ring, width: f64, density: f64) -> Vec<Pt> {
+    satin_offset(r, width, 0.0, density)
+}
+
+/// Signed turn at each sample (positive toward the left normal `(-ty, tx)`), as the cross
+/// product of the tangents just before and after it, over the distance between those samples.
+/// It is the path's curvature (1/radius) at that point.
+fn curvature(tangents: &[Pt], step: f64, closed: bool) -> Vec<f64> {
+    let n = tangents.len();
+    let period = if closed { n.saturating_sub(1).max(1) } else { n };
+    (0..n)
+        .map(|i| {
+            let (prev, next) = if closed {
+                ((i + period - 1) % period, (i + 1) % period)
+            } else {
+                (i.saturating_sub(1), (i + 1).min(n - 1))
+            };
+            if prev == next {
+                return 0.0;
+            }
+            let (a, b) = (tangents[prev], tangents[next]);
+            let cross = a[0] * b[1] - a[1] * b[0];
+            let span = step * if closed { 2.0 } else { (next - prev) as f64 };
+            cross.clamp(-1.0, 1.0).asin() / span
+        })
+        .collect()
+}
+
+/// [`satin`] for a column whose center lies `offset` mm to the left of the path (positive
+/// toward the path's left normal), which is how a wide satin is split into several columns.
+///
+/// On the inside of a turn the needle holes of a column would crowd together (and cross when the
+/// turn is tighter than the column is wide), so an inside end is pulled in to at most half the
+/// local radius of the turn. That keeps the spacing there at no less than half the density.
+fn satin_offset(r: &Ring, width: f64, offset: f64, density: f64) -> Vec<Pt> {
     let mut pts = r.pts.clone();
     if r.closed {
         pts.push(pts[0]);
@@ -642,13 +688,35 @@ fn satin(r: &Ring, width: f64, density: f64) -> Vec<Pt> {
     let samples = sample(&pts, step);
     let half = ((width / 2.0) / step).round() as usize;
     let tangents = smooth_tangents(&samples, half, r.closed);
+    let kappa = curvature(&tangents, step, r.closed);
     samples
         .iter()
         .zip(&tangents)
+        .zip(&kappa)
         .enumerate()
-        .map(|(i, (&(p, _), t))| {
-            let side = if i % 2 == 0 { 0.5 } else { -0.5 } * width;
-            [p[0] - t[1] * side, p[1] + t[0] * side]
+        .map(|(i, ((&(p, _), t), &k))| {
+            let mut u = offset + if i % 2 == 0 { 0.5 } else { -0.5 } * width;
+            // Inside of the turn: same sign as the curvature. Limit by the radius.
+            if u * k > 0.0 && k.abs() > 1e-9 {
+                u = u.signum() * u.abs().min(0.5 / k.abs());
+            }
+            [p[0] - t[1] * u, p[1] + t[0] * u]
+        })
+        .collect()
+}
+
+/// Columns for a satin of `width`: one, or, when `split` is positive and the width exceeds it,
+/// the fewest equal side-by-side columns no wider than `split`.
+fn satin_columns(r: &Ring, width: f64, density: f64, split: f64) -> Vec<Vec<Pt>> {
+    if !(split > 0.0) || width <= split {
+        return vec![satin(r, width, density)];
+    }
+    let n = (width / split).ceil() as usize;
+    let w = width / n as f64;
+    (0..n)
+        .map(|j| {
+            let offset = -width / 2.0 + w * (j as f64 + 0.5);
+            satin_offset(r, w, offset, density)
         })
         .collect()
 }
@@ -1437,5 +1505,53 @@ mod tests {
         .unwrap();
         let json = p.to_json().unwrap();
         assert!(!json.contains("style") && !json.contains("stagger") && !json.contains("angle_end"));
+    }
+
+    fn min_same_side_gap(pts: &[Pt]) -> f64 {
+        (0..pts.len().saturating_sub(2))
+            .map(|i| dist(pts[i], pts[i + 2]))
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    #[test]
+    fn inside_of_a_corner_does_not_bunch_up() {
+        let corner = Ring {
+            pts: vec![[0.0, 0.0], [20.0, 0.0], [20.0, 20.0]],
+            closed: false,
+        };
+        let pts = satin(&corner, 6.0, 0.4);
+        let gap = min_same_side_gap(&pts);
+        // Without limiting the inner end, the holes on the inside of the turn crowd to a
+        // fraction of the density.
+        assert!(gap >= 0.4 * 0.45, "needle holes crowd on the inside: {gap}");
+        // The straight parts still reach the full width on both sides.
+        let ys: Vec<f64> = pts.iter().filter(|p| p[0] < 10.0).map(|p| p[1]).collect();
+        assert!(ys.iter().any(|y| (y - 3.0).abs() < 1e-6) && ys.iter().any(|y| (y + 3.0).abs() < 1e-6));
+    }
+
+    #[test]
+    fn wide_satin_splits_into_equal_columns_when_asked() {
+        let line = Ring {
+            pts: vec![[0.0, 0.0], [20.0, 0.0]],
+            closed: false,
+        };
+        assert_eq!(satin_columns(&line, 12.0, 0.4, 0.0).len(), 1);
+        assert_eq!(satin_columns(&line, 6.0, 0.4, 7.0).len(), 1);
+        let cols = satin_columns(&line, 15.0, 0.4, 7.0);
+        assert_eq!(cols.len(), 3, "15 mm / 7 mm needs three 5 mm columns");
+        let mut spans: Vec<(f64, f64)> = cols
+            .iter()
+            .map(|c| {
+                let lo = c.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min);
+                let hi = c.iter().map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max);
+                (lo, hi)
+            })
+            .collect();
+        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert!((spans[0].0 + 7.5).abs() < 1e-6 && (spans[2].1 - 7.5).abs() < 1e-6);
+        for w in spans.windows(2) {
+            assert!((w[0].1 - w[1].0).abs() < 1e-6, "columns touch: {spans:?}");
+        }
+        assert!(spans.iter().all(|s| (s.1 - s.0 - 5.0).abs() < 1e-6));
     }
 }

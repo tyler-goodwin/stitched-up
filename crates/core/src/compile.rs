@@ -226,8 +226,10 @@ pub fn compile(project: &Project) -> Result<Compiled, Error> {
             StitchSpec::Fill { border_mm, .. } if border_mm > 0.0 => Some(border_mm),
             _ => None,
         };
+        let split = project.settings.satin_split_mm;
         if let Some(width_mm) = satin_width
             && width_mm > MAX_SATIN_WIDTH_MM
+            && !(split > 0.0 && split <= MAX_SATIN_WIDTH_MM)
         {
             warnings.push(format!(
                 "object {}: satin {width_mm} mm wide is likely to snag or sag; consider a fill",
@@ -941,6 +943,13 @@ mod tests {
                 .any(|w| w.contains("snag"))
         );
         assert!(warns(r#"{"type":"satin","width_mm":4}"#).is_empty());
+        // With splitting on, a wide satin is sewn as narrower columns and needs no warning.
+        let mut split = mk(r#"{"type":"satin","width_mm":9}"#);
+        split.settings.satin_split_mm = 7.0;
+        assert!(compile(&split).unwrap().warnings.is_empty());
+        let plain = compile(&mk(r#"{"type":"satin","width_mm":9}"#)).unwrap();
+        let cut = compile(&split).unwrap();
+        assert!(cut.stats.stitches > 0 && cut.stats.jumps >= plain.stats.jumps);
         assert!(
             warns(r#"{"type":"running"}"#).is_empty(),
             "running has no density"

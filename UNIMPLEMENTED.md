@@ -32,9 +32,11 @@ Entries are roughly ordered by importance within each section.
   by name, not the font data), text on a path, and underline/outline effects. Filled text also
   inherits the generic fill gaps below (jumps between letters).
 - **Satin quality.** The column direction is smoothed over half its width, so corners fan
-  out, but stitches still bunch on the inside of tight corners. Wide satins only get a warning
-  (they should split or switch to a different stitch). There is no two-rail satin (explicit
-  left/right edges), and the smoothing window is fixed.
+  out, and the inside end of a column is pulled in to half the local turn radius so holes don't
+  crowd (a heuristic, not tuned on fabric). Satin wider than `settings.satin_split_mm` (on, 7 mm,
+  for new designs; off in files that don't say) is sewn as equal side-by-side columns, which
+  leaves a visible seam and extra jumps. Missing: two-rail satin (explicit left/right edges),
+  and the smoothing window is fixed.
 - **Underlay.** Satin has an optional center-run and fills an optional sparse crosswise layer
   (`underlay: true`), both unverified on fabric. Missing: edge-run and zig-zag underlay,
   per-object spacing (spacing and length are project-wide settings), and automatic underlay

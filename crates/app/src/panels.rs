@@ -634,6 +634,17 @@ impl App {
                         -1.0,
                         2.0,
                     );
+                    ui.label("Split satin over");
+                    ui.add(
+                        DragValue::new(&mut self.project.settings.satin_split_mm)
+                            .speed(0.1)
+                            .range(0.0..=30.0)
+                            .suffix(" mm"),
+                    )
+                    .on_hover_text(
+                        "Satin wider than this is sewn as several side-by-side columns. 0 = never.",
+                    );
+                    ui.end_row();
                     ui.label("Group colors");
                     ui.checkbox(&mut self.project.settings.group_colors, "Fewer color changes")
                         .on_hover_text(
