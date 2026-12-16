@@ -125,6 +125,9 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
     };
     let mut notes: Vec<String> = Vec::new();
     let mut blocks: Vec<Block> = Vec::new();
+    // Where the needle is after the objects planned so far (only tracked when it is used).
+    let mut at: Option<Pt> = None;
+    let smart = st.smart_travel;
     let order: Vec<usize> = if st.group_colors {
         let items: Vec<crate::order::Item> = project
             .objects
@@ -176,7 +179,21 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
                 if !(length_mm > 0.0) {
                     return invalid(i, "running length_mm must be positive");
                 }
-                rings.iter().map(|r| running(r, length_mm)).collect()
+                let mut here = at.filter(|_| smart);
+                let mut runs = Vec::new();
+                for r in &rings {
+                    let r = match here {
+                        Some(h) => orient(r, h),
+                        None => Ring {
+                            pts: r.pts.clone(),
+                            closed: r.closed,
+                        },
+                    };
+                    let run = running(&r, length_mm);
+                    here = run.last().copied().filter(|_| smart);
+                    runs.push(run);
+                }
+                runs
             }
             StitchSpec::Satin {
                 width_mm,
@@ -243,7 +260,16 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
                     runs
                 } else {
                     let mut runs = Vec::new();
+                    let mut here = at.filter(|_| smart);
                     for r in &rings {
+                        let oriented;
+                        let r = match here {
+                            Some(h) => {
+                                oriented = orient(r, h);
+                                &oriented
+                            }
+                            None => r,
+                        };
                         let mut own = Vec::new();
                         if underlay {
                             own.extend(satin_underlay_runs(r, width_mm, kind, run_len, zigzag_gap));
@@ -254,7 +280,9 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
                             density_mm,
                             split,
                         ));
-                        runs.extend(chain_reversing(own));
+                        let own = chain_reversing(own);
+                        here = own.last().and_then(|p| p.last()).copied().filter(|_| smart);
+                        runs.extend(own);
                     }
                     runs
                 }
@@ -310,7 +338,7 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
                         angle_deg + 90.0,
                         stitch_length_mm,
                     );
-                    runs.extend(join_inside(order_runs(under), target));
+                    runs.extend(join_runs(order_runs(under), target, smart));
                 }
                 let top = match style {
                     FillStyle::Contour => contour_runs(target, density_mm, stitch_length_mm),
@@ -319,17 +347,32 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
                         if !end.is_finite() {
                             return invalid(i, "fill angle_end_deg must be a finite number");
                         }
-                        order_runs(fill_varying(
-                            target,
-                            density_mm,
-                            (angle_deg, end),
-                            stitch_length_mm,
-                            pull,
-                            stagger,
-                        ))
+                        let make = |turn: f64| {
+                            order_runs(fill_varying(
+                                target,
+                                density_mm,
+                                (angle_deg + turn, end + turn),
+                                stitch_length_mm,
+                                pull,
+                                stagger,
+                            ))
+                        };
+                        let first = make(0.0);
+                        // Rows turned half a revolution cover the same area but start from the
+                        // opposite side: take whichever begins nearer the needle.
+                        match (at, first.first()) {
+                            (Some(a), Some(f)) if smart && !underlay => {
+                                let flipped = make(180.0);
+                                match flipped.first() {
+                                    Some(g) if dist(a, g[0]) + 1e-9 < dist(a, f[0]) => flipped,
+                                    _ => first,
+                                }
+                            }
+                            _ => first,
+                        }
                     }
                 };
-                runs.extend(join_inside(top, target));
+                runs.extend(join_runs(top, target, smart));
                 if outline {
                     let from = runs.last().and_then(|r| r.last()).copied();
                     runs.extend(outline_laps(&rings, from, OUTLINE_LENGTH_MM));
@@ -376,6 +419,9 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
                 lock_end: false,
             })
             .collect();
+        if let Some(p) = runs.last().and_then(|r| r.pts.last()) {
+            at = Some(*p);
+        }
         if let Some(first) = runs.first_mut() {
             first.lock_start = true;
         }
@@ -545,6 +591,119 @@ fn join_inside(runs: Vec<Vec<Pt>>, rings: &[Ring]) -> Vec<Vec<Pt>> {
         out.push(run);
     }
     out
+}
+
+/// [`join_inside`], and with `smart` also [`join_along_edges`] for what is left.
+fn join_runs(runs: Vec<Vec<Pt>>, rings: &[Ring], smart: bool) -> Vec<Vec<Pt>> {
+    let joined = join_inside(runs, rings);
+    if smart {
+        join_along_edges(joined, rings, EDGE_TRAVEL_MAX_MM)
+    } else {
+        joined
+    }
+}
+
+/// Longest detour along the edge of a shape that replaces a jump (mm).
+const EDGE_TRAVEL_MAX_MM: f64 = 30.0;
+/// How far from the outline a run's end may be and still count as being on it (mm).
+const ON_EDGE_MM: f64 = 0.5;
+
+/// Where the ring's boundary is nearest to `p`: segment index, the point, and the distance.
+fn nearest_on_ring(ring: &Ring, p: Pt) -> Option<(usize, Pt, f64)> {
+    let n = ring.pts.len();
+    (0..n)
+        .map(|i| {
+            let (a, b) = (ring.pts[i], ring.pts[(i + 1) % n]);
+            let d = [b[0] - a[0], b[1] - a[1]];
+            let l2 = d[0] * d[0] + d[1] * d[1];
+            let t = if l2 < 1e-18 {
+                0.0
+            } else {
+                (((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / l2).clamp(0.0, 1.0)
+            };
+            let q = [a[0] + d[0] * t, a[1] + d[1] * t];
+            (i, q, dist(p, q))
+        })
+        .min_by(|x, y| x.2.total_cmp(&y.2))
+}
+
+/// The points to sew from `from` to `to` along a ring's boundary the short way round, if both
+/// are on the same ring and the way is at most `max` long.
+fn edge_path(rings: &[Ring], from: Pt, to: Pt, max: f64) -> Option<Vec<Pt>> {
+    let mut best: Option<(f64, Vec<Pt>)> = None;
+    for ring in rings.iter().filter(|r| r.pts.len() >= 3) {
+        let (Some((i, a, da)), Some((j, b, db))) =
+            (nearest_on_ring(ring, from), nearest_on_ring(ring, to))
+        else {
+            continue;
+        };
+        if da > ON_EDGE_MM || db > ON_EDGE_MM {
+            continue;
+        }
+        let n = ring.pts.len();
+        // Forward: a, vertices i+1..=j, b. Backward: a, vertices i, i-1, .., j+1, b.
+        let mut fwd = vec![a];
+        let mut k = i;
+        while k != j {
+            k = (k + 1) % n;
+            fwd.push(ring.pts[k]);
+        }
+        fwd.push(b);
+        let mut back = vec![a];
+        let mut k = (i + 1) % n;
+        while k != (j + 1) % n {
+            k = (k + n - 1) % n;
+            back.push(ring.pts[k]);
+        }
+        back.push(b);
+        if i == j {
+            fwd = vec![a, b];
+            back = fwd.clone();
+        }
+        let length = |p: &[Pt]| p.windows(2).map(|w| dist(w[0], w[1])).sum::<f64>();
+        let path = if length(&fwd) <= length(&back) { fwd } else { back };
+        let total = length(&path) + da + db;
+        if total <= max && best.as_ref().is_none_or(|(t, _)| total < *t) {
+            best = Some((total, path));
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+/// Join consecutive runs by sewing along the shape's edge from one's end to the next's start,
+/// instead of leaving a jump, when both ends sit on the same outline and the way along it is short.
+fn join_along_edges(runs: Vec<Vec<Pt>>, rings: &[Ring], max: f64) -> Vec<Vec<Pt>> {
+    let mut out: Vec<Vec<Pt>> = Vec::with_capacity(runs.len());
+    for run in runs {
+        if let Some(prev) = out.last_mut()
+            && let Some(path) = edge_path(rings, *prev.last().unwrap(), run[0], max)
+        {
+            prev.extend(path);
+            prev.extend(run);
+            continue;
+        }
+        out.push(run);
+    }
+    out
+}
+
+/// The ring started at its vertex nearest `from` (closed), or reversed if its far end is nearer
+/// (open), so sewing it begins close to where the needle is.
+fn orient(r: &Ring, from: Pt) -> Ring {
+    let mut pts = r.pts.clone();
+    if r.closed {
+        if let Some(k) = (0..pts.len()).min_by(|&a, &b| dist(pts[a], from).total_cmp(&dist(pts[b], from))) {
+            pts.rotate_left(k);
+        }
+    } else if let (Some(&first), Some(&last)) = (pts.first(), pts.last())
+        && dist(last, from) < dist(first, from)
+    {
+        pts.reverse();
+    }
+    Ring {
+        pts,
+        closed: r.closed,
+    }
 }
 
 fn dist(a: Pt, b: Pt) -> f64 {
@@ -1937,5 +2096,96 @@ mod tests {
         let runs_with = plan_with(false, r#"{"type":"fill","border_mm":8,"border_underlay":true}"#);
         let runs_without = plan_with(false, r#"{"type":"fill","border_mm":8}"#);
         assert!(runs_with.len() >= runs_without.len() + 2, "wide border: edge runs and zig-zag");
+    }
+
+    const U_SHAPE: &str = r#"{"type":"polyline","closed":true,"points":[[0,0],[10,0],[10,10],[20,10],[20,0],[30,0],[30,16],[0,16]]}"#;
+
+    fn u_runs(smart: bool, stitch: &str) -> Vec<Vec<Pt>> {
+        let mut p = Project::from_json(&format!(
+            r##"{{"objects":[{{"geometry":{U_SHAPE},"stitch":{stitch},"color":"#000000"}}]}}"##
+        ))
+        .unwrap();
+        p.settings.smart_travel = smart;
+        plan(&p)
+            .unwrap()
+            .into_iter()
+            .flat_map(|b| b.runs)
+            .map(|r| r.pts)
+            .collect()
+    }
+
+    #[test]
+    fn travelling_along_the_edge_replaces_jumps_in_a_concave_fill() {
+        let stitch = r#"{"type":"fill","angle_deg":0}"#;
+        let plain = u_runs(false, stitch);
+        let smart = u_runs(true, stitch);
+        assert!(plain.len() >= 2, "the U's arms need a jump without it: {}", plain.len());
+        assert!(smart.len() < plain.len(), "{} vs {}", smart.len(), plain.len());
+        // The travel keeps to the shape: nothing strays into the notch between the arms.
+        for p in smart.iter().flatten() {
+            let in_notch = p[0] > 10.0 + 0.3 && p[0] < 20.0 - 0.3 && p[1] < 10.0 - 0.3;
+            assert!(!in_notch, "{p:?} is in the notch");
+        }
+        // Coverage is the same: the same rows are sewn, plus a little edge travel.
+        let (a, b): (usize, usize) = (
+            plain.iter().map(|r| r.len()).sum(),
+            smart.iter().map(|r| r.len()).sum(),
+        );
+        assert!(b >= a && b < a + 40, "{a} vs {b}");
+    }
+
+    #[test]
+    fn edge_path_goes_the_short_way_and_respects_its_limit() {
+        let ring = Ring {
+            pts: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
+            closed: true,
+        };
+        let rings = [ring];
+        // From the middle of the top edge to the right edge's middle: via the corner (10,0).
+        let p = edge_path(&rings, [5.0, 0.0], [10.0, 5.0], 20.0).unwrap();
+        assert_eq!(p.first(), Some(&[5.0, 0.0]));
+        assert_eq!(p.last(), Some(&[10.0, 5.0]));
+        assert!(p.contains(&[10.0, 0.0]) && !p.contains(&[0.0, 10.0]));
+        assert!(edge_path(&rings, [5.0, 0.0], [10.0, 5.0], 5.0).is_none(), "too long");
+        // A point in the middle of the square isn't on the outline.
+        assert!(edge_path(&rings, [5.0, 5.0], [10.0, 5.0], 20.0).is_none());
+        // Both on the same edge: straight along it.
+        assert_eq!(edge_path(&rings, [2.0, 0.0], [8.0, 0.0], 20.0).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn rings_start_nearest_the_needle() {
+        let closed = Ring {
+            pts: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
+            closed: true,
+        };
+        assert_eq!(orient(&closed, [11.0, 11.0]).pts[0], [10.0, 10.0]);
+        assert_eq!(orient(&closed, [11.0, 11.0]).pts.len(), 4);
+        let open = Ring {
+            pts: vec![[0.0, 0.0], [10.0, 0.0]],
+            closed: false,
+        };
+        assert_eq!(orient(&open, [12.0, 0.0]).pts, vec![[10.0, 0.0], [0.0, 0.0]]);
+        assert_eq!(orient(&open, [-1.0, 0.0]).pts, open.pts);
+    }
+
+    #[test]
+    fn smart_start_picks_the_nearer_side_for_the_next_fill() {
+        // Two stacked rects of one color: the second starts near where the first ended.
+        let mk = |smart: bool| {
+            let mut p = Project::from_json(
+                r##"{"objects":[
+                {"geometry":{"type":"rect","x":0,"y":0,"width":20,"height":10},"stitch":{"type":"fill"},"color":"#000000"},
+                {"geometry":{"type":"rect","x":0,"y":12,"width":20,"height":10},"stitch":{"type":"fill"},"color":"#000000"}]}"##,
+            )
+            .unwrap();
+            p.settings.smart_travel = smart;
+            let runs: Vec<Run> = plan(&p).unwrap().into_iter().flat_map(|b| b.runs).collect();
+            // Distance from the end of the first object to the start of the second.
+            let first_end = runs[0].pts.last().copied().unwrap();
+            let second_start = runs.iter().skip(1).find(|r| r.pts[0][1] > 11.0).unwrap().pts[0];
+            dist(first_end, second_start)
+        };
+        assert!(mk(true) < mk(false), "{} vs {}", mk(true), mk(false));
     }
 }

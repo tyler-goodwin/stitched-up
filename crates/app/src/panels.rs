@@ -692,6 +692,13 @@ impl App {
                         "Satin wider than this is sewn as several side-by-side columns. 0 = never.",
                     );
                     ui.end_row();
+                    ui.label("Fewer jumps");
+                    ui.checkbox(&mut self.project.settings.smart_travel, "Travel along edges")
+                        .on_hover_text(
+                            "Sew along a shape's outline instead of jumping, and start each \
+                             object nearest to where the needle is.",
+                        );
+                    ui.end_row();
                     ui.label("Group colors");
                     ui.checkbox(&mut self.project.settings.group_colors, "Fewer color changes")
                         .on_hover_text(

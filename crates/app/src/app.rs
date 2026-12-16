@@ -246,6 +246,7 @@ pub fn blank_project() -> Project {
             group_colors: true,
             satin_split_mm: 7.0,
             auto_underlay_mm: 3.5,
+            smart_travel: true,
             ..Settings::default()
         },
         guides: Vec::new(),

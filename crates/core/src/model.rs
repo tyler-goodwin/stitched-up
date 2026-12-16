@@ -149,6 +149,10 @@ pub struct Settings {
     /// Satin columns wider than this get underlay even when their `underlay` is off: a center
     /// run up to 5 mm wide, edge runs plus zig-zag beyond. 0 means never.
     pub auto_underlay_mm: f64,
+    /// Cut jumps: sew along a shape's outline (up to 30 mm) instead of jumping between the
+    /// pieces of a fill, start each outline, satin column and fill nearest to the needle, and
+    /// start fills from whichever side is nearer.
+    pub smart_travel: bool,
 }
 
 impl Default for Settings {
@@ -168,6 +172,7 @@ impl Default for Settings {
             pull_compensation_mm: 0.0,
             satin_split_mm: 0.0,
             auto_underlay_mm: 0.0,
+            smart_travel: false,
         }
     }
 }

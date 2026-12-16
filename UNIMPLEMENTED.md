@@ -53,10 +53,15 @@ Entries are roughly ordered by importance within each section.
   compensation across the rows' direction for fills (only along them), running stitch and satin
   lettering. Values are not tuned to any fabric.
 - **Fill travel.** Runs within a fill are visited nearest-first, and a gap of up to 3 mm that
-  stays inside the shape is sewn as a travel stitch instead of a jump (longer ones showed as
-  diagonals across the fill, so they stay jumps). Every other break (concave shapes, separate
-  letters) is still a jump. Better: travel along the shape's edge under the fill so no jump or
-  trim is needed, and order whole objects/letters to minimize travel.
+  stays inside the shape is sewn as a travel stitch instead of a jump. With
+  `settings.smart_travel` (on for new designs, off in files that don't say), a break between
+  two runs whose ends both sit on the same outline is sewn along that outline when the way is
+  30 mm or less, and each running outline, satin column and fill starts at the vertex, end or
+  side nearest the needle. Still jumps: breaks that don't touch one outline (separate letters
+  and shapes, rows ending at a hole's edge from another ring), and detours over 30 mm. The edge
+  stitches are visible on top of the fill unless a border covers them (unverified on fabric).
+  Not done: ordering whole objects or letters to minimize travel (only start points and
+  directions are optimized, not object order), and travel for satin lettering strokes.
 - **Other fill styles.** Fills can be rows (tatami, optionally turning from one angle to another
   across the shape, in strips of about 2.5 mm each at its own angle, so the change is stepped and
   rows meet at an angle at strip edges) or contour (concentric loops inward from the outline,
@@ -99,8 +104,9 @@ Entries are roughly ordered by importance within each section.
   don't say) sews same-colored objects together when their bounding boxes (plus a margin) can't
   overlap; pairs that could overlap keep their order. It is a greedy pass, not an optimal
   schedule, uses bounding boxes (so two objects in each other's corners are treated as
-  overlapping), and picks the nearest object by box center, so jumps between objects are not
-  minimized properly (no travel-distance optimization, no choosing where each object starts).
+  overlapping), and picks the nearest object by box center, so travel between objects is not
+  minimized properly (start points are chosen, see Fill travel, but object order is not
+  optimized by real stitch endpoints).
 - **Thread brands.** Only the Janome palette; no mapping to other brands' thread charts.
 - **Project format migration.** `version` is checked, but only version 1 exists and there is
   no migration path.
