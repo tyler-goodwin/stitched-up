@@ -46,7 +46,9 @@ Entries are roughly ordered by importance within each section.
   letters) is still a jump. Better: travel along the shape's edge under the fill so no jump or
   trim is needed, and order whole objects/letters to minimize travel.
 - **Other fill styles.** Only straight, uniform-angle tatami. No contour/spiral fill, no
-  gradient or varying angle, no patterned fills, no fill-with-running-outline convenience.
+  gradient or varying angle, no patterned fills. The optional border lap (`outline`) is a plain
+  2.5 mm running stitch with fixed length, sewn after the fill; it has no inset, width or
+  satin option, and it starts at the vertex nearest the end of the fill, not at a chosen point.
 - **Edge quality for fills.** Row ends sit exactly on the outline with no inset or overlap
   control.
 - **Stitch-density safety.** Warns on spacing under 0.25 mm or over 0.8 mm, satin wider than

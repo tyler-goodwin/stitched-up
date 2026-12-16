@@ -463,6 +463,111 @@ mod tests {
         );
     }
 
+    /// Needle points (mm) of the stitches in a compiled design.
+    fn needle_points(c: &Compiled) -> Vec<[f64; 2]> {
+        c.design
+            .ops
+            .iter()
+            .filter_map(|op| match *op {
+                Op::Stitch { x, y } => Some([x as f64 / 10.0, y as f64 / 10.0]),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_fill_outline_sews_a_lap_around_every_ring_and_is_off_by_default() {
+        let plain = compile(&compound_project(DONUT, r#"{"type":"fill"}"#)).unwrap();
+        let lapped = compile(&compound_project(
+            DONUT,
+            r#"{"type":"fill","outline":true}"#,
+        ))
+        .unwrap();
+        assert!(
+            lapped.stats.stitches > plain.stats.stitches + 40,
+            "{} vs {}",
+            lapped.stats.stitches,
+            plain.stats.stitches
+        );
+        // The lap is the tail of the object: its stitches lie on the outer square (0..30) or on the
+        // hole's edge (10..20), every one of them, and both rings are visited.
+        let extra = needle_points(&lapped).len() - needle_points(&plain).len();
+        let tail: Vec<_> = needle_points(&lapped)
+            .into_iter()
+            .rev()
+            .take(extra.saturating_sub(4))
+            .collect();
+        let on = |p: &[f64; 2], lo: f64, hi: f64| {
+            let edge = |v: f64| (v - lo).abs() < 0.11 || (v - hi).abs() < 0.11;
+            let within = |v: f64| v > lo - 0.11 && v < hi + 0.11;
+            within(p[0]) && within(p[1]) && (edge(p[0]) || edge(p[1]))
+        };
+        // Coordinates are relative to the hoop center, and the design is the 30 mm square placed
+        // as given, so compare in the same space by checking each point against both rings.
+        assert!(!tail.is_empty());
+        let outer = tail.iter().filter(|p| on(p, 0.0, 30.0)).count();
+        let inner = tail.iter().filter(|p| on(p, 10.0, 20.0)).count();
+        assert!(
+            outer > 10 && inner > 5,
+            "outer {outer}, inner {inner} of {}",
+            tail.len()
+        );
+        assert!(
+            outer + inner >= tail.len() - 4,
+            "stray lap stitches: {outer}+{inner} of {}",
+            tail.len()
+        );
+    }
+
+    #[test]
+    fn a_fill_outline_works_on_plain_shapes_and_old_files_load() {
+        let json = |extra: &str| {
+            format!(
+                r##"{{"objects":[{{"geometry":{{"type":"rect","x":-10,"y":-10,"width":20,"height":20}},
+                "stitch":{{"type":"fill"{extra}}},"color":"#000000"}}]}}"##
+            )
+        };
+        let old = compile(&Project::from_json(&json("")).unwrap()).unwrap();
+        let new = compile(&Project::from_json(&json(r#","outline":true"#)).unwrap()).unwrap();
+        // A 20 mm square has an 80 mm perimeter: about 32 stitches at 2.5 mm.
+        let added = new.stats.stitches - old.stats.stitches;
+        assert!((25..=45).contains(&added), "{added} stitches added");
+        // Every added point sits on the square's edge.
+        for p in needle_points(&new).iter().rev().take(added - 6) {
+            assert!(p[0].abs().max(p[1].abs()) > 9.8, "{p:?} is off the outline");
+        }
+        assert!(
+            Project::from_json(&json(r#","outlin":true"#)).is_err(),
+            "typos still fail"
+        );
+    }
+
+    #[test]
+    fn running_stitches_on_finely_flattened_curves_are_not_tiny() {
+        // A circle of 400 vertices (0.16 mm apart) sewn as a 2.5 mm running stitch.
+        let pts: Vec<String> = (0..400)
+            .map(|k| {
+                let t = std::f64::consts::TAU * k as f64 / 400.0;
+                format!("[{:.4},{:.4}]", 10.0 * t.cos(), 10.0 * t.sin())
+            })
+            .collect();
+        let json = format!(
+            r##"{{"objects":[{{"geometry":{{"type":"polyline","points":[{}],"closed":true}},
+            "stitch":{{"type":"running","length_mm":2.5}},"color":"#000000"}}]}}"##,
+            pts.join(",")
+        );
+        let c = compile(&Project::from_json(&json).unwrap()).unwrap();
+        // Circumference 62.8 mm: about 25 stitches, not 400 (plus a few locks and an anchor).
+        assert!(c.stats.stitches < 45, "{} stitches", c.stats.stitches);
+        // And it still follows the circle.
+        for p in needle_points(&c) {
+            assert!(
+                (p[0].hypot(p[1]) - 10.0).abs() < 0.3,
+                "{p:?} is off the circle"
+            );
+        }
+    }
+
     #[test]
     fn bad_compound_shapes_are_rejected() {
         for rings in ["[]", "[[[0,0],[1,1]]]"] {

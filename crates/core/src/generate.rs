@@ -117,6 +117,7 @@ pub fn plan(project: &Project) -> Result<Vec<Block>, Error> {
                 angle_deg,
                 stitch_length_mm,
                 underlay,
+                outline,
             } => {
                 if !(density_mm > 0.0) || !(stitch_length_mm > 0.0) || !angle_deg.is_finite() {
                     return invalid(i, "fill density_mm and stitch_length_mm must be positive");
@@ -137,6 +138,10 @@ pub fn plan(project: &Project) -> Result<Vec<Block>, Error> {
                 }
                 let top = order_runs(fill(&rings, density_mm, angle_deg, stitch_length_mm));
                 runs.extend(join_inside(top, &rings));
+                if outline {
+                    let from = runs.last().and_then(|r| r.last()).copied();
+                    runs.extend(outline_laps(&rings, from, OUTLINE_LENGTH_MM));
+                }
                 runs
             }
         };
@@ -336,12 +341,83 @@ pub(crate) fn subdivide(pts: &[Pt], max: f64) -> Vec<Pt> {
     out
 }
 
+/// Stitch length of the lap that `outline` adds around a fill.
+const OUTLINE_LENGTH_MM: f64 = 2.5;
+
+/// A closed running-stitch lap around each ring. Each lap starts at the vertex nearest to where
+/// the thread currently is, and the nearest remaining ring goes next, so travel stays short.
+fn outline_laps(rings: &[Ring], from: Option<Pt>, length: f64) -> Vec<Vec<Pt>> {
+    let mut left: Vec<&Ring> = rings.iter().collect();
+    let mut at = from.unwrap_or([0.0, 0.0]);
+    let mut out = Vec::with_capacity(left.len());
+    while !left.is_empty() {
+        let nearest = |r: &Ring| {
+            r.pts
+                .iter()
+                .enumerate()
+                .map(|(k, p)| (k, dist(*p, at)))
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .unwrap_or((0, f64::INFINITY))
+        };
+        let (pick, (start, _)) = left
+            .iter()
+            .enumerate()
+            .map(|(n, r)| (n, nearest(r)))
+            .min_by(|a, b| a.1.1.total_cmp(&b.1.1))
+            .unwrap();
+        let ring = left.remove(pick);
+        let mut pts = ring.pts.clone();
+        pts.rotate_left(start);
+        let lap = running(&Ring { pts, closed: true }, length);
+        at = lap.last().copied().unwrap_or(at);
+        out.push(lap);
+    }
+    out
+}
+
 fn running(r: &Ring, length: f64) -> Vec<Pt> {
     let mut pts = r.pts.clone();
     if r.closed {
         pts.push(pts[0]);
     }
-    subdivide(&pts, length)
+    subdivide(&thin(&pts, length), length)
+}
+
+/// Turns sharper than this (degrees) are corners that a running stitch must land on.
+const CORNER_DEG: f64 = 25.0;
+
+/// Drop vertices that are closer than `length` to the last kept one, unless they are corners, so
+/// a curve that was flattened into very short segments is not sewn with a stitch per vertex.
+/// No kept span exceeds `length` unless a single input segment already does. The first and last
+/// points are always kept.
+fn thin(pts: &[Pt], length: f64) -> Vec<Pt> {
+    if pts.len() < 3 {
+        return pts.to_vec();
+    }
+    let cos_corner = CORNER_DEG.to_radians().cos();
+    let mut out = vec![pts[0]];
+    let mut since = 0.0; // path length from the last kept point to vertex k-1
+    for k in 1..pts.len() - 1 {
+        let step = dist(pts[k - 1], pts[k]);
+        if since + step > length && out.last() != Some(&pts[k - 1]) {
+            // Adding this segment would overshoot: stop at the previous vertex.
+            out.push(pts[k - 1]);
+            since = 0.0;
+        }
+        since += step;
+        let (a, b) = (
+            [pts[k][0] - pts[k - 1][0], pts[k][1] - pts[k - 1][1]],
+            [pts[k + 1][0] - pts[k][0], pts[k + 1][1] - pts[k][1]],
+        );
+        let (la, lb) = (a[0].hypot(a[1]), b[0].hypot(b[1]));
+        let corner = la > 1e-9 && lb > 1e-9 && (a[0] * b[0] + a[1] * b[1]) / (la * lb) < cos_corner;
+        if corner {
+            out.push(pts[k]);
+            since = 0.0;
+        }
+    }
+    out.push(pts[pts.len() - 1]);
+    out
 }
 
 /// Points along a path every `step` mm (plus the end), each with the unit
@@ -614,6 +690,30 @@ mod tests {
                 p[0] >= -1e-6 && p[0] <= 20.0 + 1e-6 && p[1] >= -1e-6 && p[1] <= 10.0 + 1e-6,
                 "{p:?}"
             );
+        }
+    }
+
+    #[test]
+    fn thinning_keeps_corners_and_the_ends() {
+        // A square outline with a vertex every 0.2 mm: the four corners must survive.
+        let mut pts: Vec<Pt> = Vec::new();
+        for k in 0..50 {
+            pts.push([k as f64 * 0.2, 0.0]);
+        }
+        for k in 0..50 {
+            pts.push([10.0, k as f64 * 0.2]);
+        }
+        pts.push([10.0, 10.0]);
+        let t = thin(&pts, 2.5);
+        assert!(t.len() < 20, "{} points", t.len());
+        assert!(
+            t.contains(&[9.8, 0.0]) || t.contains(&[10.0, 0.0]),
+            "the corner at (10, 0) was lost"
+        );
+        assert_eq!(t.first(), pts.first());
+        assert_eq!(t.last(), pts.last());
+        for w in t.windows(2) {
+            assert!(dist(w[0], w[1]) <= 2.5 + 1e-9, "span {}", dist(w[0], w[1]));
         }
     }
 

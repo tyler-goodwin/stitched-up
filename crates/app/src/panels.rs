@@ -695,6 +695,7 @@ impl App {
                     angle_deg,
                     stitch_length_mm,
                     underlay,
+                    outline,
                 } => {
                     mm_range(ui, "Row spacing", density_mm, 0.15, 2.0);
                     ui.label("Angle");
@@ -708,6 +709,9 @@ impl App {
                     mm_range(ui, "Stitch length", stitch_length_mm, 1.0, 12.0);
                     ui.label("Underlay");
                     ui.checkbox(underlay, "Crosswise layer");
+                    ui.end_row();
+                    ui.label("Border");
+                    ui.checkbox(outline, "Running lap");
                     ui.end_row();
                 }
             });

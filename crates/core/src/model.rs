@@ -474,6 +474,10 @@ pub enum StitchSpec {
         /// Sew a sparse crosswise layer first to stabilize the fabric and lift the top stitches.
         #[serde(default)]
         underlay: bool,
+        /// Sew a running-stitch lap around every outline after the fill (a border that also
+        /// hides ragged row ends). Open outlines are treated as closed, as the fill does.
+        #[serde(default)]
+        outline: bool,
     },
 }
 
