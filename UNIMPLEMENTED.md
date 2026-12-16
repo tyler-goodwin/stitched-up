@@ -37,9 +37,11 @@ Entries are roughly ordered by importance within each section.
   per-object spacing (spacing and length are project-wide settings), and automatic underlay
   for wide satins.
 - **Pull compensation.** Shapes are not widened to offset fabric pull.
-- **Fill travel.** Runs within a fill are visited nearest-first, but every break between runs
-  (concave shapes, separate letters) is still a jump. Better: travel along the shape's edge under
-  the fill so no jump or trim is needed, and order whole objects/letters to minimize travel.
+- **Fill travel.** Runs within a fill are visited nearest-first, and a gap of up to 3 mm that
+  stays inside the shape is sewn as a travel stitch instead of a jump (longer ones showed as
+  diagonals across the fill, so they stay jumps). Every other break (concave shapes, separate
+  letters) is still a jump. Better: travel along the shape's edge under the fill so no jump or
+  trim is needed, and order whole objects/letters to minimize travel.
 - **Other fill styles.** Only straight, uniform-angle tatami. No contour/spiral fill, no
   gradient or varying angle, no patterned fills, no fill-with-running-outline convenience.
 - **Edge quality for fills.** Row ends sit exactly on the outline with no inset or overlap

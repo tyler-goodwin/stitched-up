@@ -105,14 +105,10 @@ pub fn plan(project: &Project) -> Result<Vec<Block>, Error> {
                         angle_deg + 90.0,
                         stitch_length_mm,
                     );
-                    runs.extend(order_runs(under));
+                    runs.extend(join_inside(order_runs(under), &rings));
                 }
-                runs.extend(order_runs(fill(
-                    &rings,
-                    density_mm,
-                    angle_deg,
-                    stitch_length_mm,
-                )));
+                let top = order_runs(fill(&rings, density_mm, angle_deg, stitch_length_mm));
+                runs.extend(join_inside(top, &rings));
                 runs
             }
         };
@@ -225,6 +221,54 @@ fn rings(index: usize, g: &Geometry) -> Result<Vec<Ring>, Error> {
         return invalid(index, "the text has no drawable characters");
     }
     Ok(rings)
+}
+
+/// Longest connecting stitch we'll sew across the inside of a fill instead of jumping.
+const MAX_TRAVEL_MM: f64 = 3.0;
+
+/// Even-odd point-in-shape test over all rings (so holes count as outside).
+fn inside_rings(rings: &[Ring], p: Pt) -> bool {
+    let mut inside = false;
+    for r in rings {
+        let n = r.pts.len();
+        for i in 0..n {
+            let (a, b) = (r.pts[i], r.pts[(i + 1) % n]);
+            if (a[1] > p[1]) != (b[1] > p[1])
+                && p[0] < a[0] + (p[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1])
+            {
+                inside = !inside;
+            }
+        }
+    }
+    inside
+}
+
+/// Whether the straight segment `a`-`b` stays inside the shape along its whole length.
+fn segment_inside(rings: &[Ring], a: Pt, b: Pt) -> bool {
+    let len = dist(a, b);
+    let steps = (len / 0.4).ceil().max(2.0) as usize;
+    (1..steps).all(|i| {
+        let t = i as f64 / steps as f64;
+        inside_rings(rings, [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t])
+    })
+}
+
+/// Join consecutive runs with a travel stitch where the straight line between them stays inside
+/// the shape (and is short), so the machine doesn't jump. Runs separated by a gap outside the
+/// shape (separate letters, a hole in the way) stay separate.
+fn join_inside(runs: Vec<Vec<Pt>>, rings: &[Ring]) -> Vec<Vec<Pt>> {
+    let mut out: Vec<Vec<Pt>> = Vec::with_capacity(runs.len());
+    for run in runs {
+        if let Some(prev) = out.last_mut() {
+            let (from, to) = (*prev.last().unwrap(), run[0]);
+            if dist(from, to) <= MAX_TRAVEL_MM && segment_inside(rings, from, to) {
+                prev.extend(run);
+                continue;
+            }
+        }
+        out.push(run);
+    }
+    out
 }
 
 fn dist(a: Pt, b: Pt) -> f64 {
@@ -718,6 +762,78 @@ mod tests {
             "center line"
         );
         assert_eq!(mk(false)[0].runs.len(), 1);
+    }
+
+    fn square(x: f64, y: f64, size: f64) -> Ring {
+        Ring {
+            pts: vec![[x, y], [x + size, y], [x + size, y + size], [x, y + size]],
+            closed: true,
+        }
+    }
+
+    fn two_runs(a_end: Pt, b_start: Pt) -> Vec<Vec<Pt>> {
+        vec![
+            vec![[a_end[0] - 1.0, a_end[1]], a_end],
+            vec![b_start, [b_start[0] + 1.0, b_start[1]]],
+        ]
+    }
+
+    #[test]
+    fn runs_are_joined_when_the_connection_stays_inside() {
+        let rings = [square(0.0, 0.0, 30.0)];
+        let joined = join_inside(two_runs([10.0, 10.0], [12.0, 11.0]), &rings);
+        assert_eq!(joined.len(), 1);
+        assert_eq!(joined[0].len(), 4, "every stitch is kept");
+    }
+
+    #[test]
+    fn a_hole_in_the_way_keeps_the_jump() {
+        // A 30 mm square with a 6 mm hole between the two runs.
+        let rings = [square(0.0, 0.0, 30.0), square(11.0, 8.0, 6.0)];
+        let runs = two_runs([9.0, 11.0], [19.0, 11.0]);
+        assert_eq!(join_inside(runs, &rings).len(), 2);
+    }
+
+    #[test]
+    fn separate_shapes_and_long_gaps_are_not_joined() {
+        // Two squares with empty space between them: the connection leaves the shape.
+        let rings = [square(0.0, 0.0, 10.0), square(14.0, 0.0, 10.0)];
+        assert_eq!(
+            join_inside(two_runs([9.0, 5.0], [15.0, 5.0]), &rings).len(),
+            2
+        );
+        // Inside one big square but farther than the travel limit.
+        let big = [square(0.0, 0.0, 60.0)];
+        assert_eq!(
+            join_inside(
+                two_runs([5.0, 30.0], [5.0 + MAX_TRAVEL_MM + 5.0, 30.0]),
+                &big
+            )
+            .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn joined_fill_stays_inside_the_shape_and_holes() {
+        // A ring-shaped fill (outer square with a hole): joining must not tunnel across the hole.
+        let rings = [square(0.0, 0.0, 30.0), square(10.0, 10.0, 10.0)];
+        let runs = fill(&rings, 0.4, 0.0, 3.5);
+        let joined = join_inside(order_runs(runs), &rings);
+        for run in &joined {
+            for w in run.windows(2) {
+                let mid = [(w[0][0] + w[1][0]) / 2.0, (w[0][1] + w[1][1]) / 2.0];
+                let in_hole = mid[0] > 10.4 && mid[0] < 19.6 && mid[1] > 10.4 && mid[1] < 19.6;
+                assert!(!in_hole, "a stitch crosses the hole at {mid:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_text_example_needs_fewer_jumps_after_joining() {
+        let p = Project::from_json(include_str!("../../../examples/text.json")).unwrap();
+        let jumps = crate::compile::compile(&p).unwrap().stats.jumps;
+        assert!(jumps <= 46, "{jumps} jumps (was 50 before joining)");
     }
 
     #[test]
