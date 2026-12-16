@@ -622,6 +622,15 @@ impl App {
                     mm(ui, "Baseline X", x);
                     mm(ui, "Baseline Y", y);
                 }
+                Geometry::Compound { rings } => {
+                    ui.label("Shape");
+                    ui.label(format!(
+                        "{} outlines, {} points",
+                        rings.len(),
+                        rings.iter().map(Vec::len).sum::<usize>()
+                    ));
+                    ui.end_row();
+                }
                 Geometry::Polyline { points, closed } => {
                     ui.label("Closed");
                     ui.checkbox(closed, "");

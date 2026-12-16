@@ -239,6 +239,17 @@ fn rings(index: usize, g: &Geometry) -> Result<Vec<Ring>, Error> {
                 return invalid(index, "text is empty");
             }
         }
+        Geometry::Compound { rings } => {
+            if rings.is_empty() || rings.iter().any(|r| r.len() < 3) {
+                return invalid(
+                    index,
+                    "a compound shape needs outlines of at least 3 points",
+                );
+            }
+            if !rings.iter().flatten().all(|p| finite(p)) {
+                return invalid(index, "compound shape has a non-finite coordinate");
+            }
+        }
     }
     let rings: Vec<Ring> = g
         .rings()
@@ -246,7 +257,10 @@ fn rings(index: usize, g: &Geometry) -> Result<Vec<Ring>, Error> {
         .map(|(pts, closed)| Ring { pts, closed })
         .collect();
     if rings.is_empty() {
-        return invalid(index, "the text has no drawable characters");
+        return invalid(
+            index,
+            "the shape has no drawable outline (text with no drawable characters?)",
+        );
     }
     Ok(rings)
 }

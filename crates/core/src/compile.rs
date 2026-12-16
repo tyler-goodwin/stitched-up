@@ -420,6 +420,59 @@ mod tests {
         );
     }
 
+    fn compound_project(rings: &str, stitch: &str) -> Project {
+        Project::from_json(&format!(
+            r##"{{"objects":[{{"geometry":{{"type":"compound","rings":{rings}}},"stitch":{stitch},"color":"#000000"}}]}}"##
+        ))
+        .unwrap()
+    }
+
+    const DONUT: &str = "[[[0,0],[30,0],[30,30],[0,30]],[[10,10],[20,10],[20,20],[10,20]]]";
+
+    #[test]
+    fn a_compound_fill_does_not_cross_its_hole() {
+        let c = compile(&compound_project(DONUT, r#"{"type":"fill"}"#)).unwrap();
+        assert!(c.stats.stitches > 500);
+        let mut prev: Option<(i32, i32)> = None;
+        for op in &c.design.ops {
+            if let Op::Stitch { x, y } = *op {
+                if let Some((px, py)) = prev {
+                    // Midpoint in mm; the hole is 10..20 in both axes (shrunk a little for tolerance).
+                    let (mx, my) = ((x + px) as f64 / 20.0, (y + py) as f64 / 20.0);
+                    let in_hole = mx > 10.5 && mx < 19.5 && my > 10.5 && my < 19.5;
+                    assert!(!in_hole, "a stitch crosses the hole at ({mx}, {my})");
+                }
+                prev = Some((x, y));
+            } else {
+                prev = None;
+            }
+        }
+    }
+
+    #[test]
+    fn a_compound_running_stitch_traces_every_ring() {
+        let both = compile(&compound_project(DONUT, r#"{"type":"running"}"#)).unwrap();
+        let outer_only = compile(&compound_project(
+            "[[[0,0],[30,0],[30,30],[0,30]]]",
+            r#"{"type":"running"}"#,
+        ))
+        .unwrap();
+        assert!(
+            both.stats.stitches > outer_only.stats.stitches,
+            "the inner ring is sewn too"
+        );
+    }
+
+    #[test]
+    fn bad_compound_shapes_are_rejected() {
+        for rings in ["[]", "[[[0,0],[1,1]]]"] {
+            assert!(
+                compile(&compound_project(rings, r#"{"type":"fill"}"#)).is_err(),
+                "{rings}"
+            );
+        }
+    }
+
     #[test]
     fn density_and_size_warnings() {
         let mk = |stitch: &str| {

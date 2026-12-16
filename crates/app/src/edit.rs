@@ -42,6 +42,11 @@ pub fn dist_to_polyline(p: [f64; 2], pts: &[[f64; 2]], closed: bool) -> f64 {
     }
 }
 
+/// Even-odd point-in-shape test over several closed outlines (inner outlines are holes).
+pub fn point_in_rings(p: [f64; 2], rings: &[Vec<[f64; 2]>]) -> bool {
+    rings.iter().filter(|r| point_in_polygon(p, r)).count() % 2 == 1
+}
+
 /// The topmost (last-sewn) object under `p`. Filled shapes are hit anywhere inside;
 /// everything is hit within `tol` mm of its outline (plus half the width of a satin).
 pub fn hit(project: &Project, p: [f64; 2], tol: f64) -> Option<usize> {
@@ -51,15 +56,21 @@ pub fn hit(project: &Project, p: [f64; 2], tol: f64) -> Option<usize> {
         .enumerate()
         .rev()
         .find_map(|(i, obj)| {
-            let (pts, closed) = obj.geometry.to_points();
             let reach = tol
                 + match obj.stitch {
                     StitchSpec::Satin { width_mm, .. } => width_mm / 2.0,
                     _ => 0.0,
                 };
+            let filled = matches!(obj.stitch, StitchSpec::Fill { .. });
+            if let Geometry::Compound { rings } = &obj.geometry {
+                // Holes are not hit: even-odd over all the outlines.
+                let on_outline = rings.iter().any(|r| dist_to_polyline(p, r, true) <= reach);
+                let in_fill = filled && point_in_rings(p, rings);
+                return (on_outline || in_fill).then_some(i);
+            }
+            let (pts, closed) = obj.geometry.to_points();
             let on_outline = dist_to_polyline(p, &pts, closed) <= reach;
-            let in_fill =
-                matches!(obj.stitch, StitchSpec::Fill { .. }) && point_in_polygon(p, &pts);
+            let in_fill = filled && point_in_polygon(p, &pts);
             (on_outline || in_fill).then_some(i)
         })
 }
@@ -129,7 +140,7 @@ fn box_of(g: &Geometry) -> Option<([f64; 2], [f64; 2])> {
             height,
         } => Some(([x, y], [x + width, y + height])),
         &Geometry::Ellipse { cx, cy, rx, ry } => Some(([cx - rx, cy - ry], [cx + rx, cy + ry])),
-        Geometry::Text { .. } => g.bounds(),
+        Geometry::Text { .. } | Geometry::Compound { .. } => g.bounds(),
         Geometry::Polyline { .. } => None,
     }
 }
@@ -228,6 +239,14 @@ pub fn apply_handle(original: &Geometry, handle: Handle, to: [f64; 2]) -> Geomet
                     *y = ay + (*y - ay) * s;
                     *height_mm *= s;
                     *letter_spacing_mm *= s;
+                }
+                Geometry::Compound { rings } => {
+                    // Stretch every point from the old box to the new one.
+                    let (w, h) = ((hi[0] - lo[0]).max(1e-9), (hi[1] - lo[1]).max(1e-9));
+                    for p in rings.iter_mut().flatten() {
+                        p[0] = nlo[0] + (p[0] - lo[0]) / w * (nhi[0] - nlo[0]);
+                        p[1] = nlo[1] + (p[1] - lo[1]) / h * (nhi[1] - nlo[1]);
+                    }
                 }
                 Geometry::Polyline { .. } => {}
             }
@@ -335,6 +354,7 @@ pub fn label(obj: &Object) -> String {
         Geometry::Polyline { .. } => "Polyline",
         Geometry::Rect { .. } => "Rectangle",
         Geometry::Ellipse { .. } => "Ellipse",
+        Geometry::Compound { .. } => "Shape",
         Geometry::Text { .. } => unreachable!("handled above"),
     };
     let stitch = match obj.stitch {
@@ -445,6 +465,49 @@ mod tests {
         for bad in ["", "#", "#12", "#12345", "#gggggg", "#1234567", "é12345"] {
             assert_eq!(parse_hex(bad), None, "{bad:?}");
         }
+    }
+
+    fn donut() -> Geometry {
+        Geometry::Compound {
+            rings: vec![
+                vec![[0.0, 0.0], [20.0, 0.0], [20.0, 20.0], [0.0, 20.0]],
+                vec![[6.0, 6.0], [14.0, 6.0], [14.0, 14.0], [6.0, 14.0]],
+            ],
+        }
+    }
+
+    #[test]
+    fn compound_shapes_have_eight_handles_and_resize_by_stretching() {
+        assert_eq!(handles(&donut()).len(), 8);
+        // Drag the right edge out by 20 mm: the box doubles in width, the hole stretches with it.
+        let g = apply_handle(&donut(), Handle::Edge { sx: 1, sy: 0 }, [40.0, 10.0]);
+        assert_eq!(g.bounds(), Some(([0.0, 0.0], [40.0, 20.0])));
+        let Geometry::Compound { rings } = &g else {
+            panic!()
+        };
+        assert_eq!(rings[1][0], [12.0, 6.0]);
+        assert_eq!(rings[1][1], [28.0, 6.0]);
+    }
+
+    #[test]
+    fn a_compound_shape_is_not_hit_inside_its_hole_when_filled() {
+        let project = Project {
+            objects: vec![Object {
+                id: None,
+                geometry: donut(),
+                stitch: default_fill(),
+                color: ColorSpec::Jef { jef: 1 },
+            }],
+            ..Project::from_json(r#"{"objects":[]}"#).unwrap()
+        };
+        assert_eq!(hit(&project, [3.0, 10.0], 0.5), Some(0), "on the ring");
+        assert_eq!(hit(&project, [10.0, 10.0], 0.5), None, "in the hole");
+        assert_eq!(
+            hit(&project, [6.2, 10.0], 0.5),
+            Some(0),
+            "near the hole's edge"
+        );
+        assert_eq!(hit(&project, [50.0, 50.0], 0.5), None);
     }
 
     #[test]

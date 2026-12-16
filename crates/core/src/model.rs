@@ -176,6 +176,11 @@ pub enum Geometry {
         #[serde(default)]
         angle_deg: f64,
     },
+    /// Several closed outlines filled together with the even-odd rule, so an outline inside
+    /// another is a hole. This is what an imported drawing with holes (an "O", a ring) becomes.
+    Compound {
+        rings: Vec<Vec<[f64; 2]>>,
+    },
 }
 
 impl Geometry {
@@ -211,6 +216,7 @@ impl Geometry {
                 }
                 contours.into_iter().map(|c| (c, true)).collect()
             }
+            Geometry::Compound { rings } => rings.iter().map(|r| (r.clone(), true)).collect(),
             _ => vec![self.to_points()],
         }
     }
@@ -248,7 +254,7 @@ impl Geometry {
                 (pts, true)
             }
             // The ink bounding box: enough for hit-testing and selection.
-            Geometry::Text { .. } => {
+            Geometry::Text { .. } | Geometry::Compound { .. } => {
                 let rings = self.rings();
                 let mut pts = rings.iter().flat_map(|(r, _)| r.iter());
                 let Some(first) = pts.next() else {
@@ -285,6 +291,12 @@ impl Geometry {
         };
         let odd = square && (quarters as i64).rem_euclid(2) == 1;
         match self {
+            Geometry::Compound { rings } => Some(Geometry::Compound {
+                rings: rings
+                    .iter()
+                    .map(|r| r.iter().map(|&p| rot(p)).collect())
+                    .collect(),
+            }),
             Geometry::Text {
                 x, y, angle_deg, ..
             } => {
@@ -352,6 +364,12 @@ impl Geometry {
         };
         match self {
             Geometry::Text { .. } => None,
+            Geometry::Compound { rings } => Some(Geometry::Compound {
+                rings: rings
+                    .iter()
+                    .map(|r| r.iter().map(|&p| pt(p)).collect())
+                    .collect(),
+            }),
             Geometry::Polyline { points, closed } => Some(Geometry::Polyline {
                 points: points.iter().map(|&p| pt(p)).collect(),
                 closed: *closed,
@@ -402,6 +420,12 @@ impl Geometry {
             Geometry::Text { x, y, .. } => {
                 *x += dx;
                 *y += dy;
+            }
+            Geometry::Compound { rings } => {
+                for p in rings.iter_mut().flatten() {
+                    p[0] += dx;
+                    p[1] += dy;
+                }
             }
         }
     }
@@ -757,6 +781,43 @@ there"
             serde_json::from_str(r#"{"type":"text","text":"A","x":0,"y":0,"height_mm":8}"#)
                 .unwrap();
         assert!(matches!(g, Geometry::Text { angle_deg, .. } if angle_deg == 0.0));
+    }
+
+    fn donut() -> Geometry {
+        Geometry::Compound {
+            rings: vec![
+                vec![[0.0, 0.0], [20.0, 0.0], [20.0, 20.0], [0.0, 20.0]],
+                vec![[6.0, 6.0], [14.0, 6.0], [14.0, 14.0], [6.0, 14.0]],
+            ],
+        }
+    }
+
+    #[test]
+    fn compound_shapes_round_trip_and_report_every_ring() {
+        let json = serde_json::to_string(&donut()).unwrap();
+        assert!(json.contains("\"type\":\"compound\""));
+        let back: Geometry = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, donut());
+        assert_eq!(donut().rings().len(), 2);
+        // The outline used for selection is the bounding box of all rings.
+        assert_eq!(donut().bounds(), Some(([0.0, 0.0], [20.0, 20.0])));
+        assert!(serde_json::from_str::<Geometry>(r#"{"type":"compound"}"#).is_err());
+    }
+
+    #[test]
+    fn compound_shapes_move_rotate_and_flip_as_one() {
+        let mut g = donut();
+        g.translate(5.0, -3.0);
+        assert_eq!(g.bounds(), Some(([5.0, -3.0], [25.0, 17.0])));
+        let turned = donut().rotated(90.0, [10.0, 10.0]).unwrap();
+        assert_eq!(
+            turned.bounds(),
+            donut().bounds(),
+            "a square donut turned about its center"
+        );
+        assert_eq!(turned.rings().len(), 2, "the hole is kept");
+        let flipped = donut().flipped(true, 0.0).unwrap();
+        assert_eq!(flipped.bounds(), Some(([-20.0, 0.0], [0.0, 20.0])));
     }
 
     #[test]
