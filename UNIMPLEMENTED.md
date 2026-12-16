@@ -31,7 +31,9 @@ Entries are roughly ordered by importance within each section.
 - **Satin quality.** Normals jump at sharp corners (visible kink), there is no handling of
   closed paths' seam, no width limit (wide satins should split or switch to a different
   stitch), and no support for two-rail satin (explicit left/right edges).
-- **Underlay.** No underlay (center-run, edge-run, zig-zag) beneath fills or satin.
+- **Underlay.** Satin has an optional center-run and fills an optional sparse crosswise layer
+  (`underlay: true`), both fixed-parameter and unverified on fabric. Missing: edge-run and
+  zig-zag underlay, adjustable spacing/length, and automatic underlay for wide satins.
 - **Pull compensation.** Shapes are not widened to offset fabric pull.
 - **Fill travel.** Runs within a fill are visited nearest-first, but every break between runs
   (concave shapes, separate letters) is still a jump. Better: travel along the shape's edge under

@@ -58,7 +58,7 @@ Objects are sewn in order. Consecutive objects of the same color share a thread.
 |---|---|
 | `hoop` | `110x110` (default), `50x50`, `140x200`, `126x110`, `200x200` |
 | `geometry` | `polyline` (`points`, `closed`), `rect` (`x`, `y`, `width`, `height`), `ellipse` (`cx`, `cy`, `rx`, `ry`), `text` (`text`, `x`, `y`, `height_mm`, `font`, `align`, `letter_spacing_mm`) |
-| `stitch` | `running` (`length_mm`), `satin` (`width_mm`, `density_mm`), `fill` (`density_mm`, `angle_deg`, `stitch_length_mm`) |
+| `stitch` | `running` (`length_mm`), `satin` (`width_mm`, `density_mm`, `underlay`), `fill` (`density_mm`, `angle_deg`, `stitch_length_mm`, `underlay`) |
 | `color` | `"#rrggbb"`, snapped to the nearest Janome thread, or `{"jef": 10}` for a palette index (1-78) |
 | `settings` | `lock_stitches` (default on), `trim_jumps`, `trim_threshold_mm`, `max_stitch_mm` |
 
@@ -83,7 +83,7 @@ cargo test --workspace
 ```
 
 See [AGENTS.md](AGENTS.md) for conventions and [UNIMPLEMENTED.md](UNIMPLEMENTED.md) for what
-is missing (text, better satin, underlay, lock stitches, a GUI, and more).
+is missing (better satin, more underlay types, more editing tools, and more).
 
 ## Licensing and trademarks
 

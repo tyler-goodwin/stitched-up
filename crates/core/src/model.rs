@@ -290,6 +290,9 @@ pub enum StitchSpec {
         width_mm: f64,
         #[serde(default = "default_density")]
         density_mm: f64,
+        /// Sew a center-run first so the column sits up and covers the fabric.
+        #[serde(default)]
+        underlay: bool,
     },
     /// Rows of stitches filling the shape's interior (even-odd rule).
     Fill {
@@ -300,6 +303,9 @@ pub enum StitchSpec {
         angle_deg: f64,
         #[serde(default = "default_fill_length")]
         stitch_length_mm: f64,
+        /// Sew a sparse crosswise layer first to stabilize the fabric and lift the top stitches.
+        #[serde(default)]
+        underlay: bool,
     },
 }
 

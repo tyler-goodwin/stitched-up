@@ -269,6 +269,7 @@ pub fn default_fill() -> StitchSpec {
         density_mm: 0.4,
         angle_deg: 0.0,
         stitch_length_mm: 3.5,
+        underlay: false,
     }
 }
 
@@ -280,6 +281,7 @@ pub fn default_satin() -> StitchSpec {
     StitchSpec::Satin {
         width_mm: 3.0,
         density_mm: 0.4,
+        underlay: false,
     }
 }
 

@@ -60,19 +60,25 @@ pub fn plan(project: &Project) -> Result<Vec<Block>, Error> {
             StitchSpec::Satin {
                 width_mm,
                 density_mm,
+                underlay,
             } => {
                 if !(width_mm > 0.0) || !(density_mm > 0.0) {
                     return invalid(i, "satin width_mm and density_mm must be positive");
                 }
-                rings
-                    .iter()
-                    .map(|r| satin(r, width_mm, density_mm))
-                    .collect()
+                let mut runs = Vec::new();
+                for r in &rings {
+                    if underlay {
+                        runs.push(satin_underlay(r));
+                    }
+                    runs.push(satin(r, width_mm, density_mm));
+                }
+                runs
             }
             StitchSpec::Fill {
                 density_mm,
                 angle_deg,
                 stitch_length_mm,
+                underlay,
             } => {
                 if !(density_mm > 0.0) || !(stitch_length_mm > 0.0) || !angle_deg.is_finite() {
                     return invalid(i, "fill density_mm and stitch_length_mm must be positive");
@@ -80,7 +86,24 @@ pub fn plan(project: &Project) -> Result<Vec<Block>, Error> {
                 if rings.iter().any(|r| r.pts.len() < 3) {
                     return invalid(i, "a fill needs at least 3 points per outline");
                 }
-                order_runs(fill(&rings, density_mm, angle_deg, stitch_length_mm))
+                let mut runs = Vec::new();
+                if underlay {
+                    // Sparse layer across the top rows (perpendicular), sewn first.
+                    let under = fill(
+                        &rings,
+                        UNDERLAY_SPACING_MM,
+                        angle_deg + 90.0,
+                        stitch_length_mm,
+                    );
+                    runs.extend(order_runs(under));
+                }
+                runs.extend(order_runs(fill(
+                    &rings,
+                    density_mm,
+                    angle_deg,
+                    stitch_length_mm,
+                )));
+                runs
             }
         };
         let mut runs: Vec<Run> = runs
@@ -249,6 +272,20 @@ fn sample(pts: &[Pt], step: f64) -> Vec<(Pt, Pt)> {
 
 /// A zig-zag across the path: alternate sides at half the density spacing, so
 /// needle holes on each side end up `density` apart.
+/// Row spacing of the sparse fill underlay.
+const UNDERLAY_SPACING_MM: f64 = 2.0;
+/// Stitch length of the satin center-run underlay.
+const SATIN_UNDERLAY_MM: f64 = 2.5;
+
+/// Center-run underlay for a satin column: one running stitch along the path.
+fn satin_underlay(r: &Ring) -> Vec<Pt> {
+    let mut pts = r.pts.clone();
+    if r.closed {
+        pts.push(pts[0]);
+    }
+    running(&Ring { pts, closed: false }, SATIN_UNDERLAY_MM)
+}
+
 fn satin(r: &Ring, width: f64, density: f64) -> Vec<Pt> {
     let mut pts = r.pts.clone();
     if r.closed {
@@ -512,6 +549,57 @@ mod tests {
         );
         // That run now ends at x=100, so the last one is entered at its nearer end, 40.
         assert_eq!(ordered[2].first(), Some(&[40.0, 0.0]));
+    }
+
+    fn plan_of(json: &str) -> Vec<Block> {
+        plan(&Project::from_json(json).unwrap()).unwrap()
+    }
+
+    fn pts_of(blocks: &[Block]) -> usize {
+        blocks
+            .iter()
+            .flat_map(|b| &b.runs)
+            .map(|r| r.pts.len())
+            .sum()
+    }
+
+    #[test]
+    fn fill_underlay_adds_a_sparse_crosswise_layer_inside_the_shape() {
+        let mk = |u: bool| {
+            plan_of(&format!(
+                r##"{{"objects":[{{"geometry":{{"type":"rect","x":0,"y":0,"width":20,"height":20}},
+                "stitch":{{"type":"fill","underlay":{u}}},"color":"#000000"}}]}}"##
+            ))
+        };
+        let (plain, under) = (mk(false), mk(true));
+        let (n0, n1) = (pts_of(&plain), pts_of(&under));
+        assert!(n1 > n0 && n1 < n0 * 2, "{n0} -> {n1}: a sparse extra layer");
+        assert!(under[0].runs.iter().flat_map(|r| &r.pts).all(|p| {
+            (-1e-6..=20.0 + 1e-6).contains(&p[0]) && (-1e-6..=20.0 + 1e-6).contains(&p[1])
+        }));
+        // The underlay runs first: its rows are vertical (perpendicular to the 0 deg top rows).
+        let first = &under[0].runs[0].pts;
+        assert!(
+            (first[0][0] - first[1][0]).abs() < 1e-6,
+            "underlay rows run along y"
+        );
+    }
+
+    #[test]
+    fn satin_underlay_runs_down_the_center_first() {
+        let mk = |u: bool| {
+            plan_of(&format!(
+                r##"{{"objects":[{{"geometry":{{"type":"polyline","points":[[0,0],[30,0]]}},
+                "stitch":{{"type":"satin","width_mm":4,"underlay":{u}}},"color":"#000000"}}]}}"##
+            ))
+        };
+        let under = mk(true);
+        assert_eq!(under[0].runs.len(), 2);
+        assert!(
+            under[0].runs[0].pts.iter().all(|p| p[1].abs() < 1e-9),
+            "center line"
+        );
+        assert_eq!(mk(false)[0].runs.len(), 1);
     }
 
     #[test]

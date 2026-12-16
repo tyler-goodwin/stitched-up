@@ -514,14 +514,19 @@ impl App {
                 StitchSpec::Satin {
                     width_mm,
                     density_mm,
+                    underlay,
                 } => {
                     mm_range(ui, "Width", width_mm, 0.5, 12.0);
                     mm_range(ui, "Density", density_mm, 0.15, 2.0);
+                    ui.label("Underlay");
+                    ui.checkbox(underlay, "Center run");
+                    ui.end_row();
                 }
                 StitchSpec::Fill {
                     density_mm,
                     angle_deg,
                     stitch_length_mm,
+                    underlay,
                 } => {
                     mm_range(ui, "Row spacing", density_mm, 0.15, 2.0);
                     ui.label("Angle");
@@ -533,6 +538,9 @@ impl App {
                     );
                     ui.end_row();
                     mm_range(ui, "Stitch length", stitch_length_mm, 1.0, 12.0);
+                    ui.label("Underlay");
+                    ui.checkbox(underlay, "Crosswise layer");
+                    ui.end_row();
                 }
             });
         if matches!(obj.stitch, StitchSpec::Fill { .. })
