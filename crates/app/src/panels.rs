@@ -363,6 +363,34 @@ impl App {
                     ui.label("Lock stitches");
                     ui.checkbox(&mut self.project.settings.lock_stitches, "");
                     ui.end_row();
+                    mm_range(
+                        ui,
+                        "Lock length",
+                        &mut self.project.settings.lock_length_mm,
+                        0.3,
+                        3.0,
+                    );
+                    mm_range(
+                        ui,
+                        "Fill underlay",
+                        &mut self.project.settings.underlay_spacing_mm,
+                        0.5,
+                        6.0,
+                    );
+                    mm_range(
+                        ui,
+                        "Satin underlay",
+                        &mut self.project.settings.satin_underlay_length_mm,
+                        1.0,
+                        6.0,
+                    );
+                    mm_range(
+                        ui,
+                        "Min text height",
+                        &mut self.project.settings.min_text_height_mm,
+                        0.0,
+                        20.0,
+                    );
                     ui.label("Trim long jumps");
                     ui.checkbox(&mut self.project.settings.trim_jumps, "");
                     ui.end_row();

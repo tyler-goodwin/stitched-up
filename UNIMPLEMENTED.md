@@ -14,7 +14,7 @@ Entries are roughly ordered by importance within each section.
   writers do. Its real meaning is unknown.
 - **Lock stitch pattern.** Tie-in/tie-off stitches are a 0.8 mm forward-and-back stroke at the
   start and end of each object and around trims (`settings.lock_stitches`, on by default). The
-  length and shape are a reasonable guess, not checked against a real sew-out, and a machine that
+  length (`settings.lock_length_mm`) and shape are a reasonable guess, not checked against a real sew-out, and a machine that
   adds its own locks on trim may double up.
 - **Trim encoding.** A trim is written as three zero-length jumps (`80 02 00 00`). Unverified
   on hardware, and the count may be machine-dependent.
@@ -33,7 +33,7 @@ Entries are roughly ordered by importance within each section.
   stitch), and no support for two-rail satin (explicit left/right edges).
 - **Underlay.** Satin has an optional center-run and fills an optional sparse crosswise layer
   (`underlay: true`), both fixed-parameter and unverified on fabric. Missing: edge-run and
-  zig-zag underlay, adjustable spacing/length, and automatic underlay for wide satins.
+  zig-zag underlay, per-object spacing (spacing and length are project-wide settings), and automatic underlay for wide satins.
 - **Pull compensation.** Shapes are not widened to offset fabric pull.
 - **Fill travel.** Runs within a fill are visited nearest-first, but every break between runs
   (concave shapes, separate letters) is still a jump. Better: travel along the shape's edge under

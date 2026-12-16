@@ -101,6 +101,14 @@ pub struct Settings {
     /// Sew a few tiny back-and-forth stitches at the start and end of each object, and around
     /// trims, so the thread doesn't pull out.
     pub lock_stitches: bool,
+    /// Length of the forward stroke of a lock stitch.
+    pub lock_length_mm: f64,
+    /// Row spacing of the crosswise underlay under fills with `underlay` on.
+    pub underlay_spacing_mm: f64,
+    /// Stitch length of the center-run underlay under satin with `underlay` on.
+    pub satin_underlay_length_mm: f64,
+    /// Filled text shorter than this (cap height) gets a warning.
+    pub min_text_height_mm: f64,
 }
 
 impl Default for Settings {
@@ -110,6 +118,10 @@ impl Default for Settings {
             trim_threshold_mm: 3.0,
             max_stitch_mm: 12.0,
             lock_stitches: true,
+            lock_length_mm: 0.8,
+            underlay_spacing_mm: 2.0,
+            satin_underlay_length_mm: 2.5,
+            min_text_height_mm: 4.0,
         }
     }
 }

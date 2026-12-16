@@ -37,9 +37,6 @@ impl Compiled {
     }
 }
 
-/// Filled letters smaller than this tend to sew poorly (strokes are only a few rows wide).
-const MIN_FILLED_TEXT_MM: f64 = 4.0;
-
 /// Machine units per millimetre.
 const UNITS: f64 = 10.0;
 
@@ -47,20 +44,18 @@ fn to_units(p: Pt) -> (i32, i32) {
     ((p[0] * UNITS).round() as i32, (p[1] * UNITS).round() as i32)
 }
 
-/// Length of the forward stroke of a lock stitch, in machine units (0.8 mm).
-const LOCK_UNITS: f64 = 8.0;
 /// Segments shorter than this (0.3 mm) are too small to lock into.
 const MIN_LOCK_SEGMENT: f64 = 3.0;
 
 /// A tie stitch at `from`: sew a short way toward `toward` and come back. Does nothing if the
 /// neighbouring segment is too short to take it.
-fn lock(ops: &mut Vec<Op>, from: (i32, i32), toward: (i32, i32)) {
+fn lock(ops: &mut Vec<Op>, lock_units: f64, from: (i32, i32), toward: (i32, i32)) {
     let (dx, dy) = ((toward.0 - from.0) as f64, (toward.1 - from.1) as f64);
     let len = dx.hypot(dy);
     if len < MIN_LOCK_SEGMENT {
         return;
     }
-    let k = LOCK_UNITS.min(len / 2.0) / len;
+    let k = lock_units.min(len / 2.0) / len;
     ops.push(Op::Stitch {
         x: from.0 + (dx * k).round() as i32,
         y: from.1 + (dy * k).round() as i32,
@@ -75,6 +70,7 @@ pub fn compile(project: &Project) -> Result<Compiled, Error> {
     let blocks = plan(project)?;
     let trim_len = project.settings.trim_threshold_mm * UNITS;
     let locks = project.settings.lock_stitches;
+    let lock_units = project.settings.lock_length_mm * UNITS;
 
     let mut ops: Vec<Op> = Vec::new();
     let mut threads = Vec::new();
@@ -107,7 +103,7 @@ pub fn compile(project: &Project) -> Result<Compiled, Error> {
                         && !tied_off
                         && let Some(prev) = before
                     {
-                        lock(&mut ops, at, prev);
+                        lock(&mut ops, lock_units, at, prev);
                     }
                     ops.push(Op::Trim);
                     after_trim = true;
@@ -129,7 +125,7 @@ pub fn compile(project: &Project) -> Result<Compiled, Error> {
                 && (run.lock_start || after_trim)
                 && let Some(&next) = pts.get(1)
             {
-                lock(&mut ops, start, next);
+                lock(&mut ops, lock_units, start, next);
             }
             after_trim = false;
             for &(x, y) in &pts[1..] {
@@ -142,7 +138,7 @@ pub fn compile(project: &Project) -> Result<Compiled, Error> {
                 && run.lock_end
                 && let Some(prev) = before
             {
-                lock(&mut ops, at, prev);
+                lock(&mut ops, lock_units, at, prev);
                 tied_off = true;
             }
         }
@@ -176,11 +172,12 @@ pub fn compile(project: &Project) -> Result<Compiled, Error> {
     for (i, obj) in project.objects.iter().enumerate() {
         if let (Geometry::Text { height_mm, .. }, StitchSpec::Fill { .. }) =
             (&obj.geometry, &obj.stitch)
-            && *height_mm < MIN_FILLED_TEXT_MM
+            && *height_mm < project.settings.min_text_height_mm
         {
             warnings.push(format!(
-                    "object {}: filled text under {MIN_FILLED_TEXT_MM} mm tall rarely sews cleanly; use a taller size or a running stitch outline",
-                    i + 1
+                    "object {}: filled text under {} mm tall rarely sews cleanly; use a taller size or a running stitch outline",
+                    i + 1,
+                    project.settings.min_text_height_mm
                 ));
         }
     }
@@ -303,6 +300,36 @@ mod tests {
             xs(&on),
             vec![(0, 0), (8, 0), (0, 0), (50, 0), (100, 0), (92, 0), (100, 0)]
         );
+    }
+
+    #[test]
+    fn lock_length_and_text_threshold_are_settings() {
+        let mk = |extra: &str| {
+            Project::from_json(&format!(
+                r##"{{"settings":{{{extra}}},"objects":[{{"geometry":{{"type":"polyline","points":[[0,0],[30,0]]}},
+                "stitch":{{"type":"running","length_mm":10}},"color":"#000000"}}]}}"##
+            ))
+            .unwrap()
+        };
+        let reach = |p: &Project| {
+            let c = compile(p).unwrap();
+            c.design.ops.iter().find_map(|o| match o {
+                Op::Stitch { x, .. } if *x != 0 => Some(x.abs()),
+                _ => None,
+            })
+        };
+        assert_eq!(reach(&mk("")), Some(8), "default 0.8 mm");
+        assert_eq!(reach(&mk(r#""lock_length_mm":1.5"#)), Some(15));
+
+        let text = |min: f64| {
+            Project::from_json(&format!(
+                r##"{{"settings":{{"min_text_height_mm":{min}}},"objects":[{{"geometry":{{"type":"text","text":"Hi","x":0,"y":0,"height_mm":5}},
+                "stitch":{{"type":"fill"}},"color":"#000000"}}]}}"##
+            ))
+            .unwrap()
+        };
+        assert!(compile(&text(4.0)).unwrap().warnings.is_empty());
+        assert!(!compile(&text(6.0)).unwrap().warnings.is_empty());
     }
 
     #[test]

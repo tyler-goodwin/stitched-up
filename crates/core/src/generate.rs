@@ -38,6 +38,16 @@ fn invalid<T>(index: usize, msg: impl std::fmt::Display) -> Result<T, Error> {
 /// Generate the stitch runs for every object, grouped into color blocks.
 pub fn plan(project: &Project) -> Result<Vec<Block>, Error> {
     let max_stitch = project.settings.max_stitch_mm;
+    let st = &project.settings;
+    if !(st.lock_length_mm > 0.0
+        && st.underlay_spacing_mm > 0.0
+        && st.satin_underlay_length_mm > 0.0
+        && st.min_text_height_mm >= 0.0)
+    {
+        return Err(Error::Invalid(
+            "settings: lock_length_mm, underlay_spacing_mm and satin_underlay_length_mm must be positive".into(),
+        ));
+    }
     if !(max_stitch > 0.5) {
         return Err(Error::Invalid(
             "settings.max_stitch_mm must be greater than 0.5".into(),
@@ -68,7 +78,7 @@ pub fn plan(project: &Project) -> Result<Vec<Block>, Error> {
                 let mut runs = Vec::new();
                 for r in &rings {
                     if underlay {
-                        runs.push(satin_underlay(r));
+                        runs.push(satin_underlay(r, project.settings.satin_underlay_length_mm));
                     }
                     runs.push(satin(r, width_mm, density_mm));
                 }
@@ -91,7 +101,7 @@ pub fn plan(project: &Project) -> Result<Vec<Block>, Error> {
                     // Sparse layer across the top rows (perpendicular), sewn first.
                     let under = fill(
                         &rings,
-                        UNDERLAY_SPACING_MM,
+                        project.settings.underlay_spacing_mm,
                         angle_deg + 90.0,
                         stitch_length_mm,
                     );
@@ -272,18 +282,13 @@ fn sample(pts: &[Pt], step: f64) -> Vec<(Pt, Pt)> {
 
 /// A zig-zag across the path: alternate sides at half the density spacing, so
 /// needle holes on each side end up `density` apart.
-/// Row spacing of the sparse fill underlay.
-const UNDERLAY_SPACING_MM: f64 = 2.0;
-/// Stitch length of the satin center-run underlay.
-const SATIN_UNDERLAY_MM: f64 = 2.5;
-
 /// Center-run underlay for a satin column: one running stitch along the path.
-fn satin_underlay(r: &Ring) -> Vec<Pt> {
+fn satin_underlay(r: &Ring, length: f64) -> Vec<Pt> {
     let mut pts = r.pts.clone();
     if r.closed {
         pts.push(pts[0]);
     }
-    running(&Ring { pts, closed: false }, SATIN_UNDERLAY_MM)
+    running(&Ring { pts, closed: false }, length)
 }
 
 fn satin(r: &Ring, width: f64, density: f64) -> Vec<Pt> {
@@ -583,6 +588,20 @@ mod tests {
             (first[0][0] - first[1][0]).abs() < 1e-6,
             "underlay rows run along y"
         );
+    }
+
+    #[test]
+    fn underlay_settings_change_the_output_and_are_validated() {
+        let json = |extra: &str| {
+            format!(
+                r##"{{"settings":{{{extra}}},"objects":[{{"geometry":{{"type":"rect","x":0,"y":0,"width":20,"height":20}},
+                "stitch":{{"type":"fill","underlay":true}},"color":"#000000"}}]}}"##
+            )
+        };
+        let n = |extra: &str| pts_of(&plan_of(&json(extra)));
+        assert!(n(r#""underlay_spacing_mm":1.0"#) > n(r#""underlay_spacing_mm":4.0"#));
+        let bad = Project::from_json(&json(r#""lock_length_mm":0"#)).unwrap();
+        assert!(plan(&bad).is_err());
     }
 
     #[test]
