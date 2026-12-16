@@ -18,7 +18,7 @@ export a `.jef` from the File menu. Scroll to zoom, middle- or right-drag (or ho
 drag) to pan, drag a box over empty space to select what it touches (Shift adds), Ctrl+Z / Ctrl+Y to undo and redo. Select a shape to get handles: drag
 a corner or edge to resize, drag a polyline point to reshape it, double-click a segment to add a
 point, Ctrl+click a point to delete it. Shift+click (or Ctrl+A) selects several objects to move, delete, duplicate or recolor together;
-Ctrl+C / X / V copy, cut and paste, and Ctrl+R rotates 90 degrees (more under Edit and in the inspector). View > Snap to grid (Alt bypasses it) snaps to the visible grid. Edit > Center design in hoop recenters everything.
+Ctrl+C / X / V copy, cut and paste, and Ctrl+R rotates 90 degrees (more under Edit and in the inspector). View > Snap to grid (Alt bypasses it) snaps to the visible grid. Edit > Center design in hoop recenters everything. File > Open Recent lists your last 8 projects, and unsaved work is autosaved every 20 seconds so it can be restored after a crash (both live in the per-user config folder, e.g. `%APPDATA%\stitched-up`).
 
 ## Command line
 

@@ -12,6 +12,7 @@ mod canvas;
 mod edit;
 mod headless;
 mod panels;
+mod persist;
 #[cfg(test)]
 mod tests;
 mod view;

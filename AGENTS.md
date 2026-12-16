@@ -18,7 +18,9 @@ crates/core/   JSON model, stitch generation, compile to jef::Design, SVG previe
 crates/cli/    `stitched-up build|inspect`.
 crates/app/    egui desktop editor (`stitched-up-app`). Modules: app (state, files, undo, frame
                loop), canvas (drawing + mouse tools), panels (menus, inspector), edit (hit
-               testing, object defaults; pure), view (world<->screen math; pure), tests.
+               testing, object defaults; pure), view (world<->screen math; pure), persist
+               (recent files + autosave in the config dir; tests must point it at a scratch
+               dir, never the real one), tests.
 examples/      Sample projects (hello.json is also used by a core test).
 tools/         Python script that cross-checks output with pyembroidery.
 ```

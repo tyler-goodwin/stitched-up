@@ -61,6 +61,24 @@ impl App {
                         self.request(Pending::Open);
                         ui.close();
                     }
+                    ui.add_enabled_ui(!self.recent.is_empty(), |ui| {
+                        ui.menu_button("Open Recent", |ui| {
+                            for path in self.recent.clone() {
+                                let name = path
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy().into_owned())
+                                    .unwrap_or_else(|| path.display().to_string());
+                                if ui
+                                    .button(name)
+                                    .on_hover_text(path.display().to_string())
+                                    .clicked()
+                                {
+                                    self.request_open_path(path);
+                                    ui.close();
+                                }
+                            }
+                        });
+                    });
                     if ui.button("Save         Ctrl+S").clicked() {
                         self.save();
                         ui.close();
@@ -213,6 +231,34 @@ impl App {
         if response.should_close() {
             self.confirm_cancel();
         }
+    }
+
+    /// Offered once at startup when the last session ended with unsaved work.
+    pub fn recover_dialog(&mut self, ctx: &egui::Context) {
+        let Some((_, origin)) = &self.recover else {
+            return;
+        };
+        let what = match origin.as_ref().and_then(|p| p.file_name()) {
+            Some(name) => format!("unsaved changes to {}", name.to_string_lossy()),
+            None => "an unsaved design".to_string(),
+        };
+        egui::Modal::new(egui::Id::unique("recover-autosave")).show(ctx, |ui| {
+            ui.set_width(340.0);
+            ui.heading("Recover your work?");
+            ui.add_space(6.0);
+            ui.label(format!(
+                "The last session ended with {what}. Restore it? Choosing Discard deletes the recovered copy."
+            ));
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if ui.button("Restore").clicked() {
+                    self.recover_accept();
+                }
+                if ui.button("Discard").clicked() {
+                    self.recover_discard();
+                }
+            });
+        });
     }
 
     pub fn status_bar(&mut self, ui: &mut Ui) {

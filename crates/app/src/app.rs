@@ -138,6 +138,18 @@ pub struct App {
     pub move_drag: Option<MoveDrag>,
     /// Snap points to the visible grid (hold Alt to bypass).
     pub snap: bool,
+    /// Where recent files and the autosave live; `None` means nothing is remembered.
+    pub store: Option<crate::persist::Store>,
+    /// Recently opened or saved projects, newest first.
+    pub recent: Vec<PathBuf>,
+    /// A file chosen from the recent list, waiting for the unsaved-changes question.
+    pending_open: Option<PathBuf>,
+    /// An autosave left behind by a session that didn't exit cleanly, awaiting a decision.
+    pub recover: Option<(Project, Option<PathBuf>)>,
+    /// Seconds between autosaves of a modified project.
+    pub autosave_interval: f64,
+    last_autosave: f64,
+    autosave_due: bool,
     /// Whether Alt was held on the last canvas frame (it bypasses snapping).
     pub alt_held: bool,
     /// Points of the polyline being drawn.
@@ -170,7 +182,79 @@ pub fn blank_project() -> Project {
 
 impl App {
     pub fn new(_cc: &eframe::CreationContext<'_>, args: Args) -> App {
-        App::from_args(args)
+        let mut app = App::from_args(args);
+        if let Some(dir) = crate::persist::config_dir() {
+            app.enable_persistence(crate::persist::Store::new(dir));
+        }
+        app
+    }
+
+    /// Start remembering recent files and autosaving to `store`, and pick up any autosave that a
+    /// previous session left behind (offered to the user as a recovery prompt).
+    pub fn enable_persistence(&mut self, store: crate::persist::Store) {
+        self.recent = store.load_recent();
+        self.recover = store
+            .read_autosave()
+            .and_then(|(json, origin)| Project::from_json(&json).ok().map(|p| (p, origin)));
+        self.store = Some(store);
+    }
+
+    fn remember(&mut self, path: &Path) {
+        crate::persist::push_recent(&mut self.recent, path.to_owned());
+        if let Some(store) = &self.store {
+            let _ = store.save_recent(&self.recent);
+        }
+    }
+
+    /// The project matches what's on disk (or is brand new): nothing left to recover.
+    fn mark_clean(&mut self) {
+        self.modified = false;
+        self.autosave_due = false;
+        if let Some(store) = &self.store {
+            store.clear_autosave();
+        }
+    }
+
+    /// Open a file from the recent list (asking about unsaved changes first).
+    pub fn request_open_path(&mut self, path: PathBuf) {
+        self.pending_open = Some(path);
+        self.request(Pending::Open);
+    }
+
+    /// Accept the recovered project.
+    pub fn recover_accept(&mut self) {
+        if let Some((project, origin)) = self.recover.take() {
+            self.replace_project(project);
+            self.path = origin;
+            self.modified = true;
+            self.undo.clear();
+            self.redo.clear();
+            self.need_fit = true;
+            self.recompile();
+        }
+    }
+
+    pub fn recover_discard(&mut self) {
+        self.recover = None;
+        if let Some(store) = &self.store {
+            store.clear_autosave();
+        }
+    }
+
+    /// Write the modified project to the autosave file, at most every `autosave_interval` seconds.
+    fn autosave(&mut self, now: f64) {
+        if !self.modified || !self.autosave_due || self.recover.is_some() {
+            return;
+        }
+        if now - self.last_autosave < self.autosave_interval {
+            return;
+        }
+        if let (Some(store), Ok(json)) = (&self.store, self.project.to_json()) {
+            if store.write_autosave(&json, self.path.as_deref()).is_ok() {
+                self.autosave_due = false;
+                self.last_autosave = now;
+            }
+        }
     }
 
     pub fn from_args(args: Args) -> App {
@@ -197,6 +281,13 @@ impl App {
             handle_drag: None,
             move_drag: None,
             snap: false,
+            store: None,
+            recent: Vec::new(),
+            pending_open: None,
+            recover: None,
+            autosave_interval: 20.0,
+            last_autosave: 0.0,
+            autosave_due: false,
             alt_held: false,
             pending: Vec::new(),
             cursor: None,
@@ -234,6 +325,7 @@ impl App {
             self.project = prev;
             self.suppress_history = true;
             self.modified = true;
+            self.autosave_due = true;
             self.clamp_selection();
         }
     }
@@ -244,6 +336,7 @@ impl App {
             self.project = next;
             self.suppress_history = true;
             self.modified = true;
+            self.autosave_due = true;
             self.clamp_selection();
         }
     }
@@ -286,6 +379,7 @@ impl App {
                 self.in_gesture = true;
             }
             self.modified = true;
+            self.autosave_due = true;
         }
         self.clamp_selection();
         self.recompile();
@@ -364,7 +458,10 @@ impl App {
     fn perform(&mut self, action: Pending) {
         match action {
             Pending::New => self.new_project(),
-            Pending::Open => self.open_dialog(),
+            Pending::Open => match self.pending_open.take() {
+                Some(path) => self.open_path(&path),
+                None => self.open_dialog(),
+            },
             Pending::Quit => {
                 self.allow_close = true;
                 self.quit = true;
@@ -387,19 +484,20 @@ impl App {
 
     pub fn confirm_discard(&mut self) {
         if let Some(action) = self.confirm.take() {
-            self.modified = false;
+            self.mark_clean();
             self.perform(action);
         }
     }
 
     pub fn confirm_cancel(&mut self) {
         self.confirm = None;
+        self.pending_open = None;
     }
 
     pub fn new_project(&mut self) {
         self.replace_project(blank_project());
         self.path = None;
-        self.modified = false;
+        self.mark_clean();
         self.undo.clear();
         self.redo.clear();
         self.need_fit = true;
@@ -423,7 +521,8 @@ impl App {
             Ok(project) => {
                 self.replace_project(project);
                 self.path = Some(path.to_owned());
-                self.modified = false;
+                self.mark_clean();
+                self.remember(path);
                 self.undo.clear();
                 self.redo.clear();
                 self.need_fit = true;
@@ -456,7 +555,7 @@ impl App {
         }
     }
 
-    fn save_to(&mut self, path: &Path) {
+    pub fn save_to(&mut self, path: &Path) {
         let result = self
             .project
             .to_json()
@@ -465,7 +564,8 @@ impl App {
         match result {
             Ok(()) => {
                 self.path = Some(path.to_owned());
-                self.modified = false;
+                self.mark_clean();
+                self.remember(path);
                 self.say(format!("Saved {}", path.display()), false);
             }
             Err(e) => self.say(format!("Could not save: {e}"), true),
@@ -860,6 +960,7 @@ impl App {
             .frame(egui::Frame::NONE)
             .show(ui, |ui| self.canvas(ui));
         self.confirm_dialog(&ctx);
+        self.recover_dialog(&ctx);
         if self.quit {
             self.quit = false;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -868,6 +969,8 @@ impl App {
         if self.project != before {
             self.on_changed(before);
         }
+        let now = ctx.input(|i| i.time);
+        self.autosave(now);
         let title = self.window_title();
         if title != self.last_title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));

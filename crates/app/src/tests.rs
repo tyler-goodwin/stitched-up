@@ -1033,3 +1033,170 @@ fn tool_keys_are_ignored_while_typing_in_a_text_field() {
         "adding the text object switched to Select; P was typed, not a shortcut"
     );
 }
+
+// ---- persistence ----------------------------------------------------------------------
+
+/// A harness whose app remembers things in its own scratch directory (never the user's).
+fn persistent_harness(name: &str) -> (Harness, std::path::PathBuf) {
+    let dir = crate::persist::scratch(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut h = Harness::new();
+    h.app.autosave_interval = 0.0;
+    h.app
+        .enable_persistence(crate::persist::Store::new(dir.clone()));
+    (h, dir)
+}
+
+fn autosave_exists(dir: &std::path::Path) -> bool {
+    dir.join("autosave.json").exists()
+}
+
+#[test]
+fn a_modified_project_is_autosaved_and_saving_clears_it() {
+    let (mut h, dir) = persistent_harness("autosave-flow");
+    h.frame(vec![]);
+    assert!(!autosave_exists(&dir), "nothing to save yet");
+    make_rect(&mut h, [-20.0, -10.0], [20.0, 10.0]);
+    h.frame(vec![]);
+    assert!(autosave_exists(&dir), "the edit was autosaved");
+    let saved = std::fs::read_to_string(dir.join("autosave.json")).unwrap();
+    assert!(saved.contains("rect"));
+
+    let file = dir.join("design.json");
+    h.app.save_to(&file);
+    assert!(
+        !autosave_exists(&dir),
+        "a real save makes the autosave obsolete"
+    );
+    assert!(h.app.recent.contains(&file));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn autosave_waits_for_its_interval() {
+    let (mut h, dir) = persistent_harness("autosave-interval");
+    h.app.autosave_interval = 1.0e9;
+    make_rect(&mut h, [-20.0, -10.0], [20.0, 10.0]);
+    h.frame(vec![]);
+    // The first autosave is also throttled, since the clock hasn't advanced a billion seconds.
+    assert!(!autosave_exists(&dir));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn nothing_is_written_without_a_store() {
+    let mut h = Harness::new();
+    make_rect(&mut h, [-20.0, -10.0], [20.0, 10.0]);
+    h.frame(vec![]);
+    assert!(h.app.store.is_none() && h.app.recent.is_empty());
+}
+
+#[test]
+fn a_crashed_session_is_offered_for_recovery() {
+    let (mut h, dir) = persistent_harness("recover");
+    let file = dir.join("work.json");
+    h.app.save_to(&file);
+    make_rect(&mut h, [-20.0, -10.0], [20.0, 10.0]);
+    h.frame(vec![]);
+    assert!(autosave_exists(&dir));
+    // "Crash": drop the first app without cleaning up, then start a second one on the same dir.
+    drop(h);
+    let mut h2 = Harness::new();
+    h2.app
+        .enable_persistence(crate::persist::Store::new(dir.clone()));
+    assert!(h2.app.recover.is_some(), "the leftover autosave is found");
+    assert!(
+        h2.app.project.objects.is_empty(),
+        "not restored until the user says so"
+    );
+    h2.frame(vec![]); // the prompt draws without trouble
+
+    h2.app.recover_accept();
+    h2.frame(vec![]);
+    assert_eq!(h2.app.project.objects.len(), 1);
+    assert_eq!(
+        h2.app.path.as_deref(),
+        Some(file.as_path()),
+        "remembers which file it was"
+    );
+    assert!(h2.app.modified, "still unsaved");
+    assert!(h2.app.recover.is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn discarding_the_recovery_deletes_it() {
+    let (mut h, dir) = persistent_harness("recover-discard");
+    make_rect(&mut h, [-20.0, -10.0], [20.0, 10.0]);
+    h.frame(vec![]);
+    drop(h);
+    let mut h2 = Harness::new();
+    h2.app
+        .enable_persistence(crate::persist::Store::new(dir.clone()));
+    assert!(h2.app.recover.is_some());
+    h2.app.recover_discard();
+    assert!(!autosave_exists(&dir));
+    assert!(h2.app.project.objects.is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn autosave_is_not_overwritten_while_the_recovery_prompt_is_open() {
+    let (mut h, dir) = persistent_harness("recover-guard");
+    make_rect(&mut h, [-20.0, -10.0], [20.0, 10.0]);
+    h.frame(vec![]);
+    drop(h);
+    let before = std::fs::read_to_string(dir.join("autosave.json")).unwrap();
+    let mut h2 = Harness::new();
+    h2.app.autosave_interval = 0.0;
+    h2.app
+        .enable_persistence(crate::persist::Store::new(dir.clone()));
+    h2.frame(vec![]);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("autosave.json")).unwrap(),
+        before
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn opening_from_the_recent_list_asks_about_unsaved_changes_first() {
+    let (mut h, dir) = persistent_harness("recent-open");
+    let (a, b) = (dir.join("a.json"), dir.join("b.json"));
+    make_rect(&mut h, [-20.0, -10.0], [20.0, 10.0]);
+    h.app.save_to(&a);
+    h.app.new_project();
+    h.app.save_to(&b); // an empty design in b
+    assert_eq!(h.app.recent, vec![b.clone(), a.clone()]);
+
+    // Unmodified: opens straight away.
+    h.app.request_open_path(a.clone());
+    assert_eq!(h.app.path.as_deref(), Some(a.as_path()));
+    assert_eq!(h.app.project.objects.len(), 1);
+
+    // Modified: asks first, and Cancel leaves everything alone.
+    h.app.project.objects.clear();
+    h.app.recompile();
+    h.app.modified = true;
+    h.app.request_open_path(b.clone());
+    assert!(h.app.confirm.is_some());
+    h.app.confirm_cancel();
+    assert_eq!(h.app.path.as_deref(), Some(a.as_path()));
+    // Don't save: now it opens b.
+    h.app.request_open_path(b.clone());
+    h.app.confirm_discard();
+    assert_eq!(h.app.path.as_deref(), Some(b.as_path()));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_recent_list_survives_a_restart() {
+    let (mut h, dir) = persistent_harness("recent-restart");
+    let file = dir.join("keep.json");
+    h.app.save_to(&file);
+    let mut h2 = Harness::new();
+    h2.app
+        .enable_persistence(crate::persist::Store::new(dir.clone()));
+    assert_eq!(h2.app.recent, vec![file]);
+    let _ = std::fs::remove_dir_all(dir);
+}

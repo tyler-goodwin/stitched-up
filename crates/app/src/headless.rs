@@ -363,4 +363,23 @@ mod tests {
             "the modal dims the canvas and draws a dialog, changed {diff} pixels"
         );
     }
+
+    #[test]
+    fn the_recovery_prompt_renders_over_the_ui() {
+        let mut app = app_with_example();
+        let project = app.project.clone();
+        app.recover = Some((project, None));
+        let with = render(&mut app, 1360, 860);
+        app.recover_accept();
+        let without = render(&mut app, 1360, 860);
+        let diff = with
+            .pixels()
+            .zip(without.pixels())
+            .filter(|(a, b)| a != b)
+            .count();
+        assert!(
+            diff > 20_000,
+            "the prompt dims the canvas and draws a dialog, changed {diff} pixels"
+        );
+    }
 }
