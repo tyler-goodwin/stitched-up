@@ -58,7 +58,7 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1360.0, 860.0])
             .with_min_inner_size([800.0, 500.0])
-            .with_title("stitched-up"),
+            .with_title("Stitched Up"),
         ..Default::default()
     };
     eframe::run_native(

@@ -257,3 +257,19 @@ fn status_bar_hint_follows_the_polyline_tool() {
         "hint goes away once the line is finished"
     );
 }
+
+#[test]
+fn window_title_is_plain_text() {
+    let mut h = Harness::new();
+    assert_eq!(h.app.window_title(), "Untitled design \u{2014} Stitched Up");
+    h.app.tool = Tool::Rect;
+    h.drag(h.at([-10.0, -10.0]), h.at([10.0, 10.0]));
+    let title = h.app.window_title();
+    assert_eq!(
+        title,
+        "Untitled design (unsaved changes) \u{2014} Stitched Up"
+    );
+    assert!(!title.contains("stitched-up"), "{title}");
+    h.app.project.name = "Badge".into();
+    assert!(h.app.window_title().starts_with("Badge (unsaved changes)"));
+}

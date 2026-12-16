@@ -502,18 +502,22 @@ impl App {
 
     // ---- frame -----------------------------------------------------------------------
 
-    fn window_title(&self) -> String {
+    /// Window title as plain text: the file (or project) name, a note if there are unsaved
+    /// changes, then the app name.
+    pub fn window_title(&self) -> String {
         let name = self
             .path
             .as_ref()
             .and_then(|p| p.file_name())
             .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "Untitled".into());
-        format!(
-            "{}{} - stitched-up",
-            name,
-            if self.modified { " *" } else { "" }
-        )
+            .or_else(|| (!self.project.name.is_empty()).then(|| self.project.name.clone()))
+            .unwrap_or_else(|| "Untitled design".into());
+        let unsaved = if self.modified {
+            " (unsaved changes)"
+        } else {
+            ""
+        };
+        format!("{name}{unsaved} \u{2014} Stitched Up")
     }
 
     fn drive_screenshot(&mut self, ctx: &egui::Context) {

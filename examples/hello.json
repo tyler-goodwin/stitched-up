@@ -11,7 +11,7 @@
       "color": "#1e77ac"
     },
     {
-      "id": "star-ish",
+      "id": "star",
       "geometry": {
         "type": "polyline",
         "closed": true,
