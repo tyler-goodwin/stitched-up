@@ -916,3 +916,63 @@ fn polyline_points_snap() {
         "{points:?} step {step}"
     );
 }
+
+#[test]
+fn dragging_a_box_over_empty_space_selects_what_it_touches() {
+    let mut h = Harness::new();
+    two_rects(&mut h); // left at x -40..-20, right at 20..40
+    h.click(h.at([0.0, 50.0])); // deselect
+    // A box that only reaches into the left rectangle.
+    h.drag(h.at([-50.0, -30.0]), h.at([-30.0, 0.0]));
+    assert_eq!(h.app.all_selected(), vec![0]);
+    // A box over both.
+    h.drag(h.at([-50.0, -30.0]), h.at([50.0, 30.0]));
+    assert_eq!(h.app.all_selected(), vec![0, 1]);
+    // A box over nothing clears the selection.
+    h.drag(h.at([-10.0, 20.0]), h.at([10.0, 40.0]));
+    assert!(h.app.all_selected().is_empty());
+}
+
+#[test]
+fn shift_drag_adds_to_the_selection_and_the_box_never_moves_anything() {
+    let mut h = Harness::new();
+    two_rects(&mut h);
+    let before = (rect_of(&h.app, 0), rect_of(&h.app, 1));
+    h.click(h.at([-30.0, 0.0])); // select the left one
+    h.runner.modifiers = Modifiers::SHIFT;
+    h.drag(h.at([10.0, -30.0]), h.at([50.0, -20.0])); // grazes nothing... above the right rect
+    assert_eq!(
+        h.app.all_selected(),
+        vec![0],
+        "empty additive box keeps the selection"
+    );
+    h.drag(h.at([10.0, -30.0]), h.at([50.0, 0.0])); // reaches into the right rect
+    h.runner.modifiers = Modifiers::NONE;
+    assert_eq!(h.app.all_selected(), vec![0, 1]);
+    assert_eq!(
+        (rect_of(&h.app, 0), rect_of(&h.app, 1)),
+        before,
+        "nothing moved"
+    );
+}
+
+#[test]
+fn space_drag_pans_instead_of_selecting() {
+    let mut h = Harness::new();
+    two_rects(&mut h);
+    h.click(h.at([0.0, 50.0]));
+    let center = h.app.view.center;
+    h.frame(vec![Event::Key {
+        key: Key::Space,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }]);
+    h.drag(h.at([-50.0, -30.0]), h.at([-30.0, 0.0]));
+    assert!(
+        h.app.all_selected().is_empty(),
+        "no box selection while panning"
+    );
+    assert_ne!(h.app.view.center, center, "the view moved");
+}

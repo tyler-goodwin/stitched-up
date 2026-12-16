@@ -61,6 +61,11 @@ pub enum Drag {
     Create {
         start: [f64; 2],
     },
+    /// Dragging a selection box over empty canvas. `additive` (Shift) keeps the current selection.
+    Marquee {
+        start: [f64; 2],
+        additive: bool,
+    },
 }
 
 /// One connected run of stitches, pre-converted for drawing. Points are in world mm.
@@ -627,6 +632,16 @@ impl App {
         }
         self.selected = all.pop();
         self.extra = all.into_iter().collect();
+    }
+
+    /// Select exactly these objects (the last becomes the primary one).
+    pub fn select_set(&mut self, mut indices: Vec<usize>) {
+        let n = self.project.objects.len();
+        indices.retain(|&i| i < n);
+        indices.sort_unstable();
+        indices.dedup();
+        self.selected = indices.pop();
+        self.extra = indices.into_iter().collect();
     }
 
     pub fn select_all(&mut self) {

@@ -85,6 +85,7 @@ impl App {
             let w = world_at(self, origin);
             let shift = ui.input(|i| i.modifiers.shift || i.modifiers.command);
             let alt = ui.input(|i| i.modifiers.alt);
+            let space = ui.input(|i| i.key_down(egui::Key::Space));
             let grabbed = (self.tool == Tool::Select)
                 .then(|| self.handle_at(rect, origin))
                 .flatten();
@@ -106,7 +107,11 @@ impl App {
                         self.begin_move(w);
                         Drag::Move
                     }
-                    None => Drag::Pan,
+                    None if space => Drag::Pan,
+                    None => Drag::Marquee {
+                        start: w,
+                        additive: shift,
+                    },
                 },
                 Tool::Rect | Tool::Ellipse => Drag::Create {
                     start: self.snapped(w, alt),
@@ -168,6 +173,11 @@ impl App {
             {
                 self.finish_drag_shape(start, self.snapped(end, alt_now));
             }
+            if let (Drag::Marquee { start, additive }, Some(end)) =
+                (self.drag, self.cursor_or_pointer(response, rect))
+            {
+                self.finish_marquee(start, end, additive);
+            }
             self.drag = Drag::None;
             self.handle_drag = None;
             self.move_drag = None;
@@ -211,6 +221,31 @@ impl App {
                 _ => {}
             }
         }
+    }
+
+    /// Select every object whose bounding box touches the box from `a` to `b`; with `additive`,
+    /// add them to the current selection instead of replacing it.
+    fn finish_marquee(&mut self, a: [f64; 2], b: [f64; 2], additive: bool) {
+        let (lo, hi) = (
+            [a[0].min(b[0]), a[1].min(b[1])],
+            [a[0].max(b[0]), a[1].max(b[1])],
+        );
+        let mut picked: Vec<usize> = self
+            .project
+            .objects
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| {
+                o.geometry.bounds().is_some_and(|(l, h)| {
+                    l[0] <= hi[0] && h[0] >= lo[0] && l[1] <= hi[1] && h[1] >= lo[1]
+                })
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if additive {
+            picked.extend(self.all_selected());
+        }
+        self.select_set(picked);
     }
 
     /// Remember the selection as it is now, so a drag can move it without drift.
@@ -506,6 +541,14 @@ impl App {
     fn paint_creation(&self, painter: &egui::Painter, rect: Rect) {
         let stroke = Stroke::new(1.5, ACCENT);
         match (self.tool, self.drag, self.cursor) {
+            (Tool::Select, Drag::Marquee { start, .. }, Some(end)) => {
+                let r = Rect::from_two_pos(
+                    self.view.to_screen(rect, start),
+                    self.view.to_screen(rect, end),
+                );
+                painter.rect_filled(r, 0.0, with_alpha(ACCENT, 28));
+                painter.rect_stroke(r, 0.0, Stroke::new(1.0, ACCENT), StrokeKind::Middle);
+            }
             (Tool::Rect | Tool::Ellipse, Drag::Create { start }, Some(end)) => {
                 let end = self.snapped(end, self.alt_held);
                 let r = Rect::from_two_pos(

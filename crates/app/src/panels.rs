@@ -282,7 +282,7 @@ impl App {
                 }
                 ui.label(
                     RichText::new(match self.tool {
-                        Tool::Select => "Click to select, drag to move.",
+                        Tool::Select => "Click to select, drag to move, drag empty space to box-select.",
                         Tool::Rect | Tool::Ellipse => "Drag on the canvas.",
                         Tool::Text => "Click where the text should start.",
                         Tool::Polyline => {

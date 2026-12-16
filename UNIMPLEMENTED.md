@@ -77,7 +77,9 @@ JEF export, and asks before discarding unsaved changes. Missing:
   Ctrl+A selects several objects, which move, delete, duplicate, recolor, copy, cut and paste
   together. Rotation and flipping are
   applied in place (rects and ellipses at non-right angles become polylines; text keeps an
-  `angle_deg` but can't be mirrored, and there is no drag-to-rotate handle). Missing: resizing a multi-selection, drag-box (marquee) selection,
+  `angle_deg` but can't be mirrored, and there is no drag-to-rotate handle). A drag box over empty space selects
+  what it touches (Shift adds; Space+drag pans). Missing: resizing a multi-selection, selecting
+  only what the box fully contains,
   snapping to other objects or guides (View > Snap to grid snaps drawing, moving, resizing and
   polyline points to the visible grid; Alt bypasses it), persistent groups, aligning/distributing objects, and copying to or from the system
   clipboard (the clipboard is internal to the running app).
