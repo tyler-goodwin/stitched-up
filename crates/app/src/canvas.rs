@@ -166,12 +166,23 @@ impl App {
                 },
                 Tool::Polyline | Tool::Text => Drag::None,
             };
+            let exclude = match self.drag {
+                Drag::Move | Drag::Handle => self.all_selected(),
+                _ => Vec::new(),
+            };
+            self.snap_targets = match self.drag {
+                Drag::Move | Drag::Handle | Drag::Create { .. } | Drag::Measure { .. } => {
+                    edit::snap_targets(&self.project, &exclude)
+                }
+                _ => Vec::new(),
+            };
+            self.snap_hits.clear();
         }
 
         let alt_now = ui.input(|i| i.modifiers.alt);
         self.alt_held = alt_now;
         let (snap_on, step) = (self.snap && !alt_now, grid_step(self.view.zoom));
-        let guides = self.project.guides.clone();
+        let guides = self.snap_targets.clone();
         let guide_tol = GUIDE_PX / self.view.zoom;
         let snap_to = move |p: [f64; 2]| {
             if snap_on {
@@ -232,11 +243,19 @@ impl App {
                     {
                         let raw = world_at_view(self.view, rect, p);
                         let mut d = [raw[0] - m.origin[0], raw[1] - m.origin[1]];
-                        if self.snap && !alt_now {
-                            // Land the selection's top-left corner on the grid.
-                            let target =
-                                self.snapped([m.top_left[0] + d[0], m.top_left[1] + d[1]], false);
-                            d = [target[0] - m.top_left[0], target[1] - m.top_left[1]];
+                        self.snap_hits.clear();
+                        if snap_on {
+                            // Other objects' and guides' lines win; otherwise the grid.
+                            let (nd, hits) = edit::snap_move(
+                                m.top_left,
+                                m.bottom_right,
+                                d,
+                                &self.snap_targets,
+                                Some(step),
+                                guide_tol,
+                            );
+                            d = nd;
+                            self.snap_hits = hits;
                         }
                         for (i, g) in &m.originals {
                             let mut g = g.clone();
@@ -275,6 +294,8 @@ impl App {
                 self.finish_marquee(start, end, additive, alt_now);
             }
             self.drag = Drag::None;
+            self.snap_targets.clear();
+            self.snap_hits.clear();
             self.handle_drag = None;
             self.group_resize = None;
             self.move_drag = None;
@@ -358,16 +379,18 @@ impl App {
             .into_iter()
             .map(|i| (i, self.project.objects[i].geometry.clone()))
             .collect();
-        let top_left = originals
-            .iter()
-            .filter_map(|(_, g)| g.bounds())
-            .fold([f64::INFINITY; 2], |a, (lo, _)| {
-                [a[0].min(lo[0]), a[1].min(lo[1])]
-            });
+        let bounds: Vec<_> = originals.iter().filter_map(|(_, g)| g.bounds()).collect();
+        let top_left = bounds.iter().fold([f64::INFINITY; 2], |a, (lo, _)| {
+            [a[0].min(lo[0]), a[1].min(lo[1])]
+        });
+        let bottom_right = bounds.iter().fold([f64::NEG_INFINITY; 2], |a, (_, hi)| {
+            [a[0].max(hi[0]), a[1].max(hi[1])]
+        });
         self.move_drag = Some(crate::app::MoveDrag {
             originals,
             origin,
             top_left,
+            bottom_right,
         });
     }
 
@@ -380,7 +403,7 @@ impl App {
         edit::snap_point(
             p,
             Some(step),
-            &self.project.guides,
+            &edit::snap_targets(&self.project, &[]),
             GUIDE_PX / self.view.zoom,
         )
     }
@@ -533,6 +556,7 @@ impl App {
         self.paint_guides(painter, rect);
         self.paint_selection(painter, rect);
         self.paint_creation(painter, rect);
+        self.paint_snap_hits(painter, rect);
         self.paint_measure(painter, rect);
         self.paint_rulers(painter, rect);
 
@@ -718,6 +742,24 @@ impl App {
     fn paint_guides(&self, painter: &egui::Painter, rect: Rect) {
         let stroke = Stroke::new(1.0, Color32::from_rgb(0, 190, 200));
         for g in &self.project.guides {
+            let seg = match g.axis {
+                GuideAxis::Vertical => {
+                    let x = self.view.to_screen(rect, [g.mm, 0.0]).x;
+                    [pos2(x, rect.top()), pos2(x, rect.bottom())]
+                }
+                GuideAxis::Horizontal => {
+                    let y = self.view.to_screen(rect, [0.0, g.mm]).y;
+                    [pos2(rect.left(), y), pos2(rect.right(), y)]
+                }
+            };
+            painter.line_segment(seg, stroke);
+        }
+    }
+
+    /// The lines a drag is currently snapped to.
+    fn paint_snap_hits(&self, painter: &egui::Painter, rect: Rect) {
+        let stroke = Stroke::new(1.0, Color32::from_rgb(230, 60, 200));
+        for g in &self.snap_hits {
             let seg = match g.axis {
                 GuideAxis::Vertical => {
                     let x = self.view.to_screen(rect, [g.mm, 0.0]).x;

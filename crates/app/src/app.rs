@@ -13,6 +13,7 @@ pub struct MoveDrag {
     pub originals: Vec<(usize, stitched_up_core::model::Geometry)>,
     pub origin: [f64; 2],
     pub top_left: [f64; 2],
+    pub bottom_right: [f64; 2],
 }
 
 /// An in-place change to the selection's shape.
@@ -144,6 +145,10 @@ pub struct App {
     pub show_rulers: bool,
     /// The last measurement made with the measure tool: its two end points, in mm.
     pub measure: Option<([f64; 2], [f64; 2])>,
+    /// Lines the current drag can snap to (guides and other objects' edges), fixed at drag start.
+    pub snap_targets: Vec<stitched_up_core::model::Guide>,
+    /// The snap lines the drag is currently locked to, drawn while dragging.
+    pub snap_hits: Vec<stitched_up_core::model::Guide>,
     pub view: View,
     pub need_fit: bool,
     pub drag: Drag,
@@ -321,6 +326,8 @@ impl App {
             show_grid: true,
             show_rulers: true,
             measure: None,
+            snap_targets: Vec::new(),
+            snap_hits: Vec::new(),
             view: View::default(),
             need_fit: true,
             drag: Drag::None,

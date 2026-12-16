@@ -179,7 +179,7 @@ impl App {
                     ui.checkbox(&mut self.show_rulers, "Rulers");
                     ui.checkbox(
                         &mut self.snap,
-                        "Snap to grid and guides (hold Alt to bypass)",
+                        "Snap to grid, guides and objects (hold Alt to bypass)",
                     );
                     ui.add_enabled_ui(!self.project.guides.is_empty(), |ui| {
                         if ui.button("Clear guides").clicked() {

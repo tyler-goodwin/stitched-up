@@ -114,8 +114,9 @@ JEF export, and asks before discarding unsaved changes. Missing:
   applied in place (rects and ellipses at non-right angles become polylines; text keeps an
   `angle_deg` but can't be mirrored, and there is no drag-to-rotate handle). A drag box over empty space selects
   what it touches (Shift adds; Space+drag pans). Missing: rotating a multi-selection by dragging (resizing works through the group box; text scales uniformly),
-  snapping to other objects' edges and centers (View > Snap snaps drawing, moving, resizing and
-  polyline points to the visible grid and to ruler guides; Alt bypasses it), persistent groups,
+  (View > Snap snaps drawing, moving, resizing and polyline points to the visible grid, ruler
+  guides and other objects' edges and centers; Alt bypasses it; there is no distance or
+  equal-spacing snapping), persistent groups,
   and aligning/distributing relative to the hoop (selections align to each other). Guides are straight horizontal/vertical lines only (no
   angled guides, no numeric entry), and the measure tool is not kept in the project.
 - **Stitch preview performance.** Stitches are drawn as immediate-mode lines with only

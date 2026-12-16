@@ -47,6 +47,77 @@ pub fn point_in_rings(p: [f64; 2], rings: &[Vec<[f64; 2]>]) -> bool {
     rings.iter().filter(|r| point_in_polygon(p, r)).count() % 2 == 1
 }
 
+/// Everything a drag can snap to besides the grid: the project's guides, plus the left, center and
+/// right (and top, middle, bottom) lines of every object not in `exclude`.
+pub fn snap_targets(project: &Project, exclude: &[usize]) -> Vec<Guide> {
+    let mut out = project.guides.clone();
+    for (i, obj) in project.objects.iter().enumerate() {
+        if exclude.contains(&i) {
+            continue;
+        }
+        let Some((lo, hi)) = obj.geometry.bounds() else {
+            continue;
+        };
+        for x in [lo[0], (lo[0] + hi[0]) / 2.0, hi[0]] {
+            out.push(Guide {
+                axis: GuideAxis::Vertical,
+                mm: x,
+            });
+        }
+        for y in [lo[1], (lo[1] + hi[1]) / 2.0, hi[1]] {
+            out.push(Guide {
+                axis: GuideAxis::Horizontal,
+                mm: y,
+            });
+        }
+    }
+    out
+}
+
+/// Snap a box being moved by `d` (it sits at `lo..hi` before the move). On each axis, if one of
+/// the box's edges or its middle comes within `tol` of a target line, that line wins; otherwise
+/// the box's top-left corner goes to the grid (if any). Returns the adjusted move and the target
+/// lines that were hit (for drawing).
+pub fn snap_move(
+    lo: [f64; 2],
+    hi: [f64; 2],
+    d: [f64; 2],
+    targets: &[Guide],
+    grid: Option<f64>,
+    tol: f64,
+) -> ([f64; 2], Vec<Guide>) {
+    let mut out = d;
+    let mut hits = Vec::new();
+    for (axis_i, axis) in [GuideAxis::Vertical, GuideAxis::Horizontal]
+        .into_iter()
+        .enumerate()
+    {
+        let edges = [
+            lo[axis_i] + d[axis_i],
+            (lo[axis_i] + hi[axis_i]) / 2.0 + d[axis_i],
+            hi[axis_i] + d[axis_i],
+        ];
+        let best = targets
+            .iter()
+            .filter(|t| t.axis == axis)
+            .flat_map(|t| edges.iter().map(move |e| (t.mm, t.mm - e)))
+            .filter(|(_, off)| off.abs() <= tol)
+            .min_by(|a, b| a.1.abs().total_cmp(&b.1.abs()));
+        match (best, grid) {
+            (Some((line, off)), _) => {
+                out[axis_i] += off;
+                hits.push(Guide { axis, mm: line });
+            }
+            (None, Some(step)) => {
+                let corner = lo[axis_i] + d[axis_i];
+                out[axis_i] = (corner / step).round() * step - lo[axis_i];
+            }
+            (None, None) => {}
+        }
+    }
+    (out, hits)
+}
+
 /// Bounding box of several geometries.
 pub fn group_box(geoms: &[&Geometry]) -> Option<([f64; 2], [f64; 2])> {
     union_box(&geoms.iter().filter_map(|g| g.bounds()).collect::<Vec<_>>())
@@ -806,6 +877,46 @@ mod tests {
 
     fn bounds_of(p: &Project, i: usize) -> ([f64; 2], [f64; 2]) {
         p.objects[i].geometry.bounds().unwrap()
+    }
+
+    #[test]
+    fn objects_offer_their_edges_and_centers_as_snap_lines() {
+        let p = boxes_at(&[(0.0, 0.0, 10.0, 4.0), (30.0, 10.0, 20.0, 6.0)]);
+        let all = snap_targets(&p, &[]);
+        assert_eq!(all.len(), 12);
+        let xs: Vec<f64> = all
+            .iter()
+            .filter(|g| g.axis == GuideAxis::Vertical)
+            .map(|g| g.mm)
+            .collect();
+        assert_eq!(xs, vec![0.0, 5.0, 10.0, 30.0, 40.0, 50.0]);
+        // A moving object does not attract itself.
+        assert_eq!(snap_targets(&p, &[1]).len(), 6);
+    }
+
+    #[test]
+    fn a_moved_box_snaps_an_edge_or_its_middle_to_a_target_line() {
+        let targets = [Guide {
+            axis: GuideAxis::Vertical,
+            mm: 50.0,
+        }];
+        // A 10-wide box at x 0..10 dragged +39.8: its right edge (49.8) is 0.2 from the line.
+        let (d, hits) = snap_move([0.0, 0.0], [10.0, 4.0], [39.8, 0.0], &targets, None, 0.5);
+        assert!((d[0] - 40.0).abs() < 1e-9, "{d:?}");
+        assert_eq!(hits, vec![targets[0]]);
+        // Its middle can snap too: middle would be 44.8, line at 50 is 5.2 away -> no hit.
+        let (d, hits) = snap_move([0.0, 0.0], [10.0, 4.0], [39.0, 0.0], &targets, None, 0.5);
+        assert_eq!(d[0], 39.0);
+        assert!(hits.is_empty());
+        let (d, _) = snap_move([0.0, 0.0], [10.0, 4.0], [44.7, 0.0], &targets, None, 0.5);
+        assert!((d[0] - 45.0).abs() < 1e-9, "middle on the line: {d:?}");
+        // With nothing near, the top-left corner goes to the grid.
+        let (d, _) = snap_move([1.0, 1.0], [11.0, 5.0], [3.2, 6.9], &[], Some(5.0), 0.5);
+        // Corner (4.2, 7.9) goes to the grid at (5, 10), so the move is (4, 9).
+        assert!(
+            (d[0] - 4.0).abs() < 1e-9 && (d[1] - 9.0).abs() < 1e-9,
+            "{d:?}"
+        );
     }
 
     #[test]

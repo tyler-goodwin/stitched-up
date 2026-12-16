@@ -1606,3 +1606,53 @@ fn dragging_a_group_handle_resizes_every_member_as_one_undo_step() {
         "one undo restores both"
     );
 }
+
+// ---- snapping to other objects --------------------------------------------------------
+
+#[test]
+fn moving_an_object_snaps_its_edge_to_another_objects_edge() {
+    let mut h = Harness::new();
+    two_rects(&mut h); // A: x -40..-20, B: x 20..40, both y -10..10
+    h.app.snap = true;
+    h.click(h.at([30.0, 0.0])); // select B
+    // Drag B left so its left edge lands 0.5 mm short of A's right edge (-20).
+    h.drag(h.at([30.0, 0.0]), h.at([30.0 - 39.5, 0.0]));
+    let (x, ..) = rect_of(&h.app, 1);
+    assert!(
+        (x + 20.0).abs() < 1e-3,
+        "B's left edge {x} should sit on A's right edge at -20"
+    );
+    // With Alt held the same drag is free.
+    h.runner.modifiers = Modifiers::ALT;
+    h.drag(h.at([-10.0, 0.0]), h.at([-10.0 + 10.3, 0.0]));
+    h.runner.modifiers = Modifiers::NONE;
+    let (x, ..) = rect_of(&h.app, 1);
+    assert!((x + 20.0 - 10.3).abs() < 0.05, "Alt bypasses snapping: {x}");
+}
+
+#[test]
+fn centers_snap_too_and_a_finished_drag_leaves_no_snap_lines() {
+    let mut h = Harness::new();
+    make_rect(&mut h, [-30.0, -10.0], [-10.0, 10.0]); // center x = -20
+    make_rect(&mut h, [20.0, 30.0], [30.0, 40.0]); // 10 wide, below and to the right
+    h.app.snap = true;
+    h.click(h.at([25.0, 35.0]));
+    // Move the small one so its center is about 0.4 mm left of the big one's center line.
+    // It is at center x 25: moving by -45.4 puts it at -20.4.
+    h.drag(h.at([25.0, 35.0]), h.at([25.0 - 45.4, 35.0]));
+    let (x, _, w, _) = rect_of(&h.app, 1);
+    assert!((x + w / 2.0 + 20.0).abs() < 1e-3, "center {}", x + w / 2.0);
+    assert!(h.app.snap_hits.is_empty() && h.app.snap_targets.is_empty());
+}
+
+#[test]
+fn drawing_snaps_new_corners_to_existing_objects() {
+    let mut h = Harness::new();
+    make_rect(&mut h, [0.0, 0.0], [20.0, 20.0]);
+    h.app.snap = true;
+    h.key(Key::R);
+    // Start 0.4 mm off the first rect's right edge (x = 20).
+    h.drag(h.at([20.4, 30.0]), h.at([40.0, 50.0]));
+    let (x, ..) = rect_of(&h.app, 1);
+    assert!((x - 20.0).abs() < 1e-3, "new rect starts at {x}");
+}
