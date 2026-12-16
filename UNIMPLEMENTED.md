@@ -108,6 +108,10 @@ JEF export, and asks before discarding unsaved changes. Missing:
 - **Reordering objects by dragging.** The object list has only Up and Down buttons. Wanted:
   drag an entry to a new position (with an insertion marker, one undo step, and moving a
   multi-selection together), since sewing order also decides what covers what.
+- **Rulers and measuring.** The canvas has a grid but no rulers. Wanted: rulers along the top
+  and left edges in mm (following zoom and pan, with the hoop origin marked), a cursor position
+  readout, and ideally a measure tool (click two points for a distance) and drag-out guides
+  that snapping can use. Object sizes are only visible in the inspector today.
 - **More canvas editing.** Shapes can be moved and resized by handles, and polyline points
   can be dragged, inserted (double-click a segment) and deleted (Ctrl+click). Shift/Ctrl-click or
   Ctrl+A selects several objects, which move, delete, duplicate, recolor, copy, cut and paste
