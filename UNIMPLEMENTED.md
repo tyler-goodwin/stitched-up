@@ -107,10 +107,6 @@ The desktop editor (`crates/app`, egui) covers drawing rectangles, ellipses and 
 selecting and moving, per-object stitch and color settings, undo/redo, project save/open, and
 JEF export, and asks before discarding unsaved changes. Missing:
 
-- **Rulers and measuring.** The canvas has a grid but no rulers. Wanted: rulers along the top
-  and left edges in mm (following zoom and pan, with the hoop origin marked), a cursor position
-  readout, and ideally a measure tool (click two points for a distance) and drag-out guides
-  that snapping can use. Object sizes are only visible in the inspector today.
 - **More canvas editing.** Shapes can be moved and resized by handles, and polyline points
   can be dragged, inserted (double-click a segment) and deleted (Ctrl+click). Shift/Ctrl-click or
   Ctrl+A selects several objects, which move, delete, duplicate, recolor, copy, cut and paste
@@ -119,9 +115,10 @@ JEF export, and asks before discarding unsaved changes. Missing:
   `angle_deg` but can't be mirrored, and there is no drag-to-rotate handle). A drag box over empty space selects
   what it touches (Shift adds; Space+drag pans). Missing: resizing a multi-selection, selecting
   only what the box fully contains,
-  snapping to other objects or guides (View > Snap to grid snaps drawing, moving, resizing and
-  polyline points to the visible grid; Alt bypasses it), persistent groups, and
-  aligning/distributing objects.
+  snapping to other objects' edges and centers (View > Snap snaps drawing, moving, resizing and
+  polyline points to the visible grid and to ruler guides; Alt bypasses it), persistent groups,
+  and aligning/distributing objects. Guides are straight horizontal/vertical lines only (no
+  angled guides, no numeric entry), and the measure tool is not kept in the project.
 - **Concave shapes in the shapes view.** egui only fills convex polygons, so concave polylines
   (like the star in `hello.json`) show as outlines; rects and ellipses are filled.
 - **Stitch preview performance.** Stitches are drawn as immediate-mode lines with only

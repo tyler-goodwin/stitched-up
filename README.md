@@ -12,13 +12,13 @@ outlined or sewn as satin lettering (a heuristic), and output has not been sewn 
 cargo run -p stitched-up-app -- examples/hello.json
 ```
 
-Draw rectangles, ellipses, polylines and text (tool keys: V select, R rectangle, E ellipse, P polyline, T text), pick a stitch type (running, satin, fill) and a
+Draw rectangles, ellipses, polylines and text (tool keys: V select, R rectangle, E ellipse, P polyline, T text, M measure), pick a stitch type (running, satin, fill) and a
 Janome thread color for each, and see the stitches rendered live. Save projects as JSON and
 import SVG artwork (File > Import SVG; curves are flattened, holes kept) and export a `.jef` from the File menu. Scroll to zoom, middle- or right-drag (or hold Space and
 drag) to pan, drag a box over empty space to select what it touches (Shift adds), Ctrl+Z / Ctrl+Y to undo and redo. Select a shape to get handles: drag
 a corner or edge to resize, drag a polyline point to reshape it, double-click a segment to add a
 point, Ctrl+click a point to delete it. Shift+click (or Ctrl+A) selects several objects to move, delete, duplicate or recolor together;
-Ctrl+C / X / V copy, cut and paste, and Ctrl+R rotates 90 degrees (more under Edit and in the inspector). View > Snap to grid (Alt bypasses it) snaps to the visible grid. Edit > Center design in hoop recenters everything. File > Open Recent lists your last 8 projects, and unsaved work is autosaved every 20 seconds so it can be restored after a crash (both live in the per-user config folder, e.g. `%APPDATA%\stitched-up`).
+Ctrl+C / X / V copy, cut and paste, and Ctrl+R rotates 90 degrees (more under Edit and in the inspector). View > Snap to grid (Alt bypasses it) snaps to the visible grid. Rulers run along the top and left edges; drag out of a ruler to make a guide (drop it back on a ruler to delete it) and the Measure tool reads distances. Edit > Center design in hoop recenters everything. File > Open Recent lists your last 8 projects, and unsaved work is autosaved every 20 seconds so it can be restored after a crash (both live in the per-user config folder, e.g. `%APPDATA%\stitched-up`).
 
 ## Command line
 

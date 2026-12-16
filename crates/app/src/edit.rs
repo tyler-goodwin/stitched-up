@@ -1,6 +1,6 @@
 //! Editing helpers that don't depend on the UI: hit testing and object creation.
 
-use stitched_up_core::model::{ColorSpec, Geometry, Object, Project, StitchSpec};
+use stitched_up_core::model::{ColorSpec, Geometry, Guide, GuideAxis, Object, Project, StitchSpec};
 
 /// Even-odd point-in-polygon test.
 pub fn point_in_polygon(p: [f64; 2], poly: &[[f64; 2]]) -> bool {
@@ -45,6 +45,44 @@ pub fn dist_to_polyline(p: [f64; 2], pts: &[[f64; 2]], closed: bool) -> f64 {
 /// Even-odd point-in-shape test over several closed outlines (inner outlines are holes).
 pub fn point_in_rings(p: [f64; 2], rings: &[Vec<[f64; 2]>]) -> bool {
     rings.iter().filter(|r| point_in_polygon(p, r)).count() % 2 == 1
+}
+
+/// `v` snapped to the nearest of `guides` within `tol`, else to the multiple of `grid` (if any).
+fn snap_axis(v: f64, grid: Option<f64>, guides: impl Iterator<Item = f64>, tol: f64) -> f64 {
+    let near = guides
+        .filter(|g| (g - v).abs() <= tol)
+        .min_by(|a, b| (a - v).abs().total_cmp(&(b - v).abs()));
+    match (near, grid) {
+        (Some(g), _) => g,
+        (None, Some(step)) => (v / step).round() * step,
+        (None, None) => v,
+    }
+}
+
+/// Snap a world point: a guide within `tol` mm wins on each axis, otherwise the grid `step`.
+pub fn snap_point(p: [f64; 2], grid: Option<f64>, guides: &[Guide], tol: f64) -> [f64; 2] {
+    let along = |axis| guides.iter().filter(move |g| g.axis == axis).map(|g| g.mm);
+    [
+        snap_axis(p[0], grid, along(GuideAxis::Vertical), tol),
+        snap_axis(p[1], grid, along(GuideAxis::Horizontal), tol),
+    ]
+}
+
+/// The guide within `tol` mm of `p`, preferring the closer one.
+pub fn guide_near(guides: &[Guide], p: [f64; 2], tol: f64) -> Option<usize> {
+    guides
+        .iter()
+        .enumerate()
+        .map(|(i, g)| {
+            let d = match g.axis {
+                GuideAxis::Vertical => (p[0] - g.mm).abs(),
+                GuideAxis::Horizontal => (p[1] - g.mm).abs(),
+            };
+            (i, d)
+        })
+        .filter(|&(_, d)| d <= tol)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(i, _)| i)
 }
 
 /// Move the objects at `moving` (indices, any order) so they sit together, in their current
@@ -561,6 +599,56 @@ mod tests {
 
     fn order(p: &Project) -> Vec<String> {
         p.objects.iter().map(|o| o.id.clone().unwrap()).collect()
+    }
+
+    #[test]
+    fn points_snap_to_guides_before_the_grid() {
+        let guides = [
+            Guide {
+                axis: GuideAxis::Vertical,
+                mm: 12.3,
+            },
+            Guide {
+                axis: GuideAxis::Horizontal,
+                mm: -4.4,
+            },
+        ];
+        // Within tolerance of the guides: they win over the 5 mm grid.
+        assert_eq!(
+            snap_point([12.0, -4.0], Some(5.0), &guides, 0.5),
+            [12.3, -4.4]
+        );
+        // x is near its guide, y is not (so it rounds to the grid).
+        assert_eq!(
+            snap_point([12.0, 7.0], Some(5.0), &guides, 0.5),
+            [12.3, 5.0]
+        );
+        // A vertical guide never affects y, nor a horizontal one x.
+        assert_eq!(snap_point([-4.4, 12.3], None, &guides, 0.5), [-4.4, 12.3]);
+        // No guides, no grid: unchanged.
+        assert_eq!(snap_point([1.234, 5.678], None, &[], 1.0), [1.234, 5.678]);
+    }
+
+    #[test]
+    fn finding_the_guide_under_a_point() {
+        let guides = [
+            Guide {
+                axis: GuideAxis::Vertical,
+                mm: 10.0,
+            },
+            Guide {
+                axis: GuideAxis::Horizontal,
+                mm: 10.2,
+            },
+        ];
+        assert_eq!(guide_near(&guides, [10.1, 50.0], 0.3), Some(0));
+        assert_eq!(guide_near(&guides, [50.0, 10.1], 0.3), Some(1));
+        assert_eq!(
+            guide_near(&guides, [10.1, 10.15], 0.3),
+            Some(1),
+            "the closer one"
+        );
+        assert_eq!(guide_near(&guides, [20.0, 20.0], 0.3), None);
     }
 
     #[test]

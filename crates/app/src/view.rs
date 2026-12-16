@@ -72,9 +72,76 @@ impl View {
     }
 }
 
+/// A mark on a ruler: where it is (mm) and whether it carries a number.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tick {
+    pub mm: f64,
+    pub labeled: bool,
+}
+
+/// Ticks for a ruler covering `lo..=hi` mm at `zoom` px/mm. Numbered ticks are spaced at least
+/// 60 px apart at a 1/2/5 step, with minor ticks in between.
+pub fn ruler_ticks(lo: f64, hi: f64, zoom: f64) -> Vec<Tick> {
+    // (label step, minor ticks per label step)
+    let mut scale = 0.01;
+    let (step, per) = loop {
+        let found = [(1.0, 5), (2.0, 4), (5.0, 5)]
+            .into_iter()
+            .map(|(s, d)| (s * scale, d))
+            .find(|(s, _)| s * zoom >= 60.0);
+        if let Some(f) = found {
+            break f;
+        }
+        scale *= 10.0;
+    };
+    let minor = step / per as f64;
+    let first = (lo / minor).floor() as i64;
+    let last = (hi / minor).ceil() as i64;
+    (first..=last)
+        .map(|n| Tick {
+            mm: n as f64 * minor,
+            labeled: n.rem_euclid(per as i64) == 0,
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ruler_ticks_are_numbered_at_least_60_px_apart_and_include_zero() {
+        for zoom in [0.5, 1.0, 4.0, 12.0, 60.0, 400.0] {
+            let ticks = ruler_ticks(-50.0, 50.0, zoom);
+            let labeled: Vec<f64> = ticks.iter().filter(|t| t.labeled).map(|t| t.mm).collect();
+            assert!(
+                labeled.windows(2).all(|w| (w[1] - w[0]) * zoom >= 59.9),
+                "zoom {zoom}: {labeled:?}"
+            );
+            assert!(
+                labeled.iter().any(|m| m.abs() < 1e-9),
+                "zoom {zoom}: zero is numbered"
+            );
+            assert!(
+                ticks.len() > labeled.len(),
+                "zoom {zoom}: there are minor ticks"
+            );
+            assert!(ticks.windows(2).all(|w| w[1].mm > w[0].mm));
+        }
+        // At 4 px/mm the numbers are every 20 mm (the first of 1/2/5 steps that is >= 60 px).
+        let t: Vec<f64> = ruler_ticks(0.0, 100.0, 4.0)
+            .iter()
+            .filter(|t| t.labeled)
+            .map(|t| t.mm)
+            .collect();
+        assert_eq!(t, vec![0.0, 20.0, 40.0, 60.0, 80.0, 100.0]);
+    }
+
+    #[test]
+    fn ruler_ticks_cover_the_visible_range() {
+        let ticks = ruler_ticks(13.0, 37.0, 10.0);
+        assert!(ticks.first().unwrap().mm <= 13.0 && ticks.last().unwrap().mm >= 37.0);
+    }
 
     fn rect() -> Rect {
         Rect::from_min_size(pos2(100.0, 50.0), Vec2::new(800.0, 600.0))

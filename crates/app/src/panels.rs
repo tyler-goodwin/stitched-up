@@ -155,7 +155,17 @@ impl App {
                     ui.radio_value(&mut self.mode, ViewMode::Design, "Shapes only");
                     ui.separator();
                     ui.checkbox(&mut self.show_grid, "Grid");
-                    ui.checkbox(&mut self.snap, "Snap to grid (hold Alt to bypass)");
+                    ui.checkbox(&mut self.show_rulers, "Rulers");
+                    ui.checkbox(
+                        &mut self.snap,
+                        "Snap to grid and guides (hold Alt to bypass)",
+                    );
+                    ui.add_enabled_ui(!self.project.guides.is_empty(), |ui| {
+                        if ui.button("Clear guides").clicked() {
+                            self.project.guides.clear();
+                            ui.close();
+                        }
+                    });
                     if ui.button("Fit hoop   Home").clicked() {
                         self.need_fit = true;
                         ui.close();
@@ -180,6 +190,15 @@ impl App {
                 Some(_) => Some("Drag to move. Drag a handle to resize.".into()),
                 None => None,
             },
+            Tool::Measure => Some(match self.measure {
+                Some((a, b)) => format!(
+                    "Measure: {:.2} mm  (dx {:.2}, dy {:.2}). Drag again to remeasure.",
+                    (b[0] - a[0]).hypot(b[1] - a[1]),
+                    b[0] - a[0],
+                    b[1] - a[1]
+                ),
+                None => "Measure: drag between two points. Snaps like drawing does.".into(),
+            }),
             Tool::Rect => Some("Rectangle: drag on the canvas to draw. Esc to cancel.".into()),
             Tool::Ellipse => Some("Ellipse: drag on the canvas to draw. Esc to cancel.".into()),
             Tool::Text => Some(
@@ -327,6 +346,7 @@ impl App {
                         (Tool::Ellipse, "Ellipse", "E"),
                         (Tool::Polyline, "Polyline", "P"),
                         (Tool::Text, "Text", "T"),
+                        (Tool::Measure, "Measure", "M"),
                     ] {
                         ui.selectable_value(&mut self.tool, tool, label)
                             .on_hover_text(format!("{label} tool ({key})"));
@@ -334,6 +354,7 @@ impl App {
                 });
                 if self.tool != before {
                     self.pending.clear();
+                    self.measure = None;
                 }
                 ui.label(
                     RichText::new(match self.tool {
@@ -342,6 +363,7 @@ impl App {
                         }
                         Tool::Rect | Tool::Ellipse => "Drag on the canvas.",
                         Tool::Text => "Click where the text should start.",
+                        Tool::Measure => "Drag between two points to measure.",
                         Tool::Polyline => {
                             "Click points; double-click or Enter to finish, Esc to cancel."
                         }

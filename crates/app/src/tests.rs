@@ -1323,3 +1323,132 @@ fn dragging_a_selected_group_moves_all_of_it() {
     assert_eq!(left_edges(&h.app), vec![20, -40, -10]);
     assert_eq!(h.app.all_selected(), vec![1, 2]);
 }
+
+// ---- rulers, guides and the measure tool ----------------------------------------------
+
+use stitched_up_core::model::GuideAxis;
+
+/// A point on the top ruler, `dx` px from the canvas's left edge.
+fn on_top_ruler(h: &Harness, dx: f32) -> Pos2 {
+    h.app.canvas_rect.left_top() + vec2(dx, 8.0)
+}
+
+fn on_left_ruler(h: &Harness, dy: f32) -> Pos2 {
+    h.app.canvas_rect.left_top() + vec2(8.0, dy)
+}
+
+#[test]
+fn dragging_out_of_the_top_ruler_makes_a_horizontal_guide_in_one_undo_step() {
+    let mut h = Harness::new();
+    let target = h.at([0.0, 12.0]);
+    h.drag(on_top_ruler(&h, 200.0), target);
+    assert_eq!(h.app.project.guides.len(), 1);
+    let g = h.app.project.guides[0];
+    assert_eq!(g.axis, GuideAxis::Horizontal);
+    assert!((g.mm - 12.0).abs() < 0.3, "guide at {} mm", g.mm);
+    assert!(h.app.modified, "guides are part of the project");
+    h.app.undo();
+    h.frame(vec![]);
+    assert!(h.app.project.guides.is_empty());
+}
+
+#[test]
+fn the_left_ruler_makes_a_vertical_guide_and_guides_save_with_the_project() {
+    let mut h = Harness::new();
+    let target = h.at([-15.0, 0.0]);
+    h.drag(on_left_ruler(&h, 200.0), target);
+    let g = h.app.project.guides[0];
+    assert_eq!(g.axis, GuideAxis::Vertical);
+    assert!((g.mm + 15.0).abs() < 0.3);
+    let json = h.app.project.to_json().unwrap();
+    assert!(json.contains("\"vertical\""), "{json}");
+}
+
+#[test]
+fn a_guide_can_be_moved_and_is_deleted_by_dropping_it_back_on_a_ruler() {
+    let mut h = Harness::new();
+    let target = h.at([0.0, 10.0]);
+    h.drag(on_top_ruler(&h, 200.0), target);
+    // Grab it on the canvas and move it down 10 mm.
+    let (from, to) = (h.at([20.0, 10.0]), h.at([20.0, 20.0]));
+    h.drag(from, to);
+    assert_eq!(h.app.project.guides.len(), 1, "still one guide");
+    assert!(
+        (h.app.project.guides[0].mm - 20.0).abs() < 0.3,
+        "{}",
+        h.app.project.guides[0].mm
+    );
+    // Drag it back up onto the top ruler: it disappears.
+    let (from, to) = (h.at([20.0, 20.0]), on_top_ruler(&h, 300.0));
+    h.drag(from, to);
+    assert!(h.app.project.guides.is_empty());
+}
+
+#[test]
+fn a_stray_click_on_a_ruler_does_nothing() {
+    let mut h = Harness::new();
+    let before = h.app.project.clone();
+    h.click(on_top_ruler(&h, 120.0));
+    h.click(on_left_ruler(&h, 120.0));
+    assert_eq!(h.app.project, before);
+    assert!(h.app.project.guides.is_empty());
+}
+
+#[test]
+fn snapping_pulls_drawn_shapes_to_a_guide() {
+    let mut h = Harness::new();
+    h.app.snap = true;
+    let target = h.at([3.3, 0.0]);
+    h.drag(on_left_ruler(&h, 200.0), target); // vertical guide at x ~ 3 (grid-rounded)
+    let gx = h.app.project.guides[0].mm;
+    // Draw a rect whose left edge starts a little to the side of the guide.
+    let (a, b) = (h.at([gx + 0.4, -10.0]), h.at([gx + 20.0, 10.0]));
+    h.key(Key::R);
+    h.drag(a, b);
+    let (x, ..) = rect_of(&h.app, 0);
+    assert!(
+        (x - gx).abs() < 1e-6,
+        "left edge {x} should sit on the guide at {gx}"
+    );
+}
+
+#[test]
+fn rulers_can_be_hidden_and_then_the_edge_is_ordinary_canvas() {
+    let mut h = Harness::new();
+    h.app.show_rulers = false;
+    h.frame(vec![]);
+    let target = h.at([0.0, 12.0]);
+    h.drag(on_top_ruler(&h, 200.0), target);
+    assert!(h.app.project.guides.is_empty(), "no ruler, no guide");
+}
+
+#[test]
+fn the_measure_tool_reports_distance_and_does_not_edit_the_project() {
+    let mut h = Harness::new();
+    let before = h.app.project.clone();
+    h.key(Key::M);
+    assert_eq!(h.app.tool, Tool::Measure);
+    let (a, b) = (h.at([0.0, 0.0]), h.at([30.0, 40.0]));
+    h.drag(a, b);
+    let (p, q) = h.app.measure.expect("a measurement was made");
+    let d = (q[0] - p[0]).hypot(q[1] - p[1]);
+    assert!((d - 50.0).abs() < 0.2, "{d}");
+    assert!(
+        h.app.tool_hint().unwrap().contains("50."),
+        "{:?}",
+        h.app.tool_hint()
+    );
+    assert_eq!(h.app.project, before);
+    assert!(!h.app.modified);
+    // Leaving the tool clears the reading.
+    h.key(Key::V);
+    assert!(h.app.measure.is_none());
+}
+
+#[test]
+fn a_click_with_the_measure_tool_leaves_nothing_behind() {
+    let mut h = Harness::new();
+    h.key(Key::M);
+    h.click(h.at([5.0, 5.0]));
+    assert!(h.app.measure.is_none());
+}

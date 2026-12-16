@@ -31,6 +31,8 @@ pub enum Tool {
     Ellipse,
     Polyline,
     Text,
+    /// Drag between two points to read their distance.
+    Measure,
 }
 
 /// An action that would discard unsaved changes, held until the user confirms.
@@ -59,6 +61,14 @@ pub enum Drag {
     /// Dragging a handle of the selected object; see `App::handle_drag`.
     Handle,
     Create {
+        start: [f64; 2],
+    },
+    /// Dragging guide `idx` of the project (a new one starts at the ruler).
+    Guide {
+        idx: usize,
+    },
+    /// Dragging out a measurement from `start`; see `App::measure`.
+    Measure {
         start: [f64; 2],
     },
     /// Dragging a selection box over empty canvas. `additive` (Shift) keeps the current selection.
@@ -127,6 +137,10 @@ pub struct App {
     pub tool: Tool,
     pub mode: ViewMode,
     pub show_grid: bool,
+    /// Rulers along the top and left of the canvas (guides are dragged out of them).
+    pub show_rulers: bool,
+    /// The last measurement made with the measure tool: its two end points, in mm.
+    pub measure: Option<([f64; 2], [f64; 2])>,
     pub view: View,
     pub need_fit: bool,
     pub drag: Drag,
@@ -182,6 +196,7 @@ pub fn blank_project() -> Project {
         name: String::new(),
         hoop: HoopSpec::default(),
         settings: Settings::default(),
+        guides: Vec::new(),
         objects: Vec::new(),
     }
 }
@@ -281,6 +296,8 @@ impl App {
             tool: Tool::Select,
             mode: args.mode.unwrap_or(ViewMode::Both),
             show_grid: true,
+            show_rulers: true,
+            measure: None,
             view: View::default(),
             need_fit: true,
             drag: Drag::None,
@@ -723,6 +740,7 @@ impl App {
                 (Key::E, Tool::Ellipse),
                 (Key::P, Tool::Polyline),
                 (Key::T, Tool::Text),
+                (Key::M, Tool::Measure),
             ]
             .into_iter()
             .find(|(k, _)| i.key_pressed(*k))
@@ -733,6 +751,7 @@ impl App {
         {
             self.tool = tool;
             self.pending.clear();
+            self.measure = None;
         }
         let (delete, escape, enter, home) = ctx.input(|i| {
             (

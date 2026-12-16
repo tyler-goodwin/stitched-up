@@ -17,8 +17,29 @@ pub struct Project {
     pub hoop: HoopSpec,
     #[serde(default)]
     pub settings: Settings,
+    /// Alignment guides for the editor. They never affect the stitches.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub guides: Vec<Guide>,
     /// Sewn in this order.
     pub objects: Vec<Object>,
+}
+
+/// A ruler guide: a straight line across the whole canvas that snapping can use.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Guide {
+    pub axis: GuideAxis,
+    /// Position in mm: `x` for a vertical guide, `y` for a horizontal one.
+    pub mm: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GuideAxis {
+    /// A vertical line at `x = mm`.
+    Vertical,
+    /// A horizontal line at `y = mm`.
+    Horizontal,
 }
 
 fn current_version() -> u32 {
@@ -847,6 +868,32 @@ there"
         assert!(Project::from_json(bad).is_err());
         let bad = r#"{"objects":[],"hoopp":"50x50"}"#;
         assert!(Project::from_json(bad).is_err());
+    }
+
+    #[test]
+    fn guides_round_trip_and_are_left_out_when_empty() {
+        let none = Project::from_json(r#"{"objects":[]}"#).unwrap();
+        assert!(none.guides.is_empty());
+        assert!(
+            !none.to_json().unwrap().contains("guides"),
+            "old files stay unchanged"
+        );
+        let p = Project::from_json(
+            r#"{"guides":[{"axis":"vertical","mm":12.5},{"axis":"horizontal","mm":-3}],"objects":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            p.guides[0],
+            Guide {
+                axis: GuideAxis::Vertical,
+                mm: 12.5
+            }
+        );
+        let back = Project::from_json(&p.to_json().unwrap()).unwrap();
+        assert_eq!(back, p);
+        assert!(
+            Project::from_json(r#"{"guides":[{"axis":"diagonal","mm":1}],"objects":[]}"#).is_err()
+        );
     }
 
     #[test]

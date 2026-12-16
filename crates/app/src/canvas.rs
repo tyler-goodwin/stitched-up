@@ -4,9 +4,9 @@ use crate::app::{App, Drag, Tool, ViewMode};
 use crate::edit;
 use eframe::egui::{
     self, Align2, Color32, FontId, PointerButton, Pos2, Rect, Sense, Shape, Stroke, StrokeKind,
-    Vec2, pos2,
+    Vec2, pos2, vec2,
 };
-use stitched_up_core::model::{Geometry, StitchSpec};
+use stitched_up_core::model::{Geometry, Guide, GuideAxis, StitchSpec};
 
 const OUTSIDE: Color32 = Color32::from_rgb(0xcf, 0xcc, 0xc4);
 const FABRIC: Color32 = Color32::from_rgb(0xf4, 0xf1, 0xea);
@@ -28,6 +28,31 @@ pub fn grid_step(zoom: f64) -> f64 {
         .into_iter()
         .find(|m| m * zoom >= 9.0)
         .unwrap_or(100.0)
+}
+
+/// Thickness of the rulers along the top and left edges of the canvas.
+const RULER_PX: f32 = 20.0;
+/// How close (screen px) the pointer must be to a guide to grab it or snap to it.
+const GUIDE_PX: f64 = 5.0;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RulerHit {
+    Top,
+    Left,
+    Corner,
+}
+
+/// Which ruler (if any) screen position `p` is on.
+pub fn ruler_hit(rect: Rect, p: Pos2) -> Option<RulerHit> {
+    if !rect.contains(p) {
+        return None;
+    }
+    match (p.y < rect.top() + RULER_PX, p.x < rect.left() + RULER_PX) {
+        (true, true) => Some(RulerHit::Corner),
+        (true, false) => Some(RulerHit::Top),
+        (false, true) => Some(RulerHit::Left),
+        _ => None,
+    }
 }
 
 fn world_at_view(view: crate::view::View, rect: Rect, p: Pos2) -> [f64; 2] {
@@ -89,7 +114,21 @@ impl App {
             let grabbed = (self.tool == Tool::Select)
                 .then(|| self.handle_at(rect, origin))
                 .flatten();
+            let ruler = self.show_rulers.then(|| ruler_hit(rect, origin)).flatten();
+            let guide = (self.tool == Tool::Select && ruler.is_none())
+                .then(|| edit::guide_near(&self.project.guides, w, GUIDE_PX / self.view.zoom))
+                .flatten();
             self.drag = match self.tool {
+                // Dragging out of a ruler makes a guide, whatever the tool.
+                _ if ruler.is_some() => self.begin_guide(ruler.unwrap(), w),
+                Tool::Select if grabbed.is_none() && guide.is_some() => Drag::Guide {
+                    idx: guide.unwrap(),
+                },
+                Tool::Measure => {
+                    let start = self.snapped(w, alt);
+                    self.measure = Some((start, start));
+                    Drag::Measure { start }
+                }
                 Tool::Select if grabbed.is_some() => {
                     let handle = grabbed.unwrap();
                     let original = self.selected_geometry().cloned();
@@ -123,9 +162,11 @@ impl App {
         let alt_now = ui.input(|i| i.modifiers.alt);
         self.alt_held = alt_now;
         let (snap_on, step) = (self.snap && !alt_now, grid_step(self.view.zoom));
+        let guides = self.project.guides.clone();
+        let guide_tol = GUIDE_PX / self.view.zoom;
         let snap_to = move |p: [f64; 2]| {
             if snap_on {
-                [(p[0] / step).round() * step, (p[1] / step).round() * step]
+                edit::snap_point(p, Some(step), &guides, guide_tol)
             } else {
                 p
             }
@@ -133,6 +174,28 @@ impl App {
         if response.dragged_by(PointerButton::Primary) {
             match self.drag {
                 Drag::Pan => self.view.pan_px(response.drag_delta()),
+                Drag::Guide { idx } => {
+                    if let Some(p) = response.interact_pointer_pos() {
+                        let w = world_at_view(self.view, rect, p);
+                        if let Some(g) = self.project.guides.get_mut(idx) {
+                            let v = match g.axis {
+                                GuideAxis::Vertical => w[0],
+                                GuideAxis::Horizontal => w[1],
+                            };
+                            g.mm = if snap_on {
+                                (v / step).round() * step
+                            } else {
+                                v
+                            };
+                        }
+                    }
+                }
+                Drag::Measure { start } => {
+                    if let Some(p) = response.interact_pointer_pos() {
+                        let end = snap_to(world_at_view(self.view, rect, p));
+                        self.measure = Some((start, end));
+                    }
+                }
                 Drag::Handle => {
                     if let (Some((handle, original)), Some(p), Some(i)) = (
                         self.handle_drag.clone(),
@@ -168,6 +231,20 @@ impl App {
         }
 
         if response.drag_stopped() {
+            if let Drag::Guide { idx } = self.drag {
+                // Let go over a ruler (or off the canvas) to throw the guide away.
+                let off = response.interact_pointer_pos().is_none_or(|p| {
+                    !rect.contains(p) || (self.show_rulers && ruler_hit(rect, p).is_some())
+                });
+                if off && idx < self.project.guides.len() {
+                    self.project.guides.remove(idx);
+                }
+            }
+            if let (Drag::Measure { start }, Some((_, end))) = (self.drag, self.measure)
+                && start == end
+            {
+                self.measure = None;
+            }
             if let (Drag::Create { start }, Some(end)) =
                 (self.drag, self.cursor_or_pointer(response, rect))
             {
@@ -185,6 +262,7 @@ impl App {
 
         if response.clicked_by(PointerButton::Primary)
             && let Some(p) = response.interact_pointer_pos()
+            && !(self.show_rulers && ruler_hit(rect, p).is_some())
         {
             let w = world_at(self, p);
             let ctrl = ui.input(|i| i.modifiers.command);
@@ -274,7 +352,32 @@ impl App {
             return p;
         }
         let step = grid_step(self.view.zoom);
-        [(p[0] / step).round() * step, (p[1] / step).round() * step]
+        edit::snap_point(
+            p,
+            Some(step),
+            &self.project.guides,
+            GUIDE_PX / self.view.zoom,
+        )
+    }
+
+    /// Start a guide at world point `w` from the given ruler: the top ruler makes a horizontal
+    /// guide, the left one a vertical guide. It follows the pointer until the drag ends.
+    fn begin_guide(&mut self, hit: RulerHit, w: [f64; 2]) -> Drag {
+        let guide = match hit {
+            RulerHit::Top => Guide {
+                axis: GuideAxis::Horizontal,
+                mm: w[1],
+            },
+            RulerHit::Left => Guide {
+                axis: GuideAxis::Vertical,
+                mm: w[0],
+            },
+            RulerHit::Corner => return Drag::None,
+        };
+        self.project.guides.push(guide);
+        Drag::Guide {
+            idx: self.project.guides.len() - 1,
+        }
     }
 
     fn selected_geometry(&self) -> Option<&Geometry> {
@@ -387,8 +490,11 @@ impl App {
         if self.mode != ViewMode::Design {
             self.paint_stitches(painter, rect);
         }
+        self.paint_guides(painter, rect);
         self.paint_selection(painter, rect);
         self.paint_creation(painter, rect);
+        self.paint_measure(painter, rect);
+        self.paint_rulers(painter, rect);
 
         if let Some(msg) = &self.preview.error {
             painter.text(
@@ -536,6 +642,127 @@ impl App {
             painter.rect_filled(r, 1.0, Color32::WHITE);
             painter.rect_stroke(r, 1.0, Stroke::new(1.5, ACCENT), StrokeKind::Middle);
         }
+    }
+
+    fn paint_guides(&self, painter: &egui::Painter, rect: Rect) {
+        let stroke = Stroke::new(1.0, Color32::from_rgb(0, 190, 200));
+        for g in &self.project.guides {
+            let seg = match g.axis {
+                GuideAxis::Vertical => {
+                    let x = self.view.to_screen(rect, [g.mm, 0.0]).x;
+                    [pos2(x, rect.top()), pos2(x, rect.bottom())]
+                }
+                GuideAxis::Horizontal => {
+                    let y = self.view.to_screen(rect, [0.0, g.mm]).y;
+                    [pos2(rect.left(), y), pos2(rect.right(), y)]
+                }
+            };
+            painter.line_segment(seg, stroke);
+        }
+    }
+
+    fn paint_measure(&self, painter: &egui::Painter, rect: Rect) {
+        let Some((a, b)) = self.measure else { return };
+        let (pa, pb) = (self.view.to_screen(rect, a), self.view.to_screen(rect, b));
+        let stroke = Stroke::new(1.5, Color32::from_rgb(255, 140, 0));
+        painter.line_segment([pa, pb], stroke);
+        painter.circle_filled(pa, 3.0, stroke.color);
+        painter.circle_filled(pb, 3.0, stroke.color);
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let text = format!("{:.2} mm  (dx {:.2}, dy {:.2})", dx.hypot(dy), dx, dy);
+        let mid = pos2((pa.x + pb.x) / 2.0, (pa.y + pb.y) / 2.0 - 10.0);
+        let galley = painter.layout_no_wrap(text, egui::FontId::proportional(12.0), Color32::WHITE);
+        let bg = Rect::from_center_size(mid, galley.size() + vec2(8.0, 4.0));
+        painter.rect_filled(bg, 3.0, Color32::from_rgba_unmultiplied(20, 20, 20, 220));
+        painter.galley(bg.center() - galley.size() / 2.0, galley, Color32::WHITE);
+    }
+
+    fn paint_rulers(&self, painter: &egui::Painter, rect: Rect) {
+        if !self.show_rulers {
+            return;
+        }
+        let v = self.view;
+        let (bg, fg) = (Color32::from_gray(34), Color32::from_gray(185));
+        let top = Rect::from_min_size(rect.min, vec2(rect.width(), RULER_PX));
+        let left = Rect::from_min_size(rect.min, vec2(RULER_PX, rect.height()));
+        painter.rect_filled(top, 0.0, bg);
+        painter.rect_filled(left, 0.0, bg);
+        let font = egui::FontId::proportional(9.0);
+        let tick = Stroke::new(1.0, fg);
+        let origin = Stroke::new(1.5, ACCENT);
+        let text = |mm: f64| {
+            if (mm - mm.round()).abs() < 1e-9 {
+                format!("{mm:.0}")
+            } else {
+                format!("{mm:.2}").trim_end_matches('0').to_string()
+            }
+        };
+        let (lo, hi) = v.visible(rect);
+        for t in crate::view::ruler_ticks(lo[0], hi[0], v.zoom) {
+            let x = v.to_screen(rect, [t.mm, 0.0]).x;
+            if x < rect.left() + RULER_PX || x > rect.right() {
+                continue;
+            }
+            let len = if t.labeled {
+                RULER_PX * 0.55
+            } else {
+                RULER_PX * 0.28
+            };
+            let stroke = if t.mm.abs() < 1e-9 { origin } else { tick };
+            let base = rect.top() + RULER_PX;
+            painter.line_segment([pos2(x, base), pos2(x, base - len)], stroke);
+            if t.labeled {
+                painter.text(
+                    pos2(x + 2.0, rect.top() + 1.0),
+                    egui::Align2::LEFT_TOP,
+                    text(t.mm),
+                    font.clone(),
+                    fg,
+                );
+            }
+        }
+        for t in crate::view::ruler_ticks(lo[1], hi[1], v.zoom) {
+            let y = v.to_screen(rect, [0.0, t.mm]).y;
+            if y < rect.top() + RULER_PX || y > rect.bottom() {
+                continue;
+            }
+            let len = if t.labeled {
+                RULER_PX * 0.55
+            } else {
+                RULER_PX * 0.28
+            };
+            let stroke = if t.mm.abs() < 1e-9 { origin } else { tick };
+            let base = rect.left() + RULER_PX;
+            painter.line_segment([pos2(base, y), pos2(base - len, y)], stroke);
+            if t.labeled {
+                painter.text(
+                    pos2(rect.left() + 1.0, y - 1.0),
+                    egui::Align2::LEFT_BOTTOM,
+                    text(t.mm),
+                    font.clone(),
+                    fg,
+                );
+            }
+        }
+        // Where the pointer is.
+        if let Some(c) = self.cursor {
+            let p = v.to_screen(rect, c);
+            let mark = Stroke::new(1.0, Color32::from_rgb(255, 90, 60));
+            if p.x > rect.left() + RULER_PX {
+                painter.line_segment([pos2(p.x, top.top()), pos2(p.x, top.bottom())], mark);
+            }
+            if p.y > rect.top() + RULER_PX {
+                painter.line_segment([pos2(left.left(), p.y), pos2(left.right(), p.y)], mark);
+            }
+        }
+        painter.rect_filled(
+            Rect::from_min_size(rect.min, vec2(RULER_PX, RULER_PX)),
+            0.0,
+            Color32::from_gray(24),
+        );
+        let edge = Stroke::new(1.0, Color32::from_gray(80));
+        painter.line_segment([top.left_bottom(), top.right_bottom()], edge);
+        painter.line_segment([left.right_top(), left.right_bottom()], edge);
     }
 
     fn paint_creation(&self, painter: &egui::Painter, rect: Rect) {
