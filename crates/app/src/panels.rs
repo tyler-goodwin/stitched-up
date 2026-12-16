@@ -151,6 +151,27 @@ impl App {
                             }
                         }
                     });
+                    let grouped = self
+                        .all_selected()
+                        .iter()
+                        .any(|&i| self.project.objects[i].group.is_some());
+                    if ui
+                        .add_enabled(
+                            self.all_selected().len() >= 2,
+                            egui::Button::new("Group   Ctrl+G"),
+                        )
+                        .clicked()
+                    {
+                        self.group_selected();
+                        ui.close();
+                    }
+                    if ui
+                        .add_enabled(grouped, egui::Button::new("Ungroup   Ctrl+Shift+G"))
+                        .clicked()
+                    {
+                        self.ungroup_selected();
+                        ui.close();
+                    }
                     ui.add_enabled_ui(self.all_selected().len() >= 2, |ui| {
                         ui.menu_button("Align and distribute", |ui| {
                             for (label, how) in ARRANGE {
@@ -403,7 +424,10 @@ impl App {
                         for i in 0..self.project.objects.len() {
                             let obj = &self.project.objects[i];
                             let swatch = thread_color(obj.color.resolve().unwrap_or(1));
-                            let label = format!("{}. {}", i + 1, edit::label(obj));
+                            let mut label = format!("{}. {}", i + 1, edit::label(obj));
+                            if let Some(g) = obj.group {
+                                label.push_str(&format!("  [group {g}]"));
+                            }
                             ui.horizontal(|ui| {
                                 let (r, _) =
                                     ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());

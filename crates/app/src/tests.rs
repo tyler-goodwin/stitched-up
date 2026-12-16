@@ -1496,6 +1496,7 @@ fn concave_and_compound_fills_get_canvas_triangles_but_plain_rects_do_not() {
     let mut h = Harness::new();
     let obj = |geometry| Object {
         id: None,
+        group: None,
         geometry,
         stitch: crate::edit::default_fill(),
         color: ColorSpec::Jef { jef: 1 },
@@ -1655,4 +1656,119 @@ fn drawing_snaps_new_corners_to_existing_objects() {
     h.drag(h.at([20.4, 30.0]), h.at([40.0, 50.0]));
     let (x, ..) = rect_of(&h.app, 1);
     assert!((x - 20.0).abs() < 1e-3, "new rect starts at {x}");
+}
+
+// ---- groups --------------------------------------------------------------------------------
+
+fn groups_of(app: &App) -> Vec<Option<u32>> {
+    app.project.objects.iter().map(|o| o.group).collect()
+}
+
+#[test]
+fn ctrl_g_groups_the_selection_and_clicking_a_member_selects_them_all() {
+    let mut h = Harness::new();
+    three_rects(&mut h); // left edges -40, -10, 20
+    h.app.select_set(vec![0, 2]);
+    h.chord(Key::G, Modifiers::COMMAND);
+    assert_eq!(groups_of(&h.app), vec![Some(1), None, Some(1)]);
+    assert!(h.app.modified);
+    // Clicking one member (or its list row) selects both; the middle one is not involved.
+    h.click(h.at([-35.0, -5.0]));
+    assert_eq!(h.app.all_selected(), vec![0, 2]);
+    h.click(h.at([-5.0, -5.0]));
+    assert_eq!(h.app.all_selected(), vec![1]);
+    h.click(h.app.list_rows[2].center());
+    assert_eq!(h.app.all_selected(), vec![0, 2]);
+    // A box that touches one member picks up the whole group.
+    h.app.select_set(vec![]);
+    h.drag(h.at([-50.0, -20.0]), h.at([-35.0, -2.0]));
+    assert_eq!(h.app.all_selected(), vec![0, 2]);
+    // Grouping fewer than two objects does nothing.
+    h.app.select_set(vec![1]);
+    h.chord(Key::G, Modifiers::COMMAND);
+    assert_eq!(groups_of(&h.app), vec![Some(1), None, Some(1)]);
+}
+
+#[test]
+fn a_group_moves_together_and_shift_click_toggles_it_whole() {
+    let mut h = Harness::new();
+    three_rects(&mut h);
+    h.app.select_set(vec![0, 1]);
+    h.chord(Key::G, Modifiers::COMMAND);
+    h.click(h.at([25.0, -5.0])); // the loose third object
+    assert_eq!(h.app.all_selected(), vec![2]);
+    h.shift_click(h.at([-35.0, -5.0])); // adds the whole group
+    assert_eq!(h.app.all_selected(), vec![0, 1, 2]);
+    h.shift_click(h.at([-5.0, -5.0])); // removes the whole group again
+    assert_eq!(h.app.all_selected(), vec![2]);
+    // Dragging one member moves the other.
+    let before = (rect_of(&h.app, 0).0, rect_of(&h.app, 1).0);
+    h.drag(h.at([-35.0, -5.0]), h.at([-35.0, 15.0]));
+    let after = (rect_of(&h.app, 0), rect_of(&h.app, 1));
+    assert!(after.0.1 > 0.0, "the dragged member moved down");
+    assert_eq!((after.0.0, after.1.0), before, "x unchanged, only y moved");
+    assert!(after.1.1 > 0.0, "the other member moved too");
+}
+
+#[test]
+fn ungrouping_frees_the_objects_and_survives_a_save() {
+    let mut h = Harness::new();
+    three_rects(&mut h);
+    h.app.select_set(vec![0, 1, 2]);
+    h.chord(Key::G, Modifiers::COMMAND);
+    let json = h.app.project.to_json().unwrap();
+    assert!(
+        json.contains("\"group\": 1") || json.contains("\"group\":1"),
+        "{json}"
+    );
+    let back = stitched_up_core::Project::from_json(&json).unwrap();
+    assert_eq!(
+        back.objects.iter().filter(|o| o.group == Some(1)).count(),
+        3
+    );
+    h.chord(Key::G, Modifiers::COMMAND | Modifiers::SHIFT);
+    assert_eq!(groups_of(&h.app), vec![None, None, None]);
+    assert!(
+        !h.app.project.to_json().unwrap().contains("group"),
+        "no leftovers in the file"
+    );
+    h.click(h.at([-35.0, -5.0]));
+    assert_eq!(
+        h.app.all_selected(),
+        vec![0],
+        "now a lone click selects one object"
+    );
+}
+
+#[test]
+fn copies_of_a_group_form_a_new_group() {
+    let mut h = Harness::new();
+    three_rects(&mut h);
+    h.app.select_set(vec![0, 1]);
+    h.chord(Key::G, Modifiers::COMMAND);
+    h.chord(Key::C, Modifiers::COMMAND);
+    h.chord(Key::V, Modifiers::COMMAND);
+    // Original group 1 on objects 0 and 1; the pasted pair is a different group.
+    let g = groups_of(&h.app);
+    assert_eq!(g[0], Some(1));
+    assert_eq!(g[1], Some(1));
+    assert_eq!(g[2], None);
+    assert!(g[3].is_some() && g[3] == g[4] && g[3] != Some(1), "{g:?}");
+    assert_eq!(h.app.all_selected(), vec![3, 4]);
+    // Duplicate works the same way.
+    h.app.duplicate_selected();
+    let g = groups_of(&h.app);
+    assert!(g[5].is_some() && g[5] == g[6] && g[5] != g[3], "{g:?}");
+}
+
+#[test]
+fn deleting_a_group_deletes_every_member() {
+    let mut h = Harness::new();
+    three_rects(&mut h);
+    h.app.select_set(vec![0, 2]);
+    h.chord(Key::G, Modifiers::COMMAND);
+    h.click(h.at([-35.0, -5.0]));
+    h.key(Key::Delete);
+    assert_eq!(h.app.project.objects.len(), 1);
+    assert_eq!(left_edges(&h.app), vec![-10]);
 }

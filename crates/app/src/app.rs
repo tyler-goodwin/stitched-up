@@ -738,6 +738,18 @@ impl App {
         if ctx.egui_wants_keyboard_input() {
             return;
         }
+        let (ungroup, group) = ctx.input_mut(|i| {
+            // The more specific chord first, since Ctrl+G also matches a held Shift.
+            (
+                i.consume_shortcut(&cmd_shift(Key::G)),
+                i.consume_shortcut(&cmd(Key::G)),
+            )
+        });
+        if ungroup {
+            self.ungroup_selected();
+        } else if group {
+            self.group_selected();
+        }
         let (copy, cut, paste, select_all, rotate) = ctx.input_mut(|i| {
             let has = |i: &egui::InputState, f: fn(&egui::Event) -> bool| i.events.iter().any(f);
             let (ec, ex, ep) = (
@@ -837,29 +849,33 @@ impl App {
 
     /// Select just `i` (or nothing).
     pub fn select_only(&mut self, i: Option<usize>) {
-        self.selected = i;
-        self.extra.clear();
+        match i {
+            Some(i) => self.select_set(vec![i]),
+            None => {
+                self.selected = None;
+                self.extra.clear();
+            }
+        }
     }
 
     /// Shift/Ctrl-click: add `i` to the selection, or remove it if already there.
     pub fn toggle_selected(&mut self, i: usize) {
+        // A grouped object brings its whole group in or out.
+        let members = edit::expand_groups(&self.project, &[i]);
         let mut all = self.all_selected();
-        match all.iter().position(|&k| k == i) {
-            Some(at) => {
-                all.remove(at);
-            }
-            None => all.push(i),
+        if all.contains(&i) {
+            all.retain(|k| !members.contains(k));
+        } else {
+            all.extend(members);
         }
-        self.selected = all.pop();
-        self.extra = all.into_iter().collect();
+        self.select_set(all);
     }
 
     /// Select exactly these objects (the last becomes the primary one).
     pub fn select_set(&mut self, mut indices: Vec<usize>) {
         let n = self.project.objects.len();
         indices.retain(|&i| i < n);
-        indices.sort_unstable();
-        indices.dedup();
+        let mut indices = edit::expand_groups(&self.project, &indices);
         self.selected = indices.pop();
         self.extra = indices.into_iter().collect();
     }
@@ -878,6 +894,25 @@ impl App {
         self.select_only(None);
     }
 
+    /// Make the selected objects (two or more) one group, which then selects and moves together.
+    pub fn group_selected(&mut self) {
+        let all = self.all_selected();
+        if all.len() < 2 {
+            return;
+        }
+        let id = edit::fresh_group(&self.project);
+        for i in all {
+            self.project.objects[i].group = Some(id);
+        }
+    }
+
+    /// Dissolve the groups of the selected objects (the objects stay as they are).
+    pub fn ungroup_selected(&mut self) {
+        for i in self.all_selected() {
+            self.project.objects[i].group = None;
+        }
+    }
+
     pub fn duplicate_selected(&mut self) {
         let all = self.all_selected();
         match all.as_slice() {
@@ -886,6 +921,7 @@ impl App {
                 let mut copy = self.project.objects[i].clone();
                 copy.geometry.translate(5.0, 5.0);
                 copy.id = None;
+                copy.group = None;
                 self.project.objects.insert(i + 1, copy);
                 self.select_only(Some(i + 1));
             }
@@ -966,9 +1002,22 @@ impl App {
     /// Append `objects` (shifted by `offset` mm each way, ids cleared) and select them all.
     fn add_objects(&mut self, objects: Vec<stitched_up_core::model::Object>, offset: f64) {
         let first = self.project.objects.len();
+        // Copies of a group form a new group of their own, not part of the original.
+        let mut renamed: Vec<(u32, u32)> = Vec::new();
         for mut o in objects {
             o.geometry.translate(offset, offset);
             o.id = None;
+            if let Some(g) = o.group {
+                let new = match renamed.iter().find(|(old, _)| *old == g) {
+                    Some(&(_, new)) => new,
+                    None => {
+                        let new = edit::fresh_group(&self.project);
+                        renamed.push((g, new));
+                        new
+                    }
+                };
+                o.group = Some(new);
+            }
             self.project.objects.push(o);
         }
         let n = self.project.objects.len();

@@ -47,6 +47,33 @@ pub fn point_in_rings(p: [f64; 2], rings: &[Vec<[f64; 2]>]) -> bool {
     rings.iter().filter(|r| point_in_polygon(p, r)).count() % 2 == 1
 }
 
+/// `indices` plus every object that shares a group with one of them (sorted, no duplicates).
+pub fn expand_groups(project: &Project, indices: &[usize]) -> Vec<usize> {
+    let groups: Vec<u32> = indices
+        .iter()
+        .filter_map(|&i| project.objects.get(i)?.group)
+        .collect();
+    let mut out: Vec<usize> = project
+        .objects
+        .iter()
+        .enumerate()
+        .filter(|(i, o)| indices.contains(i) || o.group.is_some_and(|g| groups.contains(&g)))
+        .map(|(i, _)| i)
+        .collect();
+    out.dedup();
+    out
+}
+
+/// The smallest group number not used by any object.
+pub fn fresh_group(project: &Project) -> u32 {
+    project
+        .objects
+        .iter()
+        .filter_map(|o| o.group)
+        .max()
+        .map_or(1, |m| m + 1)
+}
+
 /// Everything a drag can snap to besides the grid: the project's guides, plus the left, center and
 /// right (and top, middle, bottom) lines of every object not in `exclude`.
 pub fn snap_targets(project: &Project, exclude: &[usize]) -> Vec<Guide> {
@@ -652,6 +679,7 @@ pub fn new_object(geometry: Geometry, jef_color: u8) -> Object {
     };
     Object {
         id: None,
+        group: None,
         geometry,
         stitch,
         color: ColorSpec::Jef { jef: jef_color },
@@ -819,6 +847,7 @@ mod tests {
         let project = Project {
             objects: vec![Object {
                 id: None,
+                group: None,
                 geometry: donut(),
                 stitch: default_fill(),
                 color: ColorSpec::Jef { jef: 1 },
@@ -840,6 +869,7 @@ mod tests {
         for i in 0..n {
             p.objects.push(Object {
                 id: Some(format!("o{i}")),
+                group: None,
                 geometry: Geometry::Rect {
                     x: 0.0,
                     y: 0.0,
@@ -862,6 +892,7 @@ mod tests {
         for (k, &(x, y, w, h)) in xs.iter().enumerate() {
             p.objects.push(Object {
                 id: Some(format!("o{k}")),
+                group: None,
                 geometry: Geometry::Rect {
                     x,
                     y,
@@ -877,6 +908,24 @@ mod tests {
 
     fn bounds_of(p: &Project, i: usize) -> ([f64; 2], [f64; 2]) {
         p.objects[i].geometry.bounds().unwrap()
+    }
+
+    #[test]
+    fn groups_expand_a_selection_to_every_member() {
+        let mut p = numbered(5);
+        p.objects[1].group = Some(3);
+        p.objects[3].group = Some(3);
+        p.objects[4].group = Some(7);
+        assert_eq!(
+            expand_groups(&p, &[0]),
+            vec![0],
+            "an ungrouped object stays alone"
+        );
+        assert_eq!(expand_groups(&p, &[1]), vec![1, 3]);
+        assert_eq!(expand_groups(&p, &[3, 0]), vec![0, 1, 3]);
+        assert_eq!(expand_groups(&p, &[1, 4]), vec![1, 3, 4]);
+        assert_eq!(fresh_group(&p), 8);
+        assert_eq!(fresh_group(&numbered(2)), 1);
     }
 
     #[test]

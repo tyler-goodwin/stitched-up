@@ -152,6 +152,10 @@ impl Default for Settings {
 pub struct Object {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+    /// Objects with the same group number select, move and copy together in the editor. It does
+    /// not affect stitching or sewing order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<u32>,
     pub geometry: Geometry,
     pub stitch: StitchSpec,
     pub color: ColorSpec,

@@ -116,8 +116,9 @@ JEF export, and asks before discarding unsaved changes. Missing:
   what it touches (Shift adds; Space+drag pans). Missing: rotating a multi-selection by dragging (resizing works through the group box; text scales uniformly),
   (View > Snap snaps drawing, moving, resizing and polyline points to the visible grid, ruler
   guides and other objects' edges and centers; Alt bypasses it; there is no distance or
-  equal-spacing snapping), persistent groups,
-  and aligning/distributing relative to the hoop (selections align to each other). Guides are straight horizontal/vertical lines only (no
+  equal-spacing snapping) and aligning/distributing relative to the hoop (selections align to
+  each other). Groups (Ctrl+G) are flat: no nesting, and a member can't be edited alone until
+  the group is dissolved. Guides are straight horizontal/vertical lines only (no
   angled guides, no numeric entry), and the measure tool is not kept in the project.
 - **Stitch preview performance.** Stitches are drawn as immediate-mode lines with only
   bounding-box culling, and the project is recompiled synchronously on every change (including

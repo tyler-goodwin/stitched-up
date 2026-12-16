@@ -1022,6 +1022,7 @@ fn shape(cx: &mut Ctx, node: Node, tag: &str, ctm: &Affine, style: &Style) {
         if let Some(geometry) = simple {
             cx.objects.push(Object {
                 id: first_id.take(),
+                group: None,
                 geometry,
                 stitch: crate_default_fill(),
                 color: ColorSpec::Hex(style.fill.clone().unwrap()),
@@ -1061,6 +1062,7 @@ fn shape(cx: &mut Ctx, node: Node, tag: &str, ctm: &Affine, style: &Style) {
         if let Some(geometry) = geometry {
             cx.objects.push(Object {
                 id: first_id.take(),
+                group: None,
                 geometry,
                 stitch: crate_default_fill(),
                 color: ColorSpec::Hex(color.clone()),
@@ -1073,6 +1075,7 @@ fn shape(cx: &mut Ctx, node: Node, tag: &str, ctm: &Affine, style: &Style) {
             let stitch = stroke_stitch(width_mm);
             cx.objects.push(Object {
                 id: None,
+                group: None,
                 geometry: Geometry::Polyline {
                     points: s.pts.clone(),
                     closed: s.closed,
@@ -1098,6 +1101,7 @@ fn stroke_simple(cx: &mut Ctx, node: &Node, tag: &str, ctm: &Affine, style: &Sty
     {
         cx.objects.push(Object {
             id: None,
+            group: None,
             geometry: Geometry::Polyline {
                 points: s.pts,
                 closed: s.closed,
