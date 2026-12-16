@@ -1,0 +1,4 @@
+/target
+*.jef
+*.svg
+!examples/*.svg

@@ -1,0 +1,9 @@
+[package]
+name = "jef"
+description = "Reader and writer for Janome JEF embroidery files"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+thiserror = "2"

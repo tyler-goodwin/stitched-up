@@ -1,0 +1,435 @@
+//! Turns shapes plus stitch settings into stitch runs, in millimetres.
+//!
+//! A *run* is a sequence of points sewn one after another with no jump in
+//! between. Everything here is geometry; rounding to machine units and jump
+//! handling happen in [`crate::compile`].
+
+use crate::Error;
+use crate::model::{Geometry, Project, StitchSpec};
+
+pub type Pt = [f64; 2];
+
+/// Consecutive objects of the same color share a block (no color change between them).
+#[derive(Debug, Clone)]
+pub struct Block {
+    pub color: u8,
+    pub runs: Vec<Vec<Pt>>,
+}
+
+struct Ring {
+    pts: Vec<Pt>,
+    closed: bool,
+}
+
+fn invalid<T>(index: usize, msg: impl std::fmt::Display) -> Result<T, Error> {
+    Err(Error::Invalid(format!("object {index}: {msg}")))
+}
+
+/// Generate the stitch runs for every object, grouped into color blocks.
+pub fn plan(project: &Project) -> Result<Vec<Block>, Error> {
+    let max_stitch = project.settings.max_stitch_mm;
+    if !(max_stitch > 0.5) {
+        return Err(Error::Invalid(
+            "settings.max_stitch_mm must be greater than 0.5".into(),
+        ));
+    }
+    let mut blocks: Vec<Block> = Vec::new();
+    for (i, obj) in project.objects.iter().enumerate() {
+        let color = obj
+            .color
+            .resolve()
+            .map_err(|e| Error::Invalid(format!("object {i}: {e}")))?;
+        let rings = rings(i, &obj.geometry)?;
+        let runs: Vec<Vec<Pt>> = match obj.stitch {
+            StitchSpec::Running { length_mm } => {
+                if !(length_mm > 0.0) {
+                    return invalid(i, "running length_mm must be positive");
+                }
+                rings.iter().map(|r| running(r, length_mm)).collect()
+            }
+            StitchSpec::Satin {
+                width_mm,
+                density_mm,
+            } => {
+                if !(width_mm > 0.0) || !(density_mm > 0.0) {
+                    return invalid(i, "satin width_mm and density_mm must be positive");
+                }
+                rings
+                    .iter()
+                    .map(|r| satin(r, width_mm, density_mm))
+                    .collect()
+            }
+            StitchSpec::Fill {
+                density_mm,
+                angle_deg,
+                stitch_length_mm,
+            } => {
+                if !(density_mm > 0.0) || !(stitch_length_mm > 0.0) || !angle_deg.is_finite() {
+                    return invalid(i, "fill density_mm and stitch_length_mm must be positive");
+                }
+                if rings.iter().any(|r| r.pts.len() < 3) {
+                    return invalid(i, "a fill needs at least 3 points per outline");
+                }
+                fill(&rings, density_mm, angle_deg, stitch_length_mm)
+            }
+        };
+        let runs = runs
+            .into_iter()
+            .map(|r| subdivide(&r, max_stitch))
+            .filter(|r| !r.is_empty());
+        match blocks.last_mut() {
+            Some(b) if b.color == color => b.runs.extend(runs),
+            _ => blocks.push(Block {
+                color,
+                runs: runs.collect(),
+            }),
+        }
+    }
+    Ok(blocks)
+}
+
+fn rings(index: usize, g: &Geometry) -> Result<Vec<Ring>, Error> {
+    let finite = |vals: &[f64]| vals.iter().all(|v| v.is_finite());
+    match g {
+        Geometry::Polyline { points, closed } => {
+            if points.len() < 2 {
+                return invalid(index, "a polyline needs at least 2 points");
+            }
+            if !points.iter().all(|p| finite(p)) {
+                return invalid(index, "polyline has a non-finite coordinate");
+            }
+            Ok(vec![Ring {
+                pts: points.clone(),
+                closed: *closed,
+            }])
+        }
+        &Geometry::Rect {
+            x,
+            y,
+            width,
+            height,
+        } => {
+            if !finite(&[x, y, width, height]) || !(width > 0.0) || !(height > 0.0) {
+                return invalid(index, "rect needs a positive width and height");
+            }
+            let pts = vec![
+                [x, y],
+                [x + width, y],
+                [x + width, y + height],
+                [x, y + height],
+            ];
+            Ok(vec![Ring { pts, closed: true }])
+        }
+        &Geometry::Ellipse { cx, cy, rx, ry } => {
+            if !finite(&[cx, cy, rx, ry]) || !(rx > 0.0) || !(ry > 0.0) {
+                return invalid(index, "ellipse needs positive radii");
+            }
+            // Roughly one vertex per millimetre of circumference, which keeps the
+            // flattening error well under a tenth of a millimetre for typical sizes.
+            let n = ((std::f64::consts::TAU * rx.max(ry)).ceil() as usize).clamp(24, 720);
+            let pts = (0..n)
+                .map(|k| {
+                    let t = std::f64::consts::TAU * k as f64 / n as f64;
+                    [cx + rx * t.cos(), cy + ry * t.sin()]
+                })
+                .collect();
+            Ok(vec![Ring { pts, closed: true }])
+        }
+    }
+}
+
+fn dist(a: Pt, b: Pt) -> f64 {
+    (b[0] - a[0]).hypot(b[1] - a[1])
+}
+
+/// Insert points so no segment is longer than `max`; original points are kept.
+pub(crate) fn subdivide(pts: &[Pt], max: f64) -> Vec<Pt> {
+    let Some(&first) = pts.first() else {
+        return Vec::new();
+    };
+    let mut out = vec![first];
+    for w in pts.windows(2) {
+        let n = (dist(w[0], w[1]) / max).ceil().max(1.0) as usize;
+        for k in 1..=n {
+            let t = k as f64 / n as f64;
+            out.push([
+                w[0][0] + (w[1][0] - w[0][0]) * t,
+                w[0][1] + (w[1][1] - w[0][1]) * t,
+            ]);
+        }
+    }
+    out
+}
+
+fn running(r: &Ring, length: f64) -> Vec<Pt> {
+    let mut pts = r.pts.clone();
+    if r.closed {
+        pts.push(pts[0]);
+    }
+    subdivide(&pts, length)
+}
+
+/// Points along a path every `step` mm (plus the end), each with the unit
+/// tangent of the segment it lies on.
+fn sample(pts: &[Pt], step: f64) -> Vec<(Pt, Pt)> {
+    let mut out: Vec<(Pt, Pt)> = Vec::new();
+    let mut next = 0.0; // distance into the current segment of the next sample
+    for w in pts.windows(2) {
+        let len = dist(w[0], w[1]);
+        if len < 1e-9 {
+            continue;
+        }
+        let dir = [(w[1][0] - w[0][0]) / len, (w[1][1] - w[0][1]) / len];
+        while next <= len + 1e-9 {
+            out.push(([w[0][0] + dir[0] * next, w[0][1] + dir[1] * next], dir));
+            next += step;
+        }
+        next -= len;
+        // Make sure the very end of the path is sewn.
+        if std::ptr::eq(w.as_ptr(), pts[pts.len() - 2..].as_ptr()) && step - next > 0.25 * step {
+            out.push((w[1], dir));
+        }
+    }
+    out
+}
+
+/// A zig-zag across the path: alternate sides at half the density spacing, so
+/// needle holes on each side end up `density` apart.
+fn satin(r: &Ring, width: f64, density: f64) -> Vec<Pt> {
+    let mut pts = r.pts.clone();
+    if r.closed {
+        pts.push(pts[0]);
+    }
+    sample(&pts, density / 2.0)
+        .iter()
+        .enumerate()
+        .map(|(i, &(p, t))| {
+            let side = if i % 2 == 0 { 0.5 } else { -0.5 } * width;
+            [p[0] - t[1] * side, p[1] + t[0] * side]
+        })
+        .collect()
+}
+
+#[derive(Clone, Copy)]
+struct Interval {
+    a: f64,
+    b: f64,
+    used: bool,
+}
+
+struct Row {
+    y: f64,
+    /// Row number, used to stagger stitch positions between neighbouring rows.
+    k: usize,
+    ivs: Vec<Interval>,
+}
+
+fn rot(p: Pt, t: f64) -> Pt {
+    let (s, c) = t.sin_cos();
+    [p[0] * c - p[1] * s, p[0] * s + p[1] * c]
+}
+
+/// Tatami-style fill. Works in a frame rotated so rows are horizontal, finds
+/// the inside of the shape on each row (even-odd, so holes work), then chains
+/// overlapping intervals of neighbouring rows into serpentine runs. Rows that
+/// cannot be chained (concave shapes) start a new run, which becomes a jump.
+fn fill(rings: &[Ring], density: f64, angle_deg: f64, stitch_len: f64) -> Vec<Vec<Pt>> {
+    let angle = angle_deg.to_radians();
+    let polys: Vec<Vec<Pt>> = rings
+        .iter()
+        .map(|r| r.pts.iter().map(|&p| rot(p, -angle)).collect())
+        .collect();
+    let (mut ymin, mut ymax) = (f64::INFINITY, f64::NEG_INFINITY);
+    for p in polys.iter().flatten() {
+        ymin = ymin.min(p[1]);
+        ymax = ymax.max(p[1]);
+    }
+
+    let mut rows: Vec<Row> = Vec::new();
+    loop {
+        let k = rows.len();
+        let y = ymin + density * (k as f64 + 0.5);
+        if y >= ymax {
+            break;
+        }
+        let mut xs = Vec::new();
+        for poly in &polys {
+            for i in 0..poly.len() {
+                let (p, q) = (poly[i], poly[(i + 1) % poly.len()]);
+                // Half-open rule so a vertex exactly on the row is counted once.
+                if (p[1] <= y && q[1] > y) || (q[1] <= y && p[1] > y) {
+                    xs.push(p[0] + (y - p[1]) * (q[0] - p[0]) / (q[1] - p[1]));
+                }
+            }
+        }
+        xs.sort_by(f64::total_cmp);
+        let ivs = xs
+            .chunks_exact(2)
+            .filter(|c| c[1] - c[0] > 0.05)
+            .map(|c| Interval {
+                a: c[0],
+                b: c[1],
+                used: false,
+            })
+            .collect();
+        rows.push(Row { y, k, ivs });
+    }
+
+    let mut runs: Vec<Vec<Pt>> = Vec::new();
+    for r0 in 0..rows.len() {
+        for i0 in 0..rows[r0].ivs.len() {
+            if rows[r0].ivs[i0].used {
+                continue;
+            }
+            rows[r0].ivs[i0].used = true;
+            let Interval { a, b, .. } = rows[r0].ivs[i0];
+            let mut run = Vec::new();
+            push_interval(&mut run, rows[r0].y, rows[r0].k, a, b, true, stitch_len);
+            let (mut ca, mut cb, mut end_x, mut r) = (a, b, b, r0);
+            while r + 1 < rows.len() {
+                // Next row's unused interval that overlaps this one, nearest to where we are.
+                let best = rows[r + 1]
+                    .ivs
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, iv)| !iv.used && ca.max(iv.a) < cb.min(iv.b))
+                    .map(|(j, iv)| (j, (iv.a - end_x).abs().min((iv.b - end_x).abs())))
+                    .min_by(|x, y| x.1.total_cmp(&y.1));
+                let Some((j, _)) = best else { break };
+                rows[r + 1].ivs[j].used = true;
+                let Interval { a, b, .. } = rows[r + 1].ivs[j];
+                let ltr = (a - end_x).abs() <= (b - end_x).abs();
+                push_interval(
+                    &mut run,
+                    rows[r + 1].y,
+                    rows[r + 1].k,
+                    a,
+                    b,
+                    ltr,
+                    stitch_len,
+                );
+                (ca, cb, end_x, r) = (a, b, if ltr { b } else { a }, r + 1);
+            }
+            runs.push(run);
+        }
+    }
+    for p in runs.iter_mut().flatten() {
+        *p = rot(*p, angle);
+    }
+    runs
+}
+
+/// Stitch points across one interval of a row, in the given direction. Interior
+/// needle drops sit on a grid shifted by a third of the stitch length per row,
+/// so holes in adjacent rows don't line up into visible ridges.
+fn push_interval(out: &mut Vec<Pt>, y: f64, k: usize, a: f64, b: f64, ltr: bool, len: f64) {
+    const MIN_GAP: f64 = 0.3; // don't drop a needle this close to an interval end
+    let phase = (k % 3) as f64 / 3.0 * len;
+    let first = ((a - phase) / len).ceil() as i64;
+    let last = ((b - phase) / len).floor() as i64;
+    let mut xs = vec![a];
+    xs.extend(
+        (first..=last)
+            .map(|j| phase + j as f64 * len)
+            .filter(|&x| x > a + MIN_GAP && x < b - MIN_GAP),
+    );
+    xs.push(b);
+    if !ltr {
+        xs.reverse();
+    }
+    out.extend(xs.into_iter().map(|x| [x, y]));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(x: f64, y: f64, w: f64, h: f64) -> Ring {
+        Ring {
+            pts: vec![[x, y], [x + w, y], [x + w, y + h], [x, y + h]],
+            closed: true,
+        }
+    }
+
+    fn inside(p: Pt, r: &Ring) -> bool {
+        let (xs, ys): (Vec<f64>, Vec<f64>) = r.pts.iter().map(|p| (p[0], p[1])).unzip();
+        p[0] > xs.iter().cloned().fold(f64::INFINITY, f64::min)
+            && p[0] < xs.iter().cloned().fold(f64::NEG_INFINITY, f64::max)
+            && p[1] > ys.iter().cloned().fold(f64::INFINITY, f64::min)
+            && p[1] < ys.iter().cloned().fold(f64::NEG_INFINITY, f64::max)
+    }
+
+    #[test]
+    fn rect_fill_is_one_serpentine_run_within_bounds() {
+        let runs = fill(&[rect(0.0, 0.0, 20.0, 10.0)], 0.4, 0.0, 3.5);
+        assert_eq!(runs.len(), 1, "a convex shape should be a single run");
+        let rows = (10.0f64 / 0.4).floor() as usize;
+        assert!(runs[0].len() >= rows * 2);
+        for p in &runs[0] {
+            assert!(
+                p[0] >= -1e-9 && p[0] <= 20.0 + 1e-9 && p[1] > 0.0 && p[1] < 10.0,
+                "{p:?}"
+            );
+        }
+        // Rows alternate direction.
+        assert_eq!(runs[0][0][0], 0.0);
+        let first_row_end = runs[0].iter().position(|p| p[1] > runs[0][0][1]).unwrap();
+        assert_eq!(runs[0][first_row_end - 1][0], 20.0);
+        assert_eq!(runs[0][first_row_end][0], 20.0);
+    }
+
+    #[test]
+    fn rotated_fill_stays_inside_the_shape() {
+        let runs = fill(&[rect(0.0, 0.0, 20.0, 10.0)], 0.5, 30.0, 3.0);
+        for p in runs.iter().flatten() {
+            assert!(
+                p[0] >= -1e-6 && p[0] <= 20.0 + 1e-6 && p[1] >= -1e-6 && p[1] <= 10.0 + 1e-6,
+                "{p:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn holes_are_not_sewn_across() {
+        let outer = rect(0.0, 0.0, 30.0, 30.0);
+        let hole = rect(10.0, 10.0, 10.0, 10.0);
+        let runs = fill(&[outer, rect(10.0, 10.0, 10.0, 10.0)], 0.5, 0.0, 3.0);
+        assert!(
+            runs.len() > 1,
+            "rows split by the hole should not all chain"
+        );
+        for run in &runs {
+            for w in run.windows(2) {
+                let mid = [(w[0][0] + w[1][0]) / 2.0, (w[0][1] + w[1][1]) / 2.0];
+                assert!(!inside(mid, &hole), "stitch {w:?} crosses the hole");
+            }
+        }
+    }
+
+    #[test]
+    fn no_stitch_exceeds_max_length() {
+        let pts = subdivide(&[[0.0, 0.0], [10.0, 0.0], [10.0, 7.0]], 2.5);
+        assert!(pts.windows(2).all(|w| dist(w[0], w[1]) <= 2.5 + 1e-9));
+        assert_eq!(pts.first(), Some(&[0.0, 0.0]));
+        assert_eq!(pts.last(), Some(&[10.0, 7.0]));
+        assert!(pts.contains(&[10.0, 0.0]), "corners must be kept");
+    }
+
+    #[test]
+    fn satin_zigzags_across_the_path() {
+        let line = Ring {
+            pts: vec![[0.0, 0.0], [10.0, 0.0]],
+            closed: false,
+        };
+        let pts = satin(&line, 4.0, 0.4);
+        assert!(pts.len() >= 50);
+        for (i, p) in pts.iter().enumerate() {
+            let expected = if i % 2 == 0 { 2.0 } else { -2.0 };
+            assert!((p[1] - expected).abs() < 1e-9, "point {i} {p:?}");
+        }
+        assert!(
+            (pts.last().unwrap()[0] - 10.0).abs() < 1e-9,
+            "must reach the end"
+        );
+    }
+}

@@ -1,0 +1,227 @@
+//! The project file format (JSON).
+
+use crate::Error;
+use serde::{Deserialize, Serialize};
+
+pub const CURRENT_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Project {
+    #[serde(default = "current_version")]
+    pub version: u32,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub hoop: HoopSpec,
+    #[serde(default)]
+    pub settings: Settings,
+    /// Sewn in this order.
+    pub objects: Vec<Object>,
+}
+
+fn current_version() -> u32 {
+    CURRENT_VERSION
+}
+
+impl Project {
+    pub fn from_json(json: &str) -> Result<Project, Error> {
+        let project: Project = serde_json::from_str(json)?;
+        if project.version != CURRENT_VERSION {
+            return Err(Error::Version(project.version));
+        }
+        Ok(project)
+    }
+
+    pub fn to_json(&self) -> Result<String, Error> {
+        Ok(serde_json::to_string_pretty(self)?)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum HoopSpec {
+    #[default]
+    #[serde(rename = "110x110")]
+    H110x110,
+    #[serde(rename = "50x50")]
+    H50x50,
+    #[serde(rename = "140x200")]
+    H140x200,
+    #[serde(rename = "126x110")]
+    H126x110,
+    #[serde(rename = "200x200")]
+    H200x200,
+}
+
+impl From<HoopSpec> for jef::Hoop {
+    fn from(h: HoopSpec) -> jef::Hoop {
+        match h {
+            HoopSpec::H110x110 => jef::Hoop::H110x110,
+            HoopSpec::H50x50 => jef::Hoop::H50x50,
+            HoopSpec::H140x200 => jef::Hoop::H140x200,
+            HoopSpec::H126x110 => jef::Hoop::H126x110,
+            HoopSpec::H200x200 => jef::Hoop::H200x200,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Settings {
+    /// Emit a thread trim before long jumps.
+    pub trim_jumps: bool,
+    /// Jumps longer than this get a trim when `trim_jumps` is on.
+    pub trim_threshold_mm: f64,
+    /// No stitch is allowed to be longer than this; longer ones are subdivided.
+    pub max_stitch_mm: f64,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            trim_jumps: false,
+            trim_threshold_mm: 3.0,
+            max_stitch_mm: 12.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Object {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub geometry: Geometry,
+    pub stitch: StitchSpec,
+    pub color: ColorSpec,
+}
+
+/// Shapes, in millimetres.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Geometry {
+    Polyline {
+        points: Vec<[f64; 2]>,
+        #[serde(default)]
+        closed: bool,
+    },
+    /// `x`, `y` is the top-left corner.
+    Rect {
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+    },
+    Ellipse {
+        cx: f64,
+        cy: f64,
+        rx: f64,
+        ry: f64,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum StitchSpec {
+    /// A line of evenly spaced stitches along the outline or path.
+    Running {
+        #[serde(default = "default_running_length")]
+        length_mm: f64,
+    },
+    /// A zig-zag column of `width_mm` centered on the path.
+    Satin {
+        width_mm: f64,
+        #[serde(default = "default_density")]
+        density_mm: f64,
+    },
+    /// Rows of stitches filling the shape's interior (even-odd rule).
+    Fill {
+        /// Distance between rows.
+        #[serde(default = "default_density")]
+        density_mm: f64,
+        #[serde(default)]
+        angle_deg: f64,
+        #[serde(default = "default_fill_length")]
+        stitch_length_mm: f64,
+    },
+}
+
+fn default_running_length() -> f64 {
+    2.5
+}
+fn default_density() -> f64 {
+    0.4
+}
+fn default_fill_length() -> f64 {
+    3.5
+}
+
+/// Either `"#rrggbb"` (snapped to the nearest Janome thread) or `{"jef": 10}`
+/// to pick a palette index directly.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ColorSpec {
+    Hex(String),
+    Jef { jef: u8 },
+}
+
+impl ColorSpec {
+    /// The JEF palette index (1..=78) this color resolves to.
+    pub fn resolve(&self) -> Result<u8, Error> {
+        match self {
+            ColorSpec::Jef { jef } => match jef::palette::color(*jef) {
+                Some(_) => Ok(*jef),
+                None => Err(Error::Invalid(format!("jef color {jef} is not in 1..=78"))),
+            },
+            ColorSpec::Hex(s) => {
+                let h = s.strip_prefix('#').unwrap_or(s);
+                let bad = || Error::Invalid(format!("bad color {s:?}, expected \"#rrggbb\""));
+                if h.len() != 6 || !h.is_ascii() {
+                    return Err(bad());
+                }
+                let v = u32::from_str_radix(h, 16).map_err(|_| bad())?;
+                Ok(jef::palette::nearest([
+                    (v >> 16) as u8,
+                    (v >> 8) as u8,
+                    v as u8,
+                ]))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn colors() {
+        assert_eq!(ColorSpec::Hex("#ff0000".into()).resolve().unwrap(), 10);
+        assert_eq!(ColorSpec::Jef { jef: 12 }.resolve().unwrap(), 12);
+        assert!(ColorSpec::Jef { jef: 0 }.resolve().is_err());
+        assert!(ColorSpec::Hex("red".into()).resolve().is_err());
+    }
+
+    #[test]
+    fn typos_are_rejected() {
+        let bad = r##"{"objects":[{"geometry":{"type":"rect","x":0,"y":0,"width":1,"height":1},
+            "stitch":{"type":"fill","densty_mm":0.4},"color":"#000000"}]}"##;
+        assert!(Project::from_json(bad).is_err());
+        let bad = r#"{"objects":[],"hoopp":"50x50"}"#;
+        assert!(Project::from_json(bad).is_err());
+    }
+
+    #[test]
+    fn defaults_and_round_trip() {
+        let json = r#"{"objects":[{"geometry":{"type":"ellipse","cx":0,"cy":0,"rx":5,"ry":5},
+            "stitch":{"type":"fill"},"color":{"jef":3}}]}"#;
+        let p = Project::from_json(json).unwrap();
+        assert_eq!(p.hoop, HoopSpec::H110x110);
+        let again = Project::from_json(&p.to_json().unwrap()).unwrap();
+        assert_eq!(again.objects.len(), 1);
+        assert!(matches!(
+            again.objects[0].stitch,
+            StitchSpec::Fill { density_mm, .. } if density_mm == 0.4
+        ));
+    }
+}
