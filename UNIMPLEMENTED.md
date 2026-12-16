@@ -90,7 +90,17 @@ Entries are roughly ordered by importance within each section.
 - **Stitch-density safety.** Warns on spacing under 0.25 mm or over 0.8 mm, satin wider than
   7 mm, and designs over 100,000 stitches. The thresholds are fixed guesses (not settings, not
   checked on a machine), and nothing checks stitch length or overlapping objects.
-- **Appliqué**, **cross-stitch**, **sequins**, and other special stitch types.
+- **Appliqué, cross-stitch and sequins.** All three exist but are basic and unverified on a
+  machine. Appliqué (`applique`) sews a placement line, a tack-down line and a satin cover as
+  three thread blocks of the same or a chosen thread, so the machine stops via a color change
+  between them (JEF writes no separate "stop"); the tack-down is a single dense running line,
+  not a zig-zag, there is no fabric-shape offset (the cover is centered on the outline), and no
+  instructions are shown for what to do at each stop. Cross-stitch (`cross`) fills the interior's
+  grid cells with X stitches joined along the cell edges, so those edges show as extra vertical
+  stitches; no half or quarter stitches, no rotated grid, no fill from a color image. Sequins
+  (`sequins`) writes only the placement points of a staggered grid (the needle drops joined by
+  ordinary thread): JEF has no sequin-feed command that we know of, so a sequin attachment is not
+  driven. Other special stitch types (chain, bean, motif, etc.) are not done.
 
 ## Project model
 

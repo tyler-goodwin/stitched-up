@@ -594,6 +594,38 @@ pub enum StitchSpec {
         #[serde(default, skip_serializing_if = "is_default")]
         stagger: Stagger,
     },
+    /// Rows of X-shaped cross stitches on a grid of `size_mm` cells, over the shape's interior
+    /// (cells whose center is inside; even-odd, so holes stay empty).
+    Cross {
+        #[serde(default = "default_cross_size")]
+        size_mm: f64,
+    },
+    /// Needle penetrations on a staggered grid inside the shape, one per sequin, for a sequin
+    /// attachment. JEF has no sequin commands, so only the placement points are written; they
+    /// are joined by ordinary thread.
+    Sequins {
+        #[serde(default = "default_sequin_diameter")]
+        diameter_mm: f64,
+    },
+    /// Appliqué: a placement line, a tack-down line, then a satin cover stitch of `width_mm`
+    /// around the edge. Each step is its own thread block, so the machine stops between them
+    /// for the fabric to be placed and trimmed.
+    Applique {
+        #[serde(default = "default_satin_width")]
+        width_mm: f64,
+        #[serde(default = "default_density")]
+        density_mm: f64,
+        /// Thread for the placement and tack-down lines; `None` uses the object's color.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        guide_color: Option<ColorSpec>,
+    },
+}
+
+fn default_cross_size() -> f64 {
+    2.0
+}
+fn default_sequin_diameter() -> f64 {
+    4.0
 }
 
 fn is_default<T: Default + PartialEq>(v: &T) -> bool {

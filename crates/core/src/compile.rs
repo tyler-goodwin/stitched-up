@@ -203,10 +203,12 @@ pub fn compile(project: &Project) -> Result<Compiled, Error> {
     }
     for (i, obj) in project.objects.iter().enumerate() {
         let spacing = match obj.stitch {
-            StitchSpec::Satin { density_mm, .. } | StitchSpec::Fill { density_mm, .. } => {
-                Some(density_mm)
-            }
-            StitchSpec::Running { .. } => None,
+            StitchSpec::Satin { density_mm, .. }
+            | StitchSpec::Fill { density_mm, .. }
+            | StitchSpec::Applique { density_mm, .. } => Some(density_mm),
+            StitchSpec::Running { .. }
+            | StitchSpec::Cross { .. }
+            | StitchSpec::Sequins { .. } => None,
         };
         if let Some(d) = spacing {
             if d < MIN_DENSITY_MM {
@@ -222,7 +224,9 @@ pub fn compile(project: &Project) -> Result<Compiled, Error> {
             }
         }
         let satin_width = match obj.stitch {
-            StitchSpec::Satin { width_mm, .. } => Some(width_mm),
+            StitchSpec::Satin { width_mm, .. } | StitchSpec::Applique { width_mm, .. } => {
+                Some(width_mm)
+            }
             StitchSpec::Fill { border_mm, .. } if border_mm > 0.0 => Some(border_mm),
             _ => None,
         };
@@ -1099,5 +1103,24 @@ mod tests {
                 .trims,
             1
         );
+    }
+
+    #[test]
+    fn applique_makes_the_machine_stop_twice_with_same_thread_blocks() {
+        let p = Project::from_json(
+            r##"{"objects":[{"geometry":{"type":"ellipse","cx":0,"cy":0,"rx":12,"ry":9},
+                "stitch":{"type":"applique"},"color":{"jef":10}}]}"##,
+        )
+        .unwrap();
+        let c = compile(&p).unwrap();
+        assert_eq!(c.stats.color_changes, 2, "placement | tack-down | cover");
+        assert_eq!(c.design.threads, vec![10, 10, 10]);
+        let cross = Project::from_json(
+            r##"{"objects":[{"geometry":{"type":"rect","x":-10,"y":-10,"width":20,"height":20},
+                "stitch":{"type":"cross"},"color":{"jef":10}}]}"##,
+        )
+        .unwrap();
+        let c = compile(&cross).unwrap();
+        assert!(c.stats.stitches > 400 && c.warnings.is_empty(), "{:?}", c.warnings);
     }
 }

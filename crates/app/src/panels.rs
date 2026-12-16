@@ -929,8 +929,11 @@ impl App {
             StitchSpec::Running { .. } => 0,
             StitchSpec::Satin { .. } => 1,
             StitchSpec::Fill { .. } => 2,
+            StitchSpec::Cross { .. } => 3,
+            StitchSpec::Sequins { .. } => 4,
+            StitchSpec::Applique { .. } => 5,
         };
-        let names = ["Running", "Satin", "Fill"];
+        let names = ["Running", "Satin", "Fill", "Cross-stitch", "Sequins", "Appliqué"];
         let mut k = kind(&obj.stitch);
         egui::ComboBox::from_id_salt("stitch-type")
             .selected_text(names[k])
@@ -943,6 +946,9 @@ impl App {
             obj.stitch = match k {
                 0 => edit::default_running(),
                 1 => edit::default_satin(),
+                3 => edit::default_cross(),
+                4 => edit::default_sequins(),
+                5 => edit::default_applique(),
                 _ => edit::default_fill(),
             };
         }
@@ -951,6 +957,51 @@ impl App {
             .show(ui, |ui| match &mut obj.stitch {
                 StitchSpec::Running { length_mm } => {
                     mm_range(ui, "Stitch length", length_mm, 0.5, 12.0)
+                }
+                StitchSpec::Cross { size_mm } => {
+                    mm_range(ui, "Cell size", size_mm, 0.5, 8.0);
+                    ui.label(
+                        RichText::new("Rows of X stitches over the interior.")
+                            .small()
+                            .weak(),
+                    );
+                    ui.end_row();
+                }
+                StitchSpec::Sequins { diameter_mm } => {
+                    mm_range(ui, "Sequin size", diameter_mm, 1.0, 12.0);
+                    ui.label(
+                        RichText::new(
+                            "Writes placement points only: JEF has no sequin commands.",
+                        )
+                        .small()
+                        .weak(),
+                    );
+                    ui.end_row();
+                }
+                StitchSpec::Applique {
+                    width_mm,
+                    density_mm,
+                    guide_color,
+                } => {
+                    mm_range(ui, "Cover width", width_mm, 0.5, 8.0);
+                    mm_range(ui, "Density", density_mm, 0.15, 2.0);
+                    ui.label("Guide thread");
+                    let mut own = guide_color.is_some();
+                    if ui.checkbox(&mut own, "Different color").changed() {
+                        *guide_color = own.then_some(ColorSpec::Jef { jef: 1 });
+                    }
+                    if let Some(ColorSpec::Jef { jef }) = guide_color {
+                        ui.add(DragValue::new(jef).range(1..=78).prefix("thread "));
+                    }
+                    ui.end_row();
+                    ui.label(
+                        RichText::new(
+                            "Sews placement, tack-down, then a satin cover, stopping between each.",
+                        )
+                        .small()
+                        .weak(),
+                    );
+                    ui.end_row();
                 }
                 StitchSpec::Satin {
                     width_mm,

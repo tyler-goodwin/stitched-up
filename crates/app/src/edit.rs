@@ -571,7 +571,9 @@ pub fn hit(project: &Project, p: [f64; 2], tol: f64) -> Option<usize> {
         .find_map(|(i, obj)| {
             let reach = tol
                 + match obj.stitch {
-                    StitchSpec::Satin { width_mm, .. } => width_mm / 2.0,
+                    StitchSpec::Satin { width_mm, .. } | StitchSpec::Applique { width_mm, .. } => {
+                        width_mm / 2.0
+                    }
                     _ => 0.0,
                 };
             let filled = matches!(obj.stitch, StitchSpec::Fill { .. })
@@ -840,6 +842,22 @@ pub fn default_running() -> StitchSpec {
     StitchSpec::Running { length_mm: 2.5 }
 }
 
+pub fn default_cross() -> StitchSpec {
+    StitchSpec::Cross { size_mm: 2.0 }
+}
+
+pub fn default_sequins() -> StitchSpec {
+    StitchSpec::Sequins { diameter_mm: 4.0 }
+}
+
+pub fn default_applique() -> StitchSpec {
+    StitchSpec::Applique {
+        width_mm: 3.0,
+        density_mm: 0.4,
+        guide_color: None,
+    }
+}
+
 pub fn default_satin() -> StitchSpec {
     StitchSpec::Satin {
         width_mm: 3.0,
@@ -894,6 +912,9 @@ pub fn label(obj: &Object) -> String {
         StitchSpec::Running { .. } => "running",
         StitchSpec::Satin { .. } => "satin",
         StitchSpec::Fill { .. } => "fill",
+        StitchSpec::Cross { .. } => "cross-stitch",
+        StitchSpec::Sequins { .. } => "sequins",
+        StitchSpec::Applique { .. } => "appliqué",
     };
     format!("{shape} ({stitch})")
 }

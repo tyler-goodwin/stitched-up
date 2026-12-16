@@ -42,7 +42,9 @@ const ORDER_MARGIN_MM: f64 = 1.0;
 fn sewn_area(o: &crate::model::Object) -> Option<(Pt, Pt)> {
     let (lo, hi) = o.geometry.bounds()?;
     let grow = match o.stitch {
-        StitchSpec::Satin { width_mm, .. } => width_mm / 2.0,
+        StitchSpec::Satin { width_mm, .. } | StitchSpec::Applique { width_mm, .. } => {
+            width_mm / 2.0
+        }
         StitchSpec::Fill { border_mm, .. } => border_mm / 2.0,
         _ => 0.0,
     };
@@ -174,7 +176,76 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
             }
         }
         let target: &[Ring] = visible.as_deref().unwrap_or(&rings);
+        if let StitchSpec::Applique {
+            width_mm,
+            density_mm,
+            ref guide_color,
+        } = obj.stitch
+        {
+            if !(width_mm > 0.0) || !(density_mm > 0.0) {
+                return invalid(i, "appliqué width_mm and density_mm must be positive");
+            }
+            if rings.iter().any(|r| r.pts.len() < 3) {
+                return invalid(i, "an appliqué needs at least 3 points per outline");
+            }
+            let guide = match guide_color {
+                Some(c) => c
+                    .resolve()
+                    .map_err(|e| Error::Invalid(format!("object {i}: {e}")))?,
+                None => color,
+            };
+            let cover: Vec<Vec<Pt>> = rings
+                .iter()
+                .flat_map(|r| {
+                    let c = Ring {
+                        pts: r.pts.clone(),
+                        closed: true,
+                    };
+                    satin_columns(&c, (width_mm + 2.0 * pull).max(0.2), density_mm, split)
+                })
+                .collect();
+            // Placement, then tack-down, then the cover. Each is its own block, so the machine
+            // stops (a color change) for the fabric to be laid and trimmed.
+            let steps = [
+                (guide, outline_runs(&rings, APPLIQUE_PLACEMENT_MM)),
+                (guide, outline_runs(&rings, APPLIQUE_TACK_MM)),
+                (color, order_runs(cover)),
+            ];
+            for (n, (c, runs)) in steps.into_iter().enumerate() {
+                let runs = finish_runs(runs, max_stitch);
+                if runs.is_empty() {
+                    continue;
+                }
+                if let Some(p) = runs.last().and_then(|r| r.pts.last()) {
+                    at = Some(*p);
+                }
+                match blocks.last_mut() {
+                    Some(b) if n == 0 && b.color == c => b.runs.extend(runs),
+                    _ => blocks.push(Block { color: c, runs }),
+                }
+            }
+            continue;
+        }
         let runs: Vec<Vec<Pt>> = match obj.stitch {
+            StitchSpec::Applique { .. } => unreachable!("handled above"),
+            StitchSpec::Cross { size_mm } => {
+                if !(size_mm >= 0.5) || !size_mm.is_finite() {
+                    return invalid(i, "cross stitch size_mm must be at least 0.5");
+                }
+                if rings.iter().any(|r| r.pts.len() < 3) {
+                    return invalid(i, "cross stitch needs at least 3 points per outline");
+                }
+                join_runs(order_runs(cross_stitch(target, size_mm)), target, smart)
+            }
+            StitchSpec::Sequins { diameter_mm } => {
+                if !(diameter_mm >= 1.0) || !diameter_mm.is_finite() {
+                    return invalid(i, "sequin diameter_mm must be at least 1");
+                }
+                if rings.iter().any(|r| r.pts.len() < 3) {
+                    return invalid(i, "sequins need at least 3 points per outline");
+                }
+                sequin_points(target, diameter_mm)
+            }
             StitchSpec::Running { length_mm } => {
                 if !(length_mm > 0.0) {
                     return invalid(i, "running length_mm must be positive");
@@ -409,24 +480,9 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
                 runs
             }
         };
-        let mut runs: Vec<Run> = runs
-            .into_iter()
-            .map(|r| subdivide(&r, max_stitch))
-            .filter(|r| !r.is_empty())
-            .map(|pts| Run {
-                pts,
-                lock_start: false,
-                lock_end: false,
-            })
-            .collect();
+        let runs = finish_runs(runs, max_stitch);
         if let Some(p) = runs.last().and_then(|r| r.pts.last()) {
             at = Some(*p);
-        }
-        if let Some(first) = runs.first_mut() {
-            first.lock_start = true;
-        }
-        if let Some(last) = runs.last_mut() {
-            last.lock_end = true;
         }
         match blocks.last_mut() {
             Some(b) if b.color == color => b.runs.extend(runs),
@@ -434,6 +490,141 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
         }
     }
     Ok((blocks, notes))
+}
+
+/// Cap stitch length, drop empty runs and mark the object's first and last run for locks.
+fn finish_runs(runs: Vec<Vec<Pt>>, max_stitch: f64) -> Vec<Run> {
+    let mut runs: Vec<Run> = runs
+        .into_iter()
+        .map(|r| subdivide(&r, max_stitch))
+        .filter(|r| !r.is_empty())
+        .map(|pts| Run {
+            pts,
+            lock_start: false,
+            lock_end: false,
+        })
+        .collect();
+    if let Some(first) = runs.first_mut() {
+        first.lock_start = true;
+    }
+    if let Some(last) = runs.last_mut() {
+        last.lock_end = true;
+    }
+    runs
+}
+
+/// Running stitch of `length` mm around every ring, nearest ring next.
+fn outline_runs(rings: &[Ring], length: f64) -> Vec<Vec<Pt>> {
+    let runs = rings
+        .iter()
+        .map(|r| {
+            running(
+                &Ring {
+                    pts: r.pts.clone(),
+                    closed: true,
+                },
+                length,
+            )
+        })
+        .collect();
+    order_runs(runs)
+}
+
+/// X-shaped cross stitches over the cells (`size` mm square, gridded from the shape's top-left)
+/// whose centers are inside the rings. A row of neighbouring cells is sewn as one run: a pass of
+/// `/` strokes out, joined along the cell edges, then a pass of `\` strokes back.
+fn cross_stitch(rings: &[Ring], size: f64) -> Vec<Vec<Pt>> {
+    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    for p in rings.iter().flat_map(|r| r.pts.iter()) {
+        lo = [lo[0].min(p[0]), lo[1].min(p[1])];
+        hi = [hi[0].max(p[0]), hi[1].max(p[1])];
+    }
+    if !(hi[0] > lo[0] && hi[1] > lo[1]) {
+        return Vec::new();
+    }
+    let cols = ((hi[0] - lo[0]) / size).ceil() as usize;
+    let rows = ((hi[1] - lo[1]) / size).ceil() as usize;
+    let mut runs = Vec::new();
+    for row in 0..rows {
+        let (y0, y1) = (lo[1] + row as f64 * size, lo[1] + (row + 1) as f64 * size);
+        let mut start: Option<usize> = None;
+        for col in 0..=cols {
+            let filled = col < cols
+                && inside_rings(rings, [lo[0] + (col as f64 + 0.5) * size, (y0 + y1) / 2.0]);
+            match (filled, start) {
+                (true, None) => start = Some(col),
+                (false, Some(first)) => {
+                    start = None;
+                    let x = |c: usize| lo[0] + c as f64 * size;
+                    let mut run = Vec::new();
+                    // Out: bottom-left to top-right, then down the cell's right edge.
+                    for c in first..col {
+                        run.push([x(c), y1]);
+                        run.push([x(c + 1), y0]);
+                        run.push([x(c + 1), y1]);
+                    }
+                    // Back: bottom-right to top-left, then down the cell's left edge.
+                    for c in (first..col).rev() {
+                        run.push([x(c + 1), y1]);
+                        run.push([x(c), y0]);
+                        run.push([x(c), y1]);
+                    }
+                    runs.push(run);
+                }
+                _ => {}
+            }
+        }
+    }
+    runs
+}
+
+/// Sequin placement points: a staggered grid `1.05 * diameter` apart whose points lie inside the
+/// rings, rows sewn alternately left to right and back. Neighbouring points in a row form a run.
+fn sequin_points(rings: &[Ring], diameter: f64) -> Vec<Vec<Pt>> {
+    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    for p in rings.iter().flat_map(|r| r.pts.iter()) {
+        lo = [lo[0].min(p[0]), lo[1].min(p[1])];
+        hi = [hi[0].max(p[0]), hi[1].max(p[1])];
+    }
+    if !(hi[0] > lo[0] && hi[1] > lo[1]) {
+        return Vec::new();
+    }
+    let gap = diameter * 1.05;
+    let row_step = gap * 0.866;
+    let mut runs = Vec::new();
+    let mut row = 0usize;
+    loop {
+        let y = lo[1] + gap / 2.0 + row as f64 * row_step;
+        if y > hi[1] {
+            break;
+        }
+        let shift = if row % 2 == 1 { gap / 2.0 } else { 0.0 };
+        let mut current: Vec<Pt> = Vec::new();
+        let mut finished: Vec<Vec<Pt>> = Vec::new();
+        let mut k = 0;
+        loop {
+            let x = lo[0] + gap / 2.0 + shift + k as f64 * gap;
+            if x > hi[0] {
+                break;
+            }
+            if inside_rings(rings, [x, y]) {
+                current.push([x, y]);
+            } else if !current.is_empty() {
+                finished.push(std::mem::take(&mut current));
+            }
+            k += 1;
+        }
+        if !current.is_empty() {
+            finished.push(current);
+        }
+        if row % 2 == 1 {
+            finished.reverse();
+            finished.iter_mut().for_each(|r| r.reverse());
+        }
+        runs.extend(finished);
+        row += 1;
+    }
+    runs
 }
 
 /// Reorder runs so the needle travels less between them: starting from the first run, repeatedly
@@ -728,6 +919,10 @@ pub(crate) fn subdivide(pts: &[Pt], max: f64) -> Vec<Pt> {
     }
     out
 }
+
+/// Stitch length of an appliqué's placement line, and of its tack-down line.
+const APPLIQUE_PLACEMENT_MM: f64 = 2.5;
+const APPLIQUE_TACK_MM: f64 = 1.5;
 
 /// Stitch length of the lap that `outline` adds around a fill.
 const OUTLINE_LENGTH_MM: f64 = 2.5;
@@ -2187,5 +2382,79 @@ mod tests {
             dist(first_end, second_start)
         };
         assert!(mk(true) < mk(false), "{} vs {}", mk(true), mk(false));
+    }
+
+    #[test]
+    fn cross_stitch_sews_x_shapes_on_a_grid_inside_the_shape() {
+        let runs = runs_of(BOX30, r#"{"type":"cross","size_mm":2}"#);
+        // 15 x 10 cells, four strokes each (two for the X, two connectors): about 600 points.
+        let points: usize = runs.iter().map(|r| r.len()).sum();
+        assert!((900..=1100).contains(&points), "{points}");
+        for p in runs.iter().flatten() {
+            assert!(p[0] > -0.01 && p[0] < 30.01 && p[1] > -0.01 && p[1] < 20.01);
+        }
+        // Every cell has both diagonals: look for a stitch of the right slope and length.
+        let diagonals = runs
+            .iter()
+            .flat_map(|r| r.windows(2))
+            .filter(|w| ((w[1][0] - w[0][0]).abs() - 2.0).abs() < 1e-6 && ((w[1][1] - w[0][1]).abs() - 2.0).abs() < 1e-6)
+            .count();
+        assert_eq!(diagonals, 15 * 10 * 2);
+        // Holes stay empty: the donut's middle has no crosses.
+        let donut = runs_of(RING30, r#"{"type":"cross","size_mm":2}"#);
+        assert!(donut.iter().flatten().all(|p| !(p[0] > 10.5 && p[0] < 19.5 && p[1] > 10.5 && p[1] < 19.5)));
+    }
+
+    #[test]
+    fn sequins_land_on_a_staggered_grid_inside_the_shape() {
+        let runs = runs_of(BOX30, r#"{"type":"sequins","diameter_mm":4}"#);
+        let pts: Vec<Pt> = runs.iter().flatten().copied().collect();
+        assert!(pts.len() > 30, "{}", pts.len());
+        assert!(pts.iter().all(|p| p[0] > 0.0 && p[0] < 30.0 && p[1] > 0.0 && p[1] < 20.0));
+        // No two placements are closer than a sequin is wide.
+        for (i, a) in pts.iter().enumerate() {
+            for b in &pts[i + 1..] {
+                assert!(dist(*a, *b) >= 4.0 - 1e-9, "{a:?} {b:?}");
+            }
+        }
+        let tiny = Project::from_json(&format!(
+            r##"{{"objects":[{{"geometry":{BOX30},"stitch":{{"type":"sequins","diameter_mm":0.2}},"color":"#000000"}}]}}"##
+        ))
+        .unwrap();
+        assert!(plan(&tiny).is_err(), "sequins under 1 mm are refused");
+    }
+
+    #[test]
+    fn applique_sews_placement_tack_down_and_cover_as_separate_blocks() {
+        let p = Project::from_json(
+            r##"{"objects":[{"geometry":{"type":"rect","x":0,"y":0,"width":20,"height":12},
+                "stitch":{"type":"applique","width_mm":2.5},"color":{"jef":10}}]}"##,
+        )
+        .unwrap();
+        let blocks = plan(&p).unwrap();
+        assert_eq!(blocks.len(), 3, "each step is a stop");
+        assert!(blocks.iter().all(|b| b.color == 10), "same thread unless guide_color is set");
+        // The cover is the dense satin; the first two are sparse single lines.
+        let n = |b: &Block| b.runs.iter().map(|r| r.pts.len()).sum::<usize>();
+        assert!(n(&blocks[2]) > n(&blocks[0]) * 5 && n(&blocks[1]) > n(&blocks[0]));
+        // Placement and tack-down trace the outline.
+        for b in &blocks[..2] {
+            assert!(b.runs.iter().flat_map(|r| &r.pts).all(|p| {
+                let on_x = p[0].abs() < 1e-6 || (p[0] - 20.0).abs() < 1e-6;
+                let on_y = p[1].abs() < 1e-6 || (p[1] - 12.0).abs() < 1e-6;
+                on_x || on_y
+            }));
+        }
+        // The cover reaches half its width beyond the edge.
+        let min_x = blocks[2].runs.iter().flat_map(|r| &r.pts).map(|p| p[0]).fold(f64::INFINITY, f64::min);
+        assert!((min_x + 1.25).abs() < 0.05, "{min_x}");
+        // A different guide thread colors the first two blocks only.
+        let p2 = Project::from_json(
+            r##"{"objects":[{"geometry":{"type":"rect","x":0,"y":0,"width":20,"height":12},
+                "stitch":{"type":"applique","guide_color":{"jef":3}},"color":{"jef":10}}]}"##,
+        )
+        .unwrap();
+        let colors: Vec<u8> = plan(&p2).unwrap().iter().map(|b| b.color).collect();
+        assert_eq!(colors, vec![3, 3, 10]);
     }
 }
