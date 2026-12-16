@@ -64,8 +64,8 @@ back into shapes, fonts, or fill settings.
 cargo test --workspace
 ```
 
-See [AGENTS.md](AGENTS.md) for conventions and the list of known gaps (text, better satin,
-underlay, lock stitches).
+See [AGENTS.md](AGENTS.md) for conventions and [UNIMPLEMENTED.md](UNIMPLEMENTED.md) for what
+is missing (text, better satin, underlay, lock stitches, a GUI, and more).
 
 ## Licensing and trademarks
 

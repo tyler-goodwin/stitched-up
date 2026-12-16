@@ -63,19 +63,19 @@ The palette and the byte layout were derived with reference to pyembroidery (MIT
 code from the format knowledge; do not transliterate their source. "Janome" and "JEF" are
 trademarks of their owners: don't name anything so it implies endorsement.
 
-## Known gaps (good next steps)
+## Unimplemented features
 
-- No text support yet. Plan: single-line (Hershey-style) fonts as running stitch first, then
-  glyph outlines as fill, then glyph strokes as satin.
-- Satin is naive: normals jump at sharp corners (visible kink), no pull compensation, no
-  underlay, no width limit handling.
-- Fill has no underlay or pull compensation, and concave shapes may produce extra jumps.
-- No lock stitches at starts/ends, and trims are only a guess (three zero-length jumps,
-  opt-in via `settings.trim_jumps`). Needs testing on a real machine.
-- Objects sew in file order; no color-change minimization.
-- The header's fourth hoop-clearance slot copies the 140x200 values, as other writers do.
-  Its real meaning is unverified.
-- No GUI.
+`UNIMPLEMENTED.md` is the single list of what is missing, partly done, or unverified.
+
+- When you implement a feature (or fully fix a gap), **delete its entry** from
+  `UNIMPLEMENTED.md` in the same commit. Do not leave it checked off or struck through; git
+  history is the record of what was done.
+- If you implement part of an entry, edit it so it describes only what is still missing.
+- If you discover a new gap, limitation, or unverified assumption while working, add it.
+- Keep `README.md` and this file consistent with the list (for example the README states the
+  project's status and the supported geometry/stitch types).
+- Don't claim something works on a real machine unless it has been sewn; keep such items under
+  "Unverified" until then.
 
 ## Style
 
