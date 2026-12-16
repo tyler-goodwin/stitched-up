@@ -429,6 +429,8 @@ pub enum StitchSpec {
     },
     /// A zig-zag column of `width_mm` centered on the path.
     Satin {
+        /// Column width. Ignored for text, where each stroke's own width is used.
+        #[serde(default = "default_satin_width")]
         width_mm: f64,
         #[serde(default = "default_density")]
         density_mm: f64,
@@ -453,6 +455,9 @@ pub enum StitchSpec {
 
 fn default_running_length() -> f64 {
     2.5
+}
+fn default_satin_width() -> f64 {
+    3.0
 }
 fn default_density() -> f64 {
     0.4

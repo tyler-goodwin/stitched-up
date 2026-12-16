@@ -21,13 +21,16 @@ Entries are roughly ordered by importance within each section.
 
 ## Stitch generation
 
-- **Text beyond fill and outline.** Text objects are laid out from glyph outlines and can be
-  filled or outlined (running stitch). Missing: satin lettering (converting glyph strokes to
-  satin columns, the way good small lettering is done), single-line/skeleton fonts for small
-  text (filled letters under about 4 mm tall get a warning), kerning and complex-script shaping,
+- **Text quality.** Text can be filled, outlined (running stitch) or sewn as satin lettering
+  (strokes found by thinning a rasterized glyph, a column laid across each). The satin lettering
+  is a heuristic and unverified on fabric: strokes are separate columns (so many jumps), where
+  strokes cross their columns overlap, tiny shapes like dots get a single short column, it is
+  tuned for strokes of roughly 1.5 to 7 mm (warnings below 4 mm and above 30 mm tall), and
+  `width_mm` is ignored for text. Missing: single-line/skeleton fonts for small text,
+  kerning and complex-script shaping,
   more fonts or user-supplied fonts (only three bundled DejaVu faces; the project stores the font
   by name, not the font data), text on a path, and underline/outline effects. Filled text also
-  inherits the generic fill gaps below (jumps between letters, no underlay).
+  inherits the generic fill gaps below (jumps between letters).
 - **Satin quality.** The column direction is smoothed over half its width, so corners fan
   out, but stitches still bunch on the inside of tight corners. Wide satins only get a warning
   (they should split or switch to a different stitch). There is no two-rail satin (explicit

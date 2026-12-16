@@ -75,14 +75,42 @@ pub fn plan(project: &Project) -> Result<Vec<Block>, Error> {
                 if !(width_mm > 0.0) || !(density_mm > 0.0) {
                     return invalid(i, "satin width_mm and density_mm must be positive");
                 }
-                let mut runs = Vec::new();
-                for r in &rings {
+                if matches!(obj.geometry, Geometry::Text { .. }) {
+                    // Lettering: satin columns along each stroke of every glyph (the stroke's own
+                    // width sets the column width, so `width_mm` isn't used).
+                    let contours: Vec<Vec<Pt>> = rings.iter().map(|r| r.pts.clone()).collect();
+                    let strokes = crate::skeleton::satin_strokes(&contours, density_mm);
+                    let mut runs = Vec::new();
                     if underlay {
-                        runs.push(satin_underlay(r, project.settings.satin_underlay_length_mm));
+                        let len = project.settings.satin_underlay_length_mm;
+                        let under: Vec<Vec<Pt>> = strokes
+                            .iter()
+                            .filter(|s| s.center.len() >= 2)
+                            .map(|s| {
+                                running(
+                                    &Ring {
+                                        pts: s.center.clone(),
+                                        closed: false,
+                                    },
+                                    len,
+                                )
+                            })
+                            .collect();
+                        runs.extend(order_runs(under));
                     }
-                    runs.push(satin(r, width_mm, density_mm));
+                    let columns = strokes.into_iter().map(|s| s.zigzag).collect();
+                    runs.extend(order_runs(columns));
+                    runs
+                } else {
+                    let mut runs = Vec::new();
+                    for r in &rings {
+                        if underlay {
+                            runs.push(satin_underlay(r, project.settings.satin_underlay_length_mm));
+                        }
+                        runs.push(satin(r, width_mm, density_mm));
+                    }
+                    runs
                 }
-                runs
             }
             StitchSpec::Fill {
                 density_mm,
@@ -834,6 +862,64 @@ mod tests {
         let p = Project::from_json(include_str!("../../../examples/text.json")).unwrap();
         let jumps = crate::compile::compile(&p).unwrap().stats.jumps;
         assert!(jumps <= 46, "{jumps} jumps (was 50 before joining)");
+    }
+
+    /// Stitches (not subdivision points) that fall outside the glyphs by more than `slack` mm.
+    fn satin_text_strays(text: &str, font: &str, height: f64, slack: f64) -> Vec<(Pt, Pt)> {
+        let json = format!(
+            r##"{{"objects":[{{"geometry":{{"type":"text","text":"{text}","x":0,"y":0,"height_mm":{height},"font":"{font}"}},
+            "stitch":{{"type":"satin"}},"color":"#000000"}}]}}"##
+        );
+        let project = Project::from_json(&json).unwrap();
+        let rings: Vec<Ring> = project.objects[0]
+            .geometry
+            .rings()
+            .into_iter()
+            .map(|(pts, closed)| Ring { pts, closed })
+            .collect();
+        let near = |p: Pt| {
+            let d = slack * std::f64::consts::FRAC_1_SQRT_2;
+            [
+                [0.0, 0.0],
+                [slack, 0.0],
+                [-slack, 0.0],
+                [0.0, slack],
+                [0.0, -slack],
+                [d, d],
+                [d, -d],
+                [-d, d],
+                [-d, -d],
+            ]
+            .iter()
+            .any(|o| inside_rings(&rings, [p[0] + o[0], p[1] + o[1]]))
+        };
+        let blocks = plan(&project).unwrap();
+        let mut bad = Vec::new();
+        for run in blocks.iter().flat_map(|b| &b.runs) {
+            for w in run.pts.windows(2) {
+                if !near(w[0]) || !near(w[1]) {
+                    bad.push((w[0], w[1]));
+                }
+            }
+        }
+        bad
+    }
+
+    #[test]
+    fn satin_lettering_stays_inside_the_letters() {
+        for (text, font) in [
+            ("Satin", "sans_bold"),
+            ("Hello World", "sans"),
+            ("Serif Ag8", "serif_bold"),
+        ] {
+            let bad = satin_text_strays(text, font, 12.0, 0.3);
+            assert!(
+                bad.is_empty(),
+                "{text}: {} stitches outside, first {:?}",
+                bad.len(),
+                bad.first()
+            );
+        }
     }
 
     #[test]

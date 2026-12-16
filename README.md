@@ -3,8 +3,8 @@
 Design embroidery for Janome machines. Describe a design in JSON, get a `.jef` file you can
 copy to a USB stick.
 
-Status: early. The core library, CLI and a basic desktop editor work. Text is filled or outlined
-only (no satin lettering yet), and output has not been sewn on a real machine.
+Status: early. The core library, CLI and a basic desktop editor work. Text can be filled,
+outlined or sewn as satin lettering (a heuristic), and output has not been sewn on a real machine.
 
 ## Desktop editor
 
@@ -51,7 +51,8 @@ Projects are JSON. Units are millimetres, origin at the hoop center, +y pointing
 
 Text is laid out from bundled fonts (`sans`, `sans_bold`, `serif_bold`); `height_mm` is the height of
 capital letters and `x`, `y` is the start of the first baseline (`angle_deg` turns it clockwise about that point). Fill it for bold lettering (about
-5 mm tall or more) or use a running stitch for an outline. See `examples/text.json`.
+5 mm tall or more), use `satin` for satin lettering (a column along each stroke; best for letters
+5 to 30 mm tall; `width_mm` is ignored), or use a running stitch for an outline. See `examples/text.json`.
 
 Objects are sewn in order. Consecutive objects of the same color share a thread.
 

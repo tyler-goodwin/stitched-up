@@ -42,6 +42,8 @@ const MIN_DENSITY_MM: f64 = 0.25;
 const MAX_DENSITY_MM: f64 = 0.8;
 /// Satin columns wider than this tend to snag.
 const MAX_SATIN_WIDTH_MM: f64 = 7.0;
+/// Satin lettering taller than this has strokes wider than `MAX_SATIN_WIDTH_MM`.
+const MAX_SATIN_TEXT_MM: f64 = 30.0;
 /// Stitch count above which we warn.
 const MAX_STITCHES: usize = 100_000;
 
@@ -178,15 +180,25 @@ pub fn compile(project: &Project) -> Result<Compiled, Error> {
         ));
     }
     for (i, obj) in project.objects.iter().enumerate() {
-        if let (Geometry::Text { height_mm, .. }, StitchSpec::Fill { .. }) =
-            (&obj.geometry, &obj.stitch)
-            && *height_mm < project.settings.min_text_height_mm
-        {
-            warnings.push(format!(
-                    "object {}: filled text under {} mm tall rarely sews cleanly; use a taller size or a running stitch outline",
+        if let Geometry::Text { height_mm, .. } = &obj.geometry {
+            let (filled, satin) = (
+                matches!(obj.stitch, StitchSpec::Fill { .. }),
+                matches!(obj.stitch, StitchSpec::Satin { .. }),
+            );
+            if (filled || satin) && *height_mm < project.settings.min_text_height_mm {
+                warnings.push(format!(
+                    "object {}: {} text under {} mm tall rarely sews cleanly; use a taller size or a running stitch outline",
                     i + 1,
+                    if satin { "satin" } else { "filled" },
                     project.settings.min_text_height_mm
                 ));
+            }
+            if satin && *height_mm > MAX_SATIN_TEXT_MM {
+                warnings.push(format!(
+                    "object {}: satin text over {MAX_SATIN_TEXT_MM} mm tall has strokes wider than a satin column should be; use a fill",
+                    i + 1
+                ));
+            }
         }
     }
     for (i, obj) in project.objects.iter().enumerate() {
@@ -373,6 +385,39 @@ mod tests {
         };
         assert!(compile(&text(4.0)).unwrap().warnings.is_empty());
         assert!(!compile(&text(6.0)).unwrap().warnings.is_empty());
+    }
+
+    #[test]
+    fn satin_text_warnings_cover_small_and_huge_sizes() {
+        let mk = |h: f64, stitch: &str| {
+            compile(
+                &Project::from_json(&format!(
+                    r##"{{"hoop":"200x200","objects":[{{"geometry":{{"type":"text","text":"Hi","x":-20,"y":10,"height_mm":{h}}},
+                    "stitch":{stitch},"color":"#000000"}}]}}"##
+                ))
+                .unwrap(),
+            )
+            .unwrap()
+            .warnings
+        };
+        assert!(
+            mk(10.0, r#"{"type":"satin"}"#).is_empty(),
+            "a normal size is fine"
+        );
+        assert!(
+            mk(3.0, r#"{"type":"satin"}"#)
+                .iter()
+                .any(|w| w.contains("satin text under"))
+        );
+        assert!(
+            mk(40.0, r#"{"type":"satin"}"#)
+                .iter()
+                .any(|w| w.contains("use a fill"))
+        );
+        assert!(
+            mk(40.0, r#"{"type":"fill"}"#).is_empty(),
+            "big filled text is fine"
+        );
     }
 
     #[test]

@@ -1,0 +1,56 @@
+{
+  "hoop": "110x110",
+  "objects": [
+    {
+      "geometry": {
+        "type": "text",
+        "text": "Satin",
+        "x": -40,
+        "y": -20,
+        "height_mm": 16,
+        "font": "sans_bold"
+      },
+      "stitch": {
+        "type": "satin",
+        "density_mm": 0.4
+      },
+      "color": "#cc0000",
+      "id": "satin_bold"
+    },
+    {
+      "geometry": {
+        "type": "text",
+        "text": "Hello World",
+        "x": -40,
+        "y": 15,
+        "height_mm": 9,
+        "font": "sans"
+      },
+      "stitch": {
+        "type": "satin",
+        "density_mm": 0.4
+      },
+      "color": "#0000cc",
+      "id": "satin_sans"
+    },
+    {
+      "geometry": {
+        "type": "text",
+        "text": "Serif Ag8",
+        "x": -40,
+        "y": 40,
+        "height_mm": 9,
+        "font": "serif_bold"
+      },
+      "stitch": {
+        "type": "satin",
+        "density_mm": 0.4,
+        "underlay": true
+      },
+      "color": "#006600",
+      "id": "satin_serif_underlay"
+    }
+  ],
+  "name": "lettering",
+  "version": 1
+}

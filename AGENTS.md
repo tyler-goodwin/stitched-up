@@ -14,7 +14,8 @@ by the owner.
 ```
 crates/jef/    JEF reader/writer + Janome palette. No stitch logic, no serde.
 crates/core/   JSON model, stitch generation, compile to jef::Design, SVG preview, text layout
-               (`text.rs`, bundled DejaVu fonts in `assets/fonts/`).
+               (`text.rs`, bundled DejaVu fonts in `assets/fonts/`), satin lettering
+               (`skeleton.rs`: rasterize, thin, trace strokes, columns across them).
 crates/cli/    `stitched-up build|inspect`.
 crates/app/    egui desktop editor (`stitched-up-app`). Modules: app (state, files, undo, frame
                loop), canvas (drawing + mouse tools), panels (menus, inspector), edit (hit
