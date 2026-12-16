@@ -107,6 +107,163 @@ pub fn palette_display_order() -> (&'static [u8], usize) {
     (order, *neutrals)
 }
 
+/// A draggable handle on the selected object.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Handle {
+    /// A polyline vertex.
+    Point(usize),
+    /// A side or corner of the bounding box. `sx`/`sy` say which sides move: -1 left/top,
+    /// 1 right/bottom, 0 neither (so `(1, 0)` is the right edge and `(-1, -1)` the top-left corner).
+    Edge { sx: i8, sy: i8 },
+}
+
+/// Smallest size a handle drag may shrink a shape to.
+const MIN_SIZE: f64 = 0.5;
+
+fn box_of(g: &Geometry) -> Option<([f64; 2], [f64; 2])> {
+    match g {
+        &Geometry::Rect {
+            x,
+            y,
+            width,
+            height,
+        } => Some(([x, y], [x + width, y + height])),
+        &Geometry::Ellipse { cx, cy, rx, ry } => Some(([cx - rx, cy - ry], [cx + rx, cy + ry])),
+        Geometry::Text { .. } => g.bounds(),
+        Geometry::Polyline { .. } => None,
+    }
+}
+
+/// Handles for an object and where they sit (world mm). Polylines get a handle per vertex;
+/// rectangles and ellipses get eight around their box; text gets the four corners (it only
+/// scales uniformly).
+pub fn handles(g: &Geometry) -> Vec<(Handle, [f64; 2])> {
+    if let Geometry::Polyline { points, .. } = g {
+        return points
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (Handle::Point(i), *p))
+            .collect();
+    }
+    let Some((lo, hi)) = box_of(g) else {
+        return Vec::new();
+    };
+    let corners_only = matches!(g, Geometry::Text { .. });
+    let at = |s: i8, lo: f64, hi: f64| match s {
+        -1 => lo,
+        1 => hi,
+        _ => (lo + hi) / 2.0,
+    };
+    let mut out = Vec::new();
+    for sy in [-1i8, 0, 1] {
+        for sx in [-1i8, 0, 1] {
+            if (sx == 0 && sy == 0) || (corners_only && (sx == 0 || sy == 0)) {
+                continue;
+            }
+            out.push((
+                Handle::Edge { sx, sy },
+                [at(sx, lo[0], hi[0]), at(sy, lo[1], hi[1])],
+            ));
+        }
+    }
+    out
+}
+
+/// The geometry that results from dragging `handle` of `original` to `to`. Always computed from
+/// the geometry as it was when the drag began, so there is no drift.
+pub fn apply_handle(original: &Geometry, handle: Handle, to: [f64; 2]) -> Geometry {
+    let mut g = original.clone();
+    match handle {
+        Handle::Point(i) => {
+            if let Geometry::Polyline { points, .. } = &mut g
+                && let Some(p) = points.get_mut(i)
+            {
+                *p = to;
+            }
+        }
+        Handle::Edge { sx, sy } => {
+            let Some((lo, hi)) = box_of(original) else {
+                return g;
+            };
+            let (mut nlo, mut nhi) = (lo, hi);
+            if sx < 0 {
+                nlo[0] = to[0].min(hi[0] - MIN_SIZE);
+            } else if sx > 0 {
+                nhi[0] = to[0].max(lo[0] + MIN_SIZE);
+            }
+            if sy < 0 {
+                nlo[1] = to[1].min(hi[1] - MIN_SIZE);
+            } else if sy > 0 {
+                nhi[1] = to[1].max(lo[1] + MIN_SIZE);
+            }
+            match &mut g {
+                Geometry::Rect {
+                    x,
+                    y,
+                    width,
+                    height,
+                } => {
+                    (*x, *y, *width, *height) = (nlo[0], nlo[1], nhi[0] - nlo[0], nhi[1] - nlo[1]);
+                }
+                Geometry::Ellipse { cx, cy, rx, ry } => {
+                    *cx = (nlo[0] + nhi[0]) / 2.0;
+                    *cy = (nlo[1] + nhi[1]) / 2.0;
+                    *rx = (nhi[0] - nlo[0]) / 2.0;
+                    *ry = (nhi[1] - nlo[1]) / 2.0;
+                }
+                Geometry::Text {
+                    x,
+                    y,
+                    height_mm,
+                    letter_spacing_mm,
+                    ..
+                } => {
+                    // Scale uniformly about the opposite corner.
+                    let (old_w, old_h) = ((hi[0] - lo[0]).max(1e-9), (hi[1] - lo[1]).max(1e-9));
+                    let s = ((nhi[0] - nlo[0]) / old_w + (nhi[1] - nlo[1]) / old_h) / 2.0;
+                    let s = s.max(MIN_SIZE / *height_mm).max(0.01);
+                    let ax = if sx < 0 { hi[0] } else { lo[0] };
+                    let ay = if sy < 0 { hi[1] } else { lo[1] };
+                    *x = ax + (*x - ax) * s;
+                    *y = ay + (*y - ay) * s;
+                    *height_mm *= s;
+                    *letter_spacing_mm *= s;
+                }
+                Geometry::Polyline { .. } => {}
+            }
+        }
+    }
+    g
+}
+
+/// The segment of a polyline nearest to `p`: `(index to insert a new point at, the nearest point
+/// on the segment, distance)`.
+pub fn nearest_segment(
+    points: &[[f64; 2]],
+    closed: bool,
+    p: [f64; 2],
+) -> Option<(usize, [f64; 2], f64)> {
+    let n = points.len();
+    if n < 2 {
+        return None;
+    }
+    let segments = if closed { n } else { n - 1 };
+    (0..segments)
+        .map(|i| {
+            let (a, b) = (points[i], points[(i + 1) % n]);
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            let len2 = dx * dx + dy * dy;
+            let t = if len2 == 0.0 {
+                0.0
+            } else {
+                (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2).clamp(0.0, 1.0)
+            };
+            let q = [a[0] + t * dx, a[1] + t * dy];
+            (i + 1, q, (p[0] - q[0]).hypot(p[1] - q[1]))
+        })
+        .min_by(|a, b| a.2.total_cmp(&b.2))
+}
+
 pub fn default_fill() -> StitchSpec {
     StitchSpec::Fill {
         density_mm: 0.4,
@@ -252,6 +409,152 @@ mod tests {
             first_chromatic >= 6,
             "neutrals should come first, got {first_chromatic}"
         );
+    }
+
+    fn rect(x: f64, y: f64, w: f64, h: f64) -> Geometry {
+        Geometry::Rect {
+            x,
+            y,
+            width: w,
+            height: h,
+        }
+    }
+
+    #[test]
+    fn handles_per_shape() {
+        assert_eq!(handles(&rect(0.0, 0.0, 10.0, 6.0)).len(), 8);
+        let line = Geometry::Polyline {
+            points: vec![[0.0, 0.0], [1.0, 1.0], [2.0, 0.0]],
+            closed: false,
+        };
+        assert_eq!(handles(&line).len(), 3);
+        let text = Geometry::Text {
+            text: "Hi".into(),
+            x: 0.0,
+            y: 0.0,
+            height_mm: 10.0,
+            font: Default::default(),
+            align: Default::default(),
+            letter_spacing_mm: 0.0,
+        };
+        let h = handles(&text);
+        assert_eq!(h.len(), 4, "corners only");
+        assert!(
+            h.iter().all(
+                |(handle, _)| matches!(handle, Handle::Edge { sx, sy } if *sx != 0 && *sy != 0)
+            )
+        );
+        // The handle positions are the box corners.
+        let pos = handles(&rect(2.0, 3.0, 10.0, 6.0));
+        let find = |sx, sy| {
+            pos.iter()
+                .find(|(h, _)| *h == Handle::Edge { sx, sy })
+                .unwrap()
+                .1
+        };
+        assert_eq!(find(-1, -1), [2.0, 3.0]);
+        assert_eq!(find(1, 1), [12.0, 9.0]);
+        assert_eq!(find(1, 0), [12.0, 6.0]);
+    }
+
+    #[test]
+    fn dragging_edges_resizes_a_rect() {
+        let r = rect(0.0, 0.0, 10.0, 10.0);
+        // Right edge only changes width.
+        assert_eq!(
+            apply_handle(&r, Handle::Edge { sx: 1, sy: 0 }, [15.0, 99.0]),
+            rect(0.0, 0.0, 15.0, 10.0)
+        );
+        // Top-left corner moves the origin and shrinks the box, keeping the far corner fixed.
+        assert_eq!(
+            apply_handle(&r, Handle::Edge { sx: -1, sy: -1 }, [4.0, 6.0]),
+            rect(4.0, 6.0, 6.0, 4.0)
+        );
+        // Can't be dragged past the opposite side: it stops at the minimum size.
+        let squashed = apply_handle(&r, Handle::Edge { sx: 1, sy: 0 }, [-5.0, 0.0]);
+        assert_eq!(squashed, rect(0.0, 0.0, MIN_SIZE, 10.0));
+    }
+
+    #[test]
+    fn dragging_edges_resizes_an_ellipse() {
+        let e = Geometry::Ellipse {
+            cx: 0.0,
+            cy: 0.0,
+            rx: 5.0,
+            ry: 3.0,
+        };
+        let g = apply_handle(&e, Handle::Edge { sx: 1, sy: 0 }, [15.0, 0.0]);
+        assert_eq!(
+            g,
+            Geometry::Ellipse {
+                cx: 5.0,
+                cy: 0.0,
+                rx: 10.0,
+                ry: 3.0
+            }
+        );
+    }
+
+    #[test]
+    fn dragging_a_text_corner_scales_it_about_the_opposite_corner() {
+        let text = Geometry::Text {
+            text: "Hi".into(),
+            x: 0.0,
+            y: 0.0,
+            height_mm: 10.0,
+            font: Default::default(),
+            align: Default::default(),
+            letter_spacing_mm: 1.0,
+        };
+        let (lo, hi) = text.bounds().unwrap();
+        // Drag the bottom-right corner so the box doubles in both directions.
+        let to = [lo[0] + 2.0 * (hi[0] - lo[0]), lo[1] + 2.0 * (hi[1] - lo[1])];
+        let g = apply_handle(&text, Handle::Edge { sx: 1, sy: 1 }, to);
+        let Geometry::Text {
+            height_mm,
+            letter_spacing_mm,
+            ..
+        } = &g
+        else {
+            panic!()
+        };
+        assert!((height_mm - 20.0).abs() < 1e-6 && (letter_spacing_mm - 2.0).abs() < 1e-6);
+        let (nlo, nhi) = g.bounds().unwrap();
+        assert!(
+            (nlo[0] - lo[0]).abs() < 1e-6 && (nlo[1] - lo[1]).abs() < 1e-6,
+            "top-left stays put"
+        );
+        assert!(((nhi[0] - nlo[0]) - 2.0 * (hi[0] - lo[0])).abs() < 0.01);
+    }
+
+    #[test]
+    fn dragging_a_polyline_point_moves_only_that_point() {
+        let line = Geometry::Polyline {
+            points: vec![[0.0, 0.0], [5.0, 5.0], [10.0, 0.0]],
+            closed: false,
+        };
+        let g = apply_handle(&line, Handle::Point(1), [5.0, 9.0]);
+        assert_eq!(
+            g,
+            Geometry::Polyline {
+                points: vec![[0.0, 0.0], [5.0, 9.0], [10.0, 0.0]],
+                closed: false
+            }
+        );
+    }
+
+    #[test]
+    fn nearest_segment_finds_where_to_insert() {
+        let pts = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]];
+        let (at, q, d) = nearest_segment(&pts, false, [4.0, 1.0]).unwrap();
+        assert_eq!((at, q), (1, [4.0, 0.0]));
+        assert!((d - 1.0).abs() < 1e-9);
+        let (at, ..) = nearest_segment(&pts, false, [11.0, 6.0]).unwrap();
+        assert_eq!(at, 2);
+        // Closed: the segment back to the start can be chosen.
+        let (at, ..) = nearest_segment(&pts, true, [4.0, 5.5]).unwrap();
+        assert_eq!(at, 3);
+        assert_eq!(nearest_segment(&pts[..1], false, [0.0, 0.0]), None);
     }
 
     #[test]

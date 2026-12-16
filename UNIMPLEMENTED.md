@@ -51,8 +51,6 @@ Entries are roughly ordered by importance within each section.
 - **Color and thread ordering.** Objects sew in file order; there is no color-change
   minimization or travel-distance optimization.
 - **Thread brands.** Only the Janome palette; no mapping to other brands' thread charts.
-- **Auto-centering.** Designs are sewn where they are placed relative to the hoop center;
-  there is no "center this design" option.
 - **Project format migration.** `version` is checked, but only version 1 exists and there is
   no migration path.
 
@@ -70,9 +68,9 @@ The desktop editor (`crates/app`, egui) covers drawing rectangles, ellipses and 
 selecting and moving, per-object stitch and color settings, undo/redo, project save/open, and
 JEF export, and asks before discarding unsaved changes. Missing:
 
-- **Canvas editing tools.** No resize/rotate handles, no dragging individual polyline points
-  (points are editable only numerically in the inspector), no snapping, no multi-select, no
-  copy/paste, no groups.
+- **More canvas editing.** Shapes can be moved and resized by handles, and polyline points
+  can be dragged, inserted (double-click a segment) and deleted (Ctrl+click). Missing: rotation,
+  snapping, multi-select, copy/paste, groups, and aligning/distributing objects.
 - **Concave shapes in the shapes view.** egui only fills convex polygons, so concave polylines
   (like the star in `hello.json`) show as outlines; rects and ellipses are filled.
 - **Stitch preview performance.** Stitches are drawn as immediate-mode lines with only

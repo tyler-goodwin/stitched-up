@@ -13,10 +13,16 @@ const FABRIC: Color32 = Color32::from_rgb(0xf4, 0xf1, 0xea);
 const ACCENT: Color32 = Color32::from_rgb(0x1e, 0x8c, 0xff);
 /// How close (in screen pixels) a click must be to a thin shape to select it.
 const PICK_PX: f64 = 6.0;
+/// How close (in screen pixels) the pointer must be to grab a selection handle.
+const HANDLE_PX: f32 = 8.0;
 
 pub fn thread_color(index: u8) -> Color32 {
     let rgb = jef::palette::color(index).map_or(0, |c| c.rgb);
     Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
+}
+
+fn world_at_view(view: crate::view::View, rect: Rect, p: Pos2) -> [f64; 2] {
+    view.to_world(rect, p)
 }
 
 fn with_alpha(c: Color32, a: u8) -> Color32 {
@@ -68,7 +74,16 @@ impl App {
                 .input(|i| i.pointer.press_origin())
                 .unwrap_or(rect.center());
             let w = world_at(self, origin);
+            let grabbed = (self.tool == Tool::Select)
+                .then(|| self.handle_at(rect, origin))
+                .flatten();
             self.drag = match self.tool {
+                Tool::Select if grabbed.is_some() => {
+                    let handle = grabbed.unwrap();
+                    let original = self.selected_geometry().cloned();
+                    self.handle_drag = original.map(|g| (handle, g));
+                    Drag::Handle
+                }
                 Tool::Select => match edit::hit(&self.project, w, tol) {
                     Some(i) => {
                         self.selected = Some(i);
@@ -84,6 +99,20 @@ impl App {
         if response.dragged_by(PointerButton::Primary) {
             match self.drag {
                 Drag::Pan => self.view.pan_px(response.drag_delta()),
+                Drag::Handle => {
+                    if let (Some((handle, original)), Some(p), Some(i)) = (
+                        self.handle_drag.clone(),
+                        response.interact_pointer_pos(),
+                        self.selected,
+                    ) && let Some(obj) = self.project.objects.get_mut(i)
+                    {
+                        obj.geometry = edit::apply_handle(
+                            &original,
+                            handle,
+                            world_at_view(self.view, rect, p),
+                        );
+                    }
+                }
                 Drag::Move => {
                     if let Some(obj) = self.selected.and_then(|i| self.project.objects.get_mut(i)) {
                         let d = response.drag_delta();
@@ -102,21 +131,80 @@ impl App {
                 self.finish_drag_shape(start, end);
             }
             self.drag = Drag::None;
+            self.handle_drag = None;
         }
 
         if response.clicked_by(PointerButton::Primary)
             && let Some(p) = response.interact_pointer_pos()
         {
             let w = world_at(self, p);
+            let ctrl = ui.input(|i| i.modifiers.command);
+            let removed = self.tool == Tool::Select && ctrl && self.remove_point_at(rect, p);
+            if !removed {
+                match self.tool {
+                    Tool::Select => self.selected = edit::hit(&self.project, w, tol),
+                    Tool::Polyline => self.pending.push(w),
+                    Tool::Text => self.add_text_at(w),
+                    _ => {}
+                }
+            }
+        }
+        if response.double_clicked_by(PointerButton::Primary) {
             match self.tool {
-                Tool::Select => self.selected = edit::hit(&self.project, w, tol),
-                Tool::Polyline => self.pending.push(w),
-                Tool::Text => self.add_text_at(w),
+                Tool::Polyline => self.finish_polyline(),
+                Tool::Select => {
+                    if let Some(p) = response.interact_pointer_pos() {
+                        self.insert_point_at(world_at(self, p), tol);
+                    }
+                }
                 _ => {}
             }
         }
-        if response.double_clicked_by(PointerButton::Primary) && self.tool == Tool::Polyline {
-            self.finish_polyline();
+    }
+
+    fn selected_geometry(&self) -> Option<&Geometry> {
+        self.selected
+            .and_then(|i| self.project.objects.get(i))
+            .map(|o| &o.geometry)
+    }
+
+    /// The handle of the selected object under screen position `s`, if any.
+    fn handle_at(&self, rect: Rect, s: Pos2) -> Option<edit::Handle> {
+        let g = self.selected_geometry()?;
+        edit::handles(g)
+            .into_iter()
+            .map(|(h, p)| (h, self.view.to_screen(rect, p).distance(s)))
+            .filter(|&(_, d)| d <= HANDLE_PX)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(h, _)| h)
+    }
+
+    /// Ctrl-click on a polyline vertex deletes it (a line keeps at least two points).
+    fn remove_point_at(&mut self, rect: Rect, s: Pos2) -> bool {
+        let Some(edit::Handle::Point(i)) = self.handle_at(rect, s) else {
+            return false;
+        };
+        if let Some(Geometry::Polyline { points, .. }) = self
+            .selected
+            .and_then(|k| self.project.objects.get_mut(k))
+            .map(|o| &mut o.geometry)
+            && points.len() > 2
+        {
+            points.remove(i);
+        }
+        true
+    }
+
+    /// Double-clicking on the selected polyline adds a vertex there.
+    fn insert_point_at(&mut self, w: [f64; 2], tol: f64) {
+        if let Some(Geometry::Polyline { points, closed }) = self
+            .selected
+            .and_then(|k| self.project.objects.get_mut(k))
+            .map(|o| &mut o.geometry)
+            && let Some((at, q, d)) = edit::nearest_segment(points, *closed, w)
+            && d <= tol
+        {
+            points.insert(at, q);
         }
     }
 
@@ -321,6 +409,11 @@ impl App {
         }
         painter.add(Shape::line(pts, Stroke::new(2.0, with_alpha(ACCENT, 200))));
         painter.rect_stroke(bbox, 2.0, Stroke::new(1.0, ACCENT), StrokeKind::Outside);
+        for (_, p) in edit::handles(&obj.geometry) {
+            let r = Rect::from_center_size(self.view.to_screen(rect, p), Vec2::splat(8.0));
+            painter.rect_filled(r, 1.0, Color32::WHITE);
+            painter.rect_stroke(r, 1.0, Stroke::new(1.5, ACCENT), StrokeKind::Middle);
+        }
     }
 
     fn paint_creation(&self, painter: &egui::Painter, rect: Rect) {

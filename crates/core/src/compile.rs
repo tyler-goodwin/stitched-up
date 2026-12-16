@@ -103,10 +103,11 @@ pub fn compile(project: &Project) -> Result<Compiled, Error> {
                     && d > trim_len
                     && matches!(ops.last(), Some(Op::Stitch { .. }))
                 {
-                    if locks && !tied_off {
-                        if let Some(prev) = before {
-                            lock(&mut ops, at, prev);
-                        }
+                    if locks
+                        && !tied_off
+                        && let Some(prev) = before
+                    {
+                        lock(&mut ops, at, prev);
                     }
                     ops.push(Op::Trim);
                     after_trim = true;
@@ -124,10 +125,11 @@ pub fn compile(project: &Project) -> Result<Compiled, Error> {
                     y: start.1,
                 });
             }
-            if locks && (run.lock_start || after_trim) {
-                if let Some(&next) = pts.get(1) {
-                    lock(&mut ops, start, next);
-                }
+            if locks
+                && (run.lock_start || after_trim)
+                && let Some(&next) = pts.get(1)
+            {
+                lock(&mut ops, start, next);
             }
             after_trim = false;
             for &(x, y) in &pts[1..] {
@@ -136,11 +138,12 @@ pub fn compile(project: &Project) -> Result<Compiled, Error> {
             at = *pts.last().unwrap();
             before = pts.len().checked_sub(2).map(|k| pts[k]);
             tied_off = false;
-            if locks && run.lock_end {
-                if let Some(prev) = before {
-                    lock(&mut ops, at, prev);
-                    tied_off = true;
-                }
+            if locks
+                && run.lock_end
+                && let Some(prev) = before
+            {
+                lock(&mut ops, at, prev);
+                tied_off = true;
             }
         }
     }
@@ -173,13 +176,12 @@ pub fn compile(project: &Project) -> Result<Compiled, Error> {
     for (i, obj) in project.objects.iter().enumerate() {
         if let (Geometry::Text { height_mm, .. }, StitchSpec::Fill { .. }) =
             (&obj.geometry, &obj.stitch)
+            && *height_mm < MIN_FILLED_TEXT_MM
         {
-            if *height_mm < MIN_FILLED_TEXT_MM {
-                warnings.push(format!(
+            warnings.push(format!(
                     "object {}: filled text under {MIN_FILLED_TEXT_MM} mm tall rarely sews cleanly; use a taller size or a running stitch outline",
                     i + 1
                 ));
-            }
         }
     }
     let stats = Stats {

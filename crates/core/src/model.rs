@@ -34,6 +34,29 @@ impl Project {
         Ok(project)
     }
 
+    /// Bounding box of every object's geometry as `(min, max)`, or `None` if there is none.
+    pub fn bounds(&self) -> Option<([f64; 2], [f64; 2])> {
+        self.objects
+            .iter()
+            .filter_map(|o| o.geometry.bounds())
+            .reduce(|(lo, hi), (l, h)| {
+                (
+                    [lo[0].min(l[0]), lo[1].min(l[1])],
+                    [hi[0].max(h[0]), hi[1].max(h[1])],
+                )
+            })
+    }
+
+    /// Move every object so the design's bounding box is centered on the hoop center.
+    pub fn center(&mut self) {
+        if let Some((lo, hi)) = self.bounds() {
+            let (dx, dy) = (-(lo[0] + hi[0]) / 2.0, -(lo[1] + hi[1]) / 2.0);
+            for obj in &mut self.objects {
+                obj.geometry.translate(dx, dy);
+            }
+        }
+    }
+
     pub fn to_json(&self) -> Result<String, Error> {
         Ok(serde_json::to_string_pretty(self)?)
     }
@@ -391,6 +414,22 @@ there"
         assert_eq!(again.objects[0].geometry, p.objects[0].geometry);
         let (lo, hi) = p.objects[0].geometry.bounds().unwrap();
         assert!(hi[0] > lo[0] && hi[1] > lo[1]);
+    }
+
+    #[test]
+    fn centering_puts_the_bounding_box_on_the_origin() {
+        let mut p = Project::from_json(
+            r##"{"objects":[
+              {"geometry":{"type":"rect","x":10,"y":20,"width":10,"height":10},"stitch":{"type":"fill"},"color":"#000000"},
+              {"geometry":{"type":"polyline","points":[[40,0],[50,5]]},"stitch":{"type":"running"},"color":"#000000"}]}"##,
+        )
+        .unwrap();
+        assert_eq!(p.bounds(), Some(([10.0, 0.0], [50.0, 30.0])));
+        p.center();
+        assert_eq!(p.bounds(), Some(([-20.0, -15.0], [20.0, 15.0])));
+        let mut empty = Project::from_json(r#"{"objects":[]}"#).unwrap();
+        empty.center();
+        assert_eq!(empty.bounds(), None);
     }
 
     #[test]

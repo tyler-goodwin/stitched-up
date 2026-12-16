@@ -88,6 +88,16 @@ impl App {
                     }
                     ui.separator();
                     if ui
+                        .add_enabled(
+                            !self.project.objects.is_empty(),
+                            egui::Button::new("Center design in hoop"),
+                        )
+                        .clicked()
+                    {
+                        self.project.center();
+                        ui.close();
+                    }
+                    if ui
                         .add_enabled(self.selected.is_some(), egui::Button::new("Delete   Del"))
                         .clicked()
                     {
@@ -113,7 +123,15 @@ impl App {
     /// What the active drawing tool expects next, shown in the status bar.
     pub fn tool_hint(&self) -> Option<String> {
         match self.tool {
-            Tool::Select => None,
+            Tool::Select => match self.selected.and_then(|i| self.project.objects.get(i)).map(|o| &o.geometry) {
+                Some(Geometry::Polyline { .. }) => Some(
+                    "Drag a point to reshape. Double-click a segment to add a point. Ctrl+click a point to delete it."
+                        .into(),
+                ),
+                Some(Geometry::Text { .. }) => Some("Drag to move. Drag a corner to scale the text.".into()),
+                Some(_) => Some("Drag to move. Drag a handle to resize.".into()),
+                None => None,
+            },
             Tool::Rect => Some("Rectangle: drag on the canvas to draw. Esc to cancel.".into()),
             Tool::Ellipse => Some("Ellipse: drag on the canvas to draw. Esc to cancel.".into()),
             Tool::Text => Some(

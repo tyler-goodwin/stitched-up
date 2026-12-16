@@ -28,6 +28,8 @@ pub struct Runner {
     ppp: f32,
     time: f64,
     close_next: bool,
+    /// Modifier keys held during frames (e.g. Ctrl for ctrl-click).
+    pub modifiers: egui::Modifiers,
     textures: HashMap<TextureId, Texture>,
 }
 
@@ -41,6 +43,7 @@ impl Runner {
             ppp: pixels_per_point,
             time: 0.0,
             close_next: false,
+            modifiers: egui::Modifiers::NONE,
             textures: HashMap::new(),
         }
     }
@@ -55,6 +58,8 @@ impl Runner {
     pub fn frame(&mut self, app: &mut App, events: Vec<Event>) -> FullOutput {
         self.time += 0.05;
         let points = Vec2::new(self.size[0] as f32, self.size[1] as f32) / self.ppp;
+        let mut events = events;
+        events.insert(0, Event::ModifiersChanged(self.modifiers));
         let mut raw = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, points)),
             time: Some(self.time),
@@ -120,7 +125,7 @@ impl Runner {
                     let Some(tex) = self.textures.get(&mesh.texture_id) else {
                         continue;
                     };
-                    for tri in mesh.indices.chunks_exact(3) {
+                    for tri in mesh.indices.as_chunks::<3>().0 {
                         let v = [
                             &mesh.vertices[tri[0] as usize],
                             &mesh.vertices[tri[1] as usize],

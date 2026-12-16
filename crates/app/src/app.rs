@@ -39,7 +39,11 @@ pub enum Drag {
     None,
     Pan,
     Move,
-    Create { start: [f64; 2] },
+    /// Dragging a handle of the selected object; see `App::handle_drag`.
+    Handle,
+    Create {
+        start: [f64; 2],
+    },
 }
 
 /// One connected run of stitches, pre-converted for drawing. Points are in world mm.
@@ -91,6 +95,8 @@ pub struct App {
     pub view: View,
     pub need_fit: bool,
     pub drag: Drag,
+    /// The handle being dragged and the geometry as it was when the drag began.
+    pub handle_drag: Option<(crate::edit::Handle, stitched_up_core::model::Geometry)>,
     /// Points of the polyline being drawn.
     pub pending: Vec<[f64; 2]>,
     /// World position of the pointer over the canvas, if any.
@@ -140,6 +146,7 @@ impl App {
             view: View::default(),
             need_fit: true,
             drag: Drag::None,
+            handle_drag: None,
             pending: Vec::new(),
             cursor: None,
             canvas_rect: egui::Rect::NOTHING,

@@ -382,3 +382,180 @@ fn clicking_inside_text_selects_it_and_dragging_moves_it() {
         _ => unreachable!(),
     }
 }
+
+fn make_rect(h: &mut Harness, a: [f64; 2], b: [f64; 2]) {
+    h.app.tool = Tool::Rect;
+    h.drag(h.at(a), h.at(b));
+}
+
+#[test]
+fn dragging_a_corner_handle_resizes_and_is_one_undo_step() {
+    let mut h = Harness::new();
+    make_rect(&mut h, [-20.0, -10.0], [20.0, 10.0]);
+    let (x0, y0, w0, h0) = rect_of(&h.app, 0);
+
+    // The bottom-right corner handle sits at (20, 10); drag it out by (10, 5).
+    h.drag(h.at([20.0, 10.0]), h.at([30.0, 15.0]));
+    let (x1, y1, w1, h1) = rect_of(&h.app, 0);
+    assert!(
+        (x1 - x0).abs() < 1e-9 && (y1 - y0).abs() < 1e-9,
+        "the opposite corner stays put"
+    );
+    assert!(
+        (w1 - w0 - 10.0).abs() < 1.0 && (h1 - h0 - 5.0).abs() < 1.0,
+        "{w1} x {h1}"
+    );
+
+    h.app.undo();
+    h.frame(vec![]);
+    assert_eq!(
+        rect_of(&h.app, 0),
+        (x0, y0, w0, h0),
+        "the whole drag is a single undo step"
+    );
+}
+
+#[test]
+fn an_edge_handle_changes_one_dimension_only() {
+    let mut h = Harness::new();
+    make_rect(&mut h, [-20.0, -10.0], [20.0, 10.0]);
+    let (x0, y0, w0, h0) = rect_of(&h.app, 0);
+    h.drag(h.at([20.0, 0.0]), h.at([35.0, 7.0])); // right-edge handle; the y movement is ignored
+    let (x1, y1, w1, h1) = rect_of(&h.app, 0);
+    assert_eq!((x1, y1), (x0, y0));
+    assert!((w1 - w0 - 15.0).abs() < 1.0, "{w1}");
+    assert!((h1 - h0).abs() < 1e-9, "height unchanged");
+}
+
+#[test]
+fn dragging_inside_a_selected_shape_still_moves_it() {
+    let mut h = Harness::new();
+    make_rect(&mut h, [-20.0, -10.0], [20.0, 10.0]);
+    let (x0, _, w0, _) = rect_of(&h.app, 0);
+    h.drag(h.at([0.0, 0.0]), h.at([6.0, 0.0]));
+    let (x1, _, w1, _) = rect_of(&h.app, 0);
+    assert!((x1 - x0 - 6.0).abs() < 1.0);
+    assert_eq!(w0, w1, "moving doesn't resize");
+}
+
+fn polyline_points(app: &App) -> Vec<[f64; 2]> {
+    match &app.project.objects[0].geometry {
+        Geometry::Polyline { points, .. } => points.clone(),
+        g => panic!("{g:?}"),
+    }
+}
+
+fn make_polyline(h: &mut Harness) {
+    h.app.tool = Tool::Polyline;
+    for p in [[-20.0, 0.0], [0.0, 15.0], [20.0, 0.0]] {
+        h.click(h.at(p));
+    }
+    h.key(Key::Enter);
+}
+
+#[test]
+fn dragging_a_polyline_point_moves_just_that_point() {
+    let mut h = Harness::new();
+    make_polyline(&mut h);
+    let before = polyline_points(&h.app);
+    h.drag(h.at([0.0, 15.0]), h.at([0.0, 30.0]));
+    let after = polyline_points(&h.app);
+    assert_eq!(after.len(), 3);
+    assert_eq!(after[0], before[0]);
+    assert_eq!(after[2], before[2]);
+    assert!(
+        (after[1][1] - 30.0).abs() < 0.5 && (after[1][0] - before[1][0]).abs() < 0.5,
+        "{:?}",
+        after[1]
+    );
+}
+
+#[test]
+fn ctrl_click_deletes_a_polyline_point_but_keeps_two() {
+    let mut h = Harness::new();
+    make_polyline(&mut h);
+    h.runner.modifiers = egui::Modifiers::COMMAND;
+    h.click(h.at([0.0, 15.0]));
+    assert_eq!(polyline_points(&h.app).len(), 2, "middle point removed");
+    h.click(h.at([-20.0, 0.0]));
+    assert_eq!(
+        polyline_points(&h.app).len(),
+        2,
+        "a line keeps at least two points"
+    );
+    h.runner.modifiers = egui::Modifiers::NONE;
+}
+
+#[test]
+fn double_clicking_a_segment_inserts_a_point() {
+    let mut h = Harness::new();
+    make_polyline(&mut h);
+    // Halfway along the first segment, (-20,0) to (0,15).
+    let mid = h.at([-10.0, 7.5]);
+    h.click(mid);
+    h.click(mid);
+    let pts = polyline_points(&h.app);
+    assert_eq!(pts.len(), 4, "{pts:?}");
+    assert!(
+        (pts[1][0] + 10.0).abs() < 1.0 && (pts[1][1] - 7.5).abs() < 1.0,
+        "{:?}",
+        pts[1]
+    );
+}
+
+#[test]
+fn dragging_a_text_corner_scales_the_text() {
+    let mut h = Harness::new();
+    h.app.tool = Tool::Text;
+    h.click(h.at([-30.0, 10.0]));
+    let (lo, hi) = h.app.project.objects[0].geometry.bounds().unwrap();
+    let h0 = match h.app.project.objects[0].geometry {
+        Geometry::Text { height_mm, .. } => height_mm,
+        _ => unreachable!(),
+    };
+    // Drag the bottom-right corner outward so the box grows by 50% each way.
+    let to = [lo[0] + 1.5 * (hi[0] - lo[0]), lo[1] + 1.5 * (hi[1] - lo[1])];
+    h.drag(h.at(hi), h.at(to));
+    match h.app.project.objects[0].geometry {
+        Geometry::Text { height_mm, .. } => {
+            assert!(
+                (height_mm / h0 - 1.5).abs() < 0.1,
+                "scaled to {height_mm} from {h0}"
+            );
+        }
+        _ => unreachable!(),
+    }
+}
+
+#[test]
+fn an_unselected_shapes_corner_moves_it_instead_of_resizing() {
+    let mut h = Harness::new();
+    make_rect(&mut h, [-20.0, -10.0], [20.0, 10.0]);
+    h.click(h.at([60.0, 40.0])); // deselect
+    assert_eq!(h.app.selected, None);
+    let (x0, y0, w0, h0) = rect_of(&h.app, 0);
+    // Without a selection there are no handles, so this grabs the shape itself.
+    h.drag(h.at([20.0, 10.0]), h.at([30.0, 15.0]));
+    let (x1, y1, w1, h1) = rect_of(&h.app, 0);
+    assert_eq!((w1, h1), (w0, h0), "size unchanged");
+    assert!(
+        (x1 - x0 - 10.0).abs() < 1.0 && (y1 - y0 - 5.0).abs() < 1.0,
+        "moved by the drag"
+    );
+}
+
+#[test]
+fn selecting_an_object_shows_how_to_edit_it() {
+    let mut h = Harness::new();
+    make_polyline(&mut h);
+    assert!(
+        h.app
+            .tool_hint()
+            .unwrap()
+            .contains("Double-click a segment")
+    );
+    h.click(h.at([60.0, 40.0]));
+    assert_eq!(h.app.tool_hint(), None, "no hint with nothing selected");
+    make_rect(&mut h, [-20.0, -10.0], [20.0, 10.0]);
+    assert!(h.app.tool_hint().unwrap().contains("handle to resize"));
+}
