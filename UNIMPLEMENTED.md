@@ -51,6 +51,20 @@ Entries are roughly ordered by importance within each section.
   satin option, and it starts at the vertex nearest the end of the fill, not at a chosen point.
 - **Edge quality for fills.** Row ends sit exactly on the outline with no inset or overlap
   control.
+- **Overlap knockout (thread saving).** Objects sew in order and each is stitched in full, so
+  where a shape sits on top of another the hidden part underneath is sewn anyway: wasted thread
+  and time, extra bulk, and puckering. Wanted: subtract the area covered by later objects from
+  earlier fills, at generation time, so the JSON keeps the original shapes. Needs a polygon
+  boolean (union/difference) library or our own, per-object or project-wide control, and care:
+  leave a small overlap under the top shape (about the pull compensation) so fabric does not show
+  at the seam, only knock out under things that fully cover (fills, and satins including their
+  width; not running stitch), keep underlay inside the remaining area, and handle compound
+  shapes and text (the result is rings with holes, which fills already accept). Also needs
+  warnings for near-total overlap.
+- **Satin border on fills.** A fill can have a running-stitch lap (`outline`), but not a satin
+  border, which is the usual way to finish a filled shape. Wanted: a fill plus satin edge combo
+  for shapes (width, density, optional underlay), sewn after the fill and covering the row ends.
+  It could share the knockout work: the fill is trimmed under the border.
 - **Stitch-density safety.** Warns on spacing under 0.25 mm or over 0.8 mm, satin wider than
   7 mm, and designs over 100,000 stitches. The thresholds are fixed guesses (not settings, not
   checked on a machine), and nothing checks stitch length or overlapping objects.
@@ -91,6 +105,9 @@ The desktop editor (`crates/app`, egui) covers drawing rectangles, ellipses and 
 selecting and moving, per-object stitch and color settings, undo/redo, project save/open, and
 JEF export, and asks before discarding unsaved changes. Missing:
 
+- **Reordering objects by dragging.** The object list has only Up and Down buttons. Wanted:
+  drag an entry to a new position (with an insertion marker, one undo step, and moving a
+  multi-selection together), since sewing order also decides what covers what.
 - **More canvas editing.** Shapes can be moved and resized by handles, and polyline points
   can be dragged, inserted (double-click a segment) and deleted (Ctrl+click). Shift/Ctrl-click or
   Ctrl+A selects several objects, which move, delete, duplicate, recolor, copy, cut and paste
