@@ -948,6 +948,13 @@ impl App {
         edit::arrange(&mut self.project, &all, how);
     }
 
+    /// Align the selection, as one unit, to an edge or the center of the hoop.
+    pub fn align_selected_to_hoop(&mut self, how: edit::Arrange) {
+        let all = self.all_selected();
+        let area = self.hoop_box();
+        edit::align_to_area(&mut self.project, &all, how, area);
+    }
+
     pub fn transform_selected(&mut self, t: Transform) {
         let all = self.all_selected();
         let boxes = all

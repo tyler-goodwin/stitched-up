@@ -1488,6 +1488,18 @@ fn aligning_the_selection_uses_every_selected_object_and_nothing_else() {
     assert_eq!(h.app.project, before);
 }
 
+#[test]
+fn aligning_to_the_hoop_works_for_a_single_object() {
+    let mut h = Harness::new();
+    three_rects(&mut h);
+    h.app.select_set(vec![1]);
+    h.app.align_selected_to_hoop(crate::edit::Arrange::AlignRight);
+    h.frame(vec![]);
+    let (_, hi) = h.app.project.objects[1].geometry.bounds().unwrap();
+    let (_, hoop_hi) = h.app.hoop_box();
+    assert!((hi[0] - hoop_hi[0]).abs() < 1e-6);
+}
+
 // ---- filled shapes on the canvas ---------------------------------------------------------
 
 #[test]

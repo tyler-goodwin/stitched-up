@@ -172,6 +172,16 @@ impl App {
                         self.ungroup_selected();
                         ui.close();
                     }
+                    ui.add_enabled_ui(!self.all_selected().is_empty(), |ui| {
+                        ui.menu_button("Align to hoop", |ui| {
+                            for (label, how) in &ARRANGE[..6] {
+                                if ui.button(*label).clicked() {
+                                    self.align_selected_to_hoop(*how);
+                                    ui.close();
+                                }
+                            }
+                        });
+                    });
                     ui.add_enabled_ui(self.all_selected().len() >= 2, |ui| {
                         ui.menu_button("Align and distribute", |ui| {
                             for (label, how) in ARRANGE {
@@ -673,6 +683,21 @@ impl App {
             }
         });
         let count = self.all_selected().len();
+        if count >= 1 {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Align to hoop");
+                for (label, how) in &ARRANGE[..6] {
+                    let short = label.trim_start_matches("Align ");
+                    if ui
+                        .button(short)
+                        .on_hover_text(format!("{label} of the hoop"))
+                        .clicked()
+                    {
+                        self.align_selected_to_hoop(*how);
+                    }
+                }
+            });
+        }
         if count >= 2 {
             ui.horizontal_wrapped(|ui| {
                 ui.label("Align");

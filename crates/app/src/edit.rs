@@ -330,6 +330,39 @@ pub fn arrange(project: &mut Project, indices: &[usize], how: Arrange) {
     }
 }
 
+/// Move the objects at `indices`, as one unit, so their combined box lines up with the edge or
+/// center of `area` (the hoop). One object is enough. Only the six align kinds apply.
+pub fn align_to_area(
+    project: &mut Project,
+    indices: &[usize],
+    how: Arrange,
+    area: ([f64; 2], [f64; 2]),
+) {
+    let boxes: Vec<_> = indices
+        .iter()
+        .filter_map(|&i| project.objects.get(i)?.geometry.bounds())
+        .collect();
+    let Some((lo, hi)) = union_box(&boxes) else {
+        return;
+    };
+    let (alo, ahi) = area;
+    let d = match how {
+        Arrange::AlignLeft => [alo[0] - lo[0], 0.0],
+        Arrange::AlignRight => [ahi[0] - hi[0], 0.0],
+        Arrange::AlignCenter => [(alo[0] + ahi[0]) / 2.0 - (lo[0] + hi[0]) / 2.0, 0.0],
+        Arrange::AlignTop => [0.0, alo[1] - lo[1]],
+        Arrange::AlignBottom => [0.0, ahi[1] - hi[1]],
+        Arrange::AlignMiddle => [0.0, (alo[1] + ahi[1]) / 2.0 - (lo[1] + hi[1]) / 2.0],
+        _ => return,
+    };
+    let mut seen = std::collections::HashSet::new();
+    for &i in indices {
+        if i < project.objects.len() && seen.insert(i) {
+            project.objects[i].geometry.translate(d[0], d[1]);
+        }
+    }
+}
+
 /// `v` snapped to the nearest of `guides` within `tol`, else to the multiple of `grid` (if any).
 fn snap_axis(v: f64, grid: Option<f64>, guides: impl Iterator<Item = f64>, tol: f64) -> f64 {
     let near = guides
@@ -1056,6 +1089,23 @@ mod tests {
             panic!()
         };
         assert!(points.iter().flatten().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn aligning_to_the_hoop_moves_the_selection_as_one_unit() {
+        let mut p = boxes_at(&[(0.0, 0.0, 10.0, 10.0), (30.0, 20.0, 20.0, 4.0)]);
+        let before: Vec<_> = (0..p.objects.len())
+            .map(|i| p.objects[i].geometry.bounds().unwrap())
+            .collect();
+        let hoop = ([-55.0, -55.0], [55.0, 55.0]);
+        align_to_area(&mut p, &[0, 1], Arrange::AlignLeft, hoop);
+        let b: Vec<_> = (0..2).map(|i| p.objects[i].geometry.bounds().unwrap()).collect();
+        assert!((b[0].0[0].min(b[1].0[0]) + 55.0).abs() < 1e-9, "left edge on the hoop");
+        // Relative positions are kept.
+        assert!(((b[1].0[0] - b[0].0[0]) - (before[1].0[0] - before[0].0[0])).abs() < 1e-9);
+        align_to_area(&mut p, &[0], Arrange::AlignMiddle, hoop);
+        let (lo, hi) = p.objects[0].geometry.bounds().unwrap();
+        assert!(((lo[1] + hi[1]) / 2.0).abs() < 1e-9, "a single object centers on the hoop");
     }
 
     #[test]
