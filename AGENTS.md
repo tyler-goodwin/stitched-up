@@ -39,12 +39,23 @@ Desktop editor (for the user to run; see the rule below):
 cargo run -p stitched-up-app -- examples/hello.json
 ```
 
-**Never launch the GUI yourself.** Do not run `stitched-up-app`, including with `--screenshot`:
-it opens a real window on the user's desktop and interrupts them. Verify UI changes with the
-headless tests in `crates/app/src/tests.rs` (they drive real frames with synthetic events), plus
-`cargo build`/`cargo test`/`cargo clippy`. If something can only be judged by looking at it, say so
-and ask the user to look rather than opening the window. (The `--screenshot`, `--select` and
-`--view` flags exist for the user's own use; they still open a window.)
+**Never open the GUI window yourself.** Do not run `stitched-up-app` without `--render`: it opens a
+real window on the user's desktop and interrupts them.
+
+To *look* at the UI, render it headlessly. This paints the real UI with a software rasterizer
+(`crates/app/src/headless.rs`) and never opens a window or touches the GPU:
+
+```
+cargo run -p stitched-up-app -- examples/hello.json --select 1 --view stitches --render out.png --size 1360x860
+```
+
+Then open the PNG with the Read tool. `--select N` and `--view design|stitches|both` set state
+first. Write PNGs to the scratchpad, not the repo. If the user has the app running, Windows will
+refuse to overwrite its exe: build into another directory with `CARGO_TARGET_DIR=...`.
+
+To check *behavior*, use the headless tests in `crates/app/src/tests.rs` (they drive real frames
+with synthetic pointer and key events through `headless::Runner`). Together with `cargo test` and
+`cargo clippy` that is how UI work is verified.
 
 To verify against an independent implementation (needs `pip install pyembroidery pillow`):
 
@@ -84,8 +95,8 @@ machine has not been checked; do not claim it has.
   compares at the end; any difference recompiles and pushes an undo snapshot. A pointer gesture
   (drag) is one undo step (`in_gesture`). Code that replaces the project wholesale (undo, open,
   new) sets `suppress_history`. So UI code just mutates `self.project`; it doesn't manage history.
-- **Testing the UI.** This is the only way you verify UI behavior. `tests.rs` runs real frames through `egui::Context::run_ui` with synthetic
-  pointer/key events (no window). Add a test there for any new interaction. Keep logic that
+- **Testing the UI.** `tests.rs` runs real frames through `headless::Runner` (egui's `run_ui`) with synthetic
+  pointer/key events, and `Runner::paint` can rasterize a frame to pixels for assertions. Add a test there for any new interaction. Keep logic that
   doesn't need egui in `edit.rs`/`view.rs` where it is plain unit-testable.
 - **egui version.** eframe 0.38: the root hook is `App::ui(&mut Ui, ..)` (not `update`),
   panels are `egui::Panel::{left,right,top,bottom}(..).show(ui, ..)`, menus use

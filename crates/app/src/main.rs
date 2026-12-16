@@ -1,14 +1,16 @@
 //! Desktop editor for stitched-up.
 //!
 //! ```text
-//! stitched-up-app [project.json] [--screenshot out.png] [--select N] [--view design|stitches|both]
+//! stitched-up-app [project.json] [--select N] [--view design|stitches|both]
+//!                  [--render out.png [--size WxH]]
 //! ```
-//! `--screenshot` renders a few frames, saves the window to a PNG and exits, which is how the
-//! UI is checked without a person looking at it.
+//! `--render` paints the UI to a PNG with a software rasterizer and exits. It never opens a
+//! window, so it is safe to run from scripts and agent sessions.
 
 mod app;
 mod canvas;
 mod edit;
+mod headless;
 mod panels;
 #[cfg(test)]
 mod tests;
@@ -23,7 +25,20 @@ fn parse_args() -> Result<Args, String> {
     while let Some(a) = it.next() {
         let mut value = |name: &str| it.next().ok_or_else(|| format!("{name} needs a value"));
         match a.as_str() {
-            "--screenshot" => args.screenshot = Some(value("--screenshot")?.into()),
+            "--render" => args.render = Some(value("--render")?.into()),
+            "--size" => {
+                let v = value("--size")?;
+                let parse = |s: &str| {
+                    s.parse::<usize>()
+                        .ok()
+                        .filter(|&n| (100..=8000).contains(&n))
+                };
+                args.size = v
+                    .split_once('x')
+                    .and_then(|(w, h)| Some((parse(w)?, parse(h)?)))
+                    .map(Some)
+                    .ok_or("--size needs WIDTHxHEIGHT, e.g. 1360x860")?;
+            }
             "--select" => {
                 args.select = Some(
                     value("--select")?
@@ -54,6 +69,20 @@ fn main() -> eframe::Result {
             std::process::exit(2);
         }
     };
+    if let Some(out) = args.render.clone() {
+        let (w, h) = args.size.unwrap_or((1360, 860));
+        let mut app = App::from_args(args);
+        match headless::render_to_png(&mut app, w, h, &out) {
+            Ok(()) => {
+                println!("wrote {}", out.display());
+                return Ok(());
+            }
+            Err(e) => {
+                eprintln!("render failed: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1360.0, 860.0])

@@ -4,7 +4,6 @@ use crate::edit;
 use crate::view::View;
 use eframe::egui::{self, Color32, Key, KeyboardShortcut, Modifiers, Pos2};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
 use stitched_up_core::model::{CURRENT_VERSION, HoopSpec, Project, Settings};
 use stitched_up_core::{Compiled, Error, Stats, compile, preview};
 
@@ -14,6 +13,14 @@ pub enum Tool {
     Rect,
     Ellipse,
     Polyline,
+}
+
+/// An action that would discard unsaved changes, held until the user confirms.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Pending {
+    New,
+    Open,
+    Quit,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -53,19 +60,13 @@ pub struct Preview {
     pub compiled: Option<Compiled>,
 }
 
-/// Screenshot-and-quit automation, used to check the UI without a human.
-struct Auto {
-    out: PathBuf,
-    frames: u32,
-    requested: bool,
-    tx: mpsc::Sender<std::sync::Arc<egui::ColorImage>>,
-    rx: mpsc::Receiver<std::sync::Arc<egui::ColorImage>>,
-}
-
 #[derive(Default)]
 pub struct Args {
     pub file: Option<PathBuf>,
-    pub screenshot: Option<PathBuf>,
+    /// Render to this PNG without opening a window, then exit.
+    pub render: Option<PathBuf>,
+    /// Size for `render`, in pixels.
+    pub size: Option<(usize, usize)>,
     pub select: Option<usize>,
     pub mode: Option<ViewMode>,
 }
@@ -99,8 +100,12 @@ pub struct App {
     pub color: u8,
     pub preview: Preview,
     pub message: Option<(String, bool)>,
+    /// Set while the "save changes?" dialog is open.
+    pub confirm: Option<Pending>,
+    /// The window may close without asking (set once the user has decided).
+    allow_close: bool,
+    quit: bool,
     last_title: String,
-    auto: Option<Auto>,
 }
 
 pub fn blank_project() -> Project {
@@ -119,7 +124,6 @@ impl App {
     }
 
     pub fn from_args(args: Args) -> App {
-        let (tx, rx) = mpsc::channel();
         let mut app = App {
             project: blank_project(),
             path: None,
@@ -141,14 +145,10 @@ impl App {
             color: 10, // Red
             preview: Preview::default(),
             message: None,
+            confirm: None,
+            allow_close: false,
+            quit: false,
             last_title: String::new(),
-            auto: args.screenshot.map(|out| Auto {
-                out,
-                frames: 0,
-                requested: false,
-                tx,
-                rx,
-            }),
         };
         if let Some(file) = &args.file {
             app.open_path(file);
@@ -283,6 +283,50 @@ impl App {
         self.message = Some((text.into(), error));
     }
 
+    /// Do `action`, asking first if that would lose unsaved changes.
+    pub fn request(&mut self, action: Pending) {
+        if self.modified {
+            self.confirm = Some(action);
+        } else {
+            self.perform(action);
+        }
+    }
+
+    fn perform(&mut self, action: Pending) {
+        match action {
+            Pending::New => self.new_project(),
+            Pending::Open => self.open_dialog(),
+            Pending::Quit => {
+                self.allow_close = true;
+                self.quit = true;
+            }
+        }
+    }
+
+    /// "Save" in the dialog: save, then carry on if that worked (a cancelled save dialog or a
+    /// write error leaves the question open).
+    pub fn confirm_save(&mut self) {
+        if let Some(action) = self.confirm.take() {
+            self.save();
+            if self.modified {
+                self.confirm = Some(action);
+            } else {
+                self.perform(action);
+            }
+        }
+    }
+
+    pub fn confirm_discard(&mut self) {
+        if let Some(action) = self.confirm.take() {
+            self.modified = false;
+            self.perform(action);
+        }
+    }
+
+    pub fn confirm_cancel(&mut self) {
+        self.confirm = None;
+    }
+
     pub fn new_project(&mut self) {
         self.replace_project(blank_project());
         self.path = None;
@@ -411,13 +455,13 @@ impl App {
             self.save();
         }
         if open {
-            self.open_dialog();
+            self.request(Pending::Open);
         }
         if export {
             self.export_jef();
         }
         if new {
-            self.new_project();
+            self.request(Pending::New);
         }
         if redo || redo_alt {
             self.redo();
@@ -519,32 +563,6 @@ impl App {
         };
         format!("{name}{unsaved} \u{2014} Stitched Up")
     }
-
-    fn drive_screenshot(&mut self, ctx: &egui::Context) {
-        let Some(auto) = &mut self.auto else { return };
-        auto.frames += 1;
-        ctx.request_repaint();
-        // Give layout a few frames to settle before capturing.
-        if auto.frames == 6 && !auto.requested {
-            auto.requested = true;
-            let tx = auto.tx.clone();
-            ctx.request_screenshot(move |img| {
-                let _ = tx.send(img);
-            });
-        }
-        if let Ok(img) = auto.rx.try_recv() {
-            let [w, h] = img.resolution();
-            let raw: Vec<u8> = img.pixels().iter().flat_map(|c| c.to_array()).collect();
-            let saved = image::RgbaImage::from_raw(w as u32, h as u32, raw)
-                .ok_or_else(|| "bad image size".to_string())
-                .and_then(|im| im.save(&auto.out).map_err(|e| e.to_string()));
-            match saved {
-                Ok(()) => println!("wrote {}", auto.out.display()),
-                Err(e) => eprintln!("screenshot failed: {e}"),
-            }
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        }
-    }
 }
 
 impl App {
@@ -556,6 +574,10 @@ impl App {
         }
         let before = self.project.clone();
 
+        if ctx.input(|i| i.viewport().close_requested()) && self.modified && !self.allow_close {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.confirm = Some(Pending::Quit);
+        }
         self.shortcuts(&ctx);
         self.menu_bar(ui);
         self.status_bar(ui);
@@ -564,6 +586,11 @@ impl App {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ui, |ui| self.canvas(ui));
+        self.confirm_dialog(&ctx);
+        if self.quit {
+            self.quit = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
 
         if self.project != before {
             self.on_changed(before);
@@ -573,7 +600,6 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.last_title = title;
         }
-        self.drive_screenshot(&ctx);
     }
 }
 

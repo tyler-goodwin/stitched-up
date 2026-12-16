@@ -1,6 +1,6 @@
 //! Menu bar, tool/object list, inspector and status bar.
 
-use crate::app::{App, Tool, ViewMode};
+use crate::app::{App, Pending, Tool, ViewMode};
 use crate::canvas::thread_color;
 use crate::edit;
 use eframe::egui::{
@@ -40,11 +40,11 @@ impl App {
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.menu_button("File", |ui| {
                     if ui.button("New          Ctrl+N").clicked() {
-                        self.new_project();
+                        self.request(Pending::New);
                         ui.close();
                     }
                     if ui.button("Open...      Ctrl+O").clicked() {
-                        self.open_dialog();
+                        self.request(Pending::Open);
                         ui.close();
                     }
                     if ui.button("Save         Ctrl+S").clicked() {
@@ -62,6 +62,11 @@ impl App {
                         .clicked()
                     {
                         self.export_jef();
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui.button("Quit").clicked() {
+                        self.request(Pending::Quit);
                         ui.close();
                     }
                 });
@@ -120,6 +125,45 @@ impl App {
                     "Polyline: {n} points placed. Click to add more, double-click or Enter to finish, Esc to cancel."
                 ),
             }),
+        }
+    }
+
+    /// The "save changes?" dialog shown when an action would discard unsaved edits.
+    pub fn confirm_dialog(&mut self, ctx: &egui::Context) {
+        let Some(action) = self.confirm else { return };
+        let what = match action {
+            Pending::New => "start a new design",
+            Pending::Open => "open another design",
+            Pending::Quit => "quit",
+        };
+        let name = self
+            .path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "this design".into());
+        let response = egui::Modal::new(egui::Id::unique("confirm-unsaved")).show(ctx, |ui| {
+            ui.set_width(340.0);
+            ui.heading("Save changes?");
+            ui.add_space(6.0);
+            ui.label(format!(
+                "{name} has unsaved changes. Save them before you {what}?"
+            ));
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if ui.button("Save").clicked() {
+                    self.confirm_save();
+                }
+                if ui.button("Don't save").clicked() {
+                    self.confirm_discard();
+                }
+                if ui.button("Cancel").clicked() {
+                    self.confirm_cancel();
+                }
+            });
+        });
+        if response.should_close() {
+            self.confirm_cancel();
         }
     }
 

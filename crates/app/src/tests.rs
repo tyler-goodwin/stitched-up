@@ -1,38 +1,27 @@
 //! Drives the real UI with synthetic pointer and key events, without opening a window.
 
-use crate::app::{App, Args, Tool};
-use eframe::egui::{self, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, vec2};
+use crate::app::{App, Args, Pending, Tool};
+use crate::headless::Runner;
+use eframe::egui::{self, Event, Key, Modifiers, PointerButton, Pos2, vec2};
 use stitched_up_core::model::{Geometry, StitchSpec};
 
 struct Harness {
-    ctx: egui::Context,
+    runner: Runner,
     app: App,
-    time: f64,
 }
 
 impl Harness {
     fn new() -> Harness {
         let mut h = Harness {
-            ctx: egui::Context::default(),
+            runner: Runner::new(1360, 860, 1.0),
             app: App::from_args(Args::default()),
-            time: 0.0,
         };
         h.frame(vec![]); // first frame lays out the canvas and fits the hoop
         h
     }
 
     fn frame(&mut self, events: Vec<Event>) {
-        self.time += 0.05;
-        let raw = RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1360.0, 860.0))),
-            time: Some(self.time),
-            events,
-            ..Default::default()
-        };
-        let app = &mut self.app;
-        self.ctx
-            .run_ui(raw, |ui| app.frame_ui(ui))
-            .drop_without_applying_deltas();
+        let _ = self.runner.frame(&mut self.app, events);
     }
 
     fn at(&self, world: [f64; 2]) -> Pos2 {
@@ -272,4 +261,56 @@ fn window_title_is_plain_text() {
     assert!(!title.contains("stitched-up"), "{title}");
     h.app.project.name = "Badge".into();
     assert!(h.app.window_title().starts_with("Badge (unsaved changes)"));
+}
+
+fn draw_one(h: &mut Harness) {
+    h.app.tool = Tool::Rect;
+    h.drag(h.at([-10.0, -10.0]), h.at([10.0, 10.0]));
+}
+
+#[test]
+fn new_asks_before_discarding_unsaved_changes() {
+    let mut h = Harness::new();
+    draw_one(&mut h);
+    assert!(h.app.modified);
+
+    h.app.request(Pending::New);
+    h.frame(vec![]);
+    assert_eq!(h.app.confirm, Some(Pending::New));
+    assert_eq!(
+        h.app.project.objects.len(),
+        1,
+        "nothing is lost while the question is open"
+    );
+
+    h.app.confirm_cancel();
+    h.frame(vec![]);
+    assert_eq!(h.app.confirm, None);
+    assert_eq!(h.app.project.objects.len(), 1);
+
+    h.app.request(Pending::New);
+    h.app.confirm_discard();
+    h.frame(vec![]);
+    assert!(h.app.project.objects.is_empty());
+    assert!(!h.app.modified);
+}
+
+#[test]
+fn no_question_when_there_is_nothing_to_lose() {
+    let mut h = Harness::new();
+    draw_one(&mut h);
+    h.app.modified = false; // as if just saved
+    h.app.request(Pending::New);
+    assert_eq!(h.app.confirm, None);
+    assert!(h.app.project.objects.is_empty());
+}
+
+#[test]
+fn closing_the_window_with_unsaved_changes_asks_first() {
+    let mut h = Harness::new();
+    draw_one(&mut h);
+    h.runner.request_close();
+    h.frame(vec![]);
+    h.frame(vec![]);
+    assert_eq!(h.app.confirm, Some(Pending::Quit));
 }
