@@ -1,0 +1,17 @@
+[package]
+name = "stitched-up-app"
+description = "Desktop editor for stitched-up"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "stitched-up-app"
+path = "src/main.rs"
+
+[dependencies]
+stitched-up-core = { path = "../core" }
+jef = { path = "../jef" }
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts"] }
+rfd = "0.18.0"
+image = { version = "0.25.10", default-features = false, features = ["png"] }

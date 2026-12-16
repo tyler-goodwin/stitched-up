@@ -4,10 +4,10 @@ Guidance for AI coding agents working in this repo.
 
 ## What this is
 
-`stitched-up` is a design tool for Janome embroidery machines. The long-term goal is a
-graphics editor (colors, stitch types, text). Today it is a Rust library and CLI that
-compiles a JSON project file into a `.jef` file. No GUI exists yet; the platform for it
-(web vs. native Rust GUI) is undecided. Tauri was ruled out by the owner.
+`stitched-up` is a design tool for Janome embroidery machines: a graphics editor (colors,
+stitch types, eventually text) that compiles a JSON project file into a `.jef` file. It is a
+Rust library, a CLI, and a native desktop editor built with egui/eframe. Tauri was ruled out
+by the owner.
 
 ## Layout
 
@@ -15,6 +15,9 @@ compiles a JSON project file into a `.jef` file. No GUI exists yet; the platform
 crates/jef/    JEF reader/writer + Janome palette. No stitch logic, no serde.
 crates/core/   JSON model, stitch generation, compile to jef::Design, SVG preview.
 crates/cli/    `stitched-up build|inspect`.
+crates/app/    egui desktop editor (`stitched-up-app`). Modules: app (state, files, undo, frame
+               loop), canvas (drawing + mouse tools), panels (menus, inspector), edit (hit
+               testing, object defaults; pure), view (world<->screen math; pure), tests.
 examples/      Sample projects (hello.json is also used by a core test).
 tools/         Python script that cross-checks output with pyembroidery.
 ```
@@ -29,6 +32,17 @@ cargo test --workspace
 cargo run -p stitched-up-cli -- build examples/hello.json -o out.jef --svg out.svg
 cargo run -p stitched-up-cli -- inspect out.jef
 ```
+
+Desktop editor:
+
+```
+cargo run -p stitched-up-app -- examples/hello.json
+cargo run -p stitched-up-app -- examples/hello.json --select 0 --view stitches --screenshot out.png
+```
+
+`--screenshot` renders a few frames, writes the window to a PNG and exits. Use it to look at the
+UI after changing it (open the PNG with an image viewer/Read tool); `--select N` and
+`--view design|stitches|both` set the state first. Note that it needs a display/GL context.
 
 To verify against an independent implementation (needs `pip install pyembroidery pillow`):
 
@@ -55,6 +69,27 @@ machine has not been checked; do not claim it has.
 - Palette is 1-based (1..=78); index 0 means a machine stop and is only read, never written.
 - A Jump to the current position would read back as a Trim, so the writer drops it.
 - After every jump the compiler emits an anchor stitch at the landing point.
+
+## The desktop editor
+
+- **Rendering.** World coordinates are mm, +y down, the same as the project, so the canvas does
+  no axis flips (`view::View` maps world to pixels). Two layers: shapes are drawn straight from
+  the project; stitches come from `Compiled` via `preview::paths`, cached in `App::preview` and
+  recomputed only when the project changes. Per frame the stitch layer is culled by bounding box
+  and mapped to screen space. egui is immediate-mode, so keep per-frame work proportional to what
+  is visible.
+- **Change detection and undo.** `App::frame_ui` clones the project at the start of a frame and
+  compares at the end; any difference recompiles and pushes an undo snapshot. A pointer gesture
+  (drag) is one undo step (`in_gesture`). Code that replaces the project wholesale (undo, open,
+  new) sets `suppress_history`. So UI code just mutates `self.project`; it doesn't manage history.
+- **Testing the UI.** `tests.rs` runs real frames through `egui::Context::run_ui` with synthetic
+  pointer/key events (no window). Add a test there for any new interaction. Keep logic that
+  doesn't need egui in `edit.rs`/`view.rs` where it is plain unit-testable.
+- **egui version.** eframe 0.38: the root hook is `App::ui(&mut Ui, ..)` (not `update`),
+  panels are `egui::Panel::{left,right,top,bottom}(..).show(ui, ..)`, menus use
+  `egui::MenuBar`. Much online egui sample code targets older versions; check the vendored
+  source in `~/.cargo/registry` when an API is unfamiliar.
+- The `glow` renderer is used (not wgpu) to keep builds light.
 
 ## Provenance and licensing
 

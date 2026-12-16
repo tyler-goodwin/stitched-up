@@ -58,10 +58,35 @@ Entries are roughly ordered by importance within each section.
 
 ## Application
 
-- **No GUI.** Platform undecided (web with a Rust/WASM core, or a native Rust GUI); Tauri is
-  ruled out. Needs: canvas editing, shape and stitch-setting panels, color picker restricted to
-  the Janome palette, text tool, zoomable stitch preview and simulation.
-- **WASM build** of the core for a web front end (the core has no native dependencies, so this
-  should be straightforward but is untested).
+The desktop editor (`crates/app`, egui) covers drawing rectangles, ellipses and polylines,
+selecting and moving, per-object stitch and color settings, undo/redo, project save/open, and
+JEF export. Missing:
+
+- **Unsaved-changes prompt.** New, Open and closing the window discard edits silently.
+- **Canvas editing tools.** No resize/rotate handles, no dragging individual polyline points
+  (points are editable only numerically in the inspector), no snapping, no multi-select, no
+  copy/paste, no groups.
+- **Text tool** (see Stitch generation).
+- **Concave shapes in the shapes view.** egui only fills convex polygons, so concave polylines
+  (like the star in `hello.json`) show as outlines; rects and ellipses are filled.
+- **Stitch preview performance.** Stitches are drawn as immediate-mode lines with only
+  bounding-box culling, and the project is recompiled synchronously on every change (including
+  every frame of a drag). Large designs (tens of thousands of stitches and up) will get slow.
+  Likely fixes: render to a cached texture or a GPU callback, and compile off the UI thread.
+- **Stitch simulation/playback** and a more thread-like rendering (shading, thickness).
+- **Workflow niceties:** recent files, autosave/crash recovery, tool keyboard shortcuts,
+  a hex/custom color input (the palette is the only picker).
+- **Other platforms.** Only built and run on Windows so far.
 - **Stitch-level (point) editing.** Only object-based design is supported.
-- **Undo/redo and project persistence** (these belong to the GUI layer).
+- **Web build.** The core has no native dependencies and egui can target WASM, but neither has
+  been tried (file dialogs and the screenshot tool would need web equivalents).
+
+## Images
+
+- **Image import.** Two distinct uses, neither built: (1) a reference/trace layer shown
+  behind the design in the editor (scale, position, opacity), and (2) auto-digitizing a raster
+  into stitch objects (color quantization to the Janome palette plus region fills; hard).
+  Both need images stored with the project, which the plain-JSON format can't do. Open
+  question: the container. Options are a zip (`project.json` plus `assets/`), JSON followed by
+  a binary section, JSON with base64 images, or sidecar files. Decide before implementing, and
+  keep plain `.json` projects loadable.

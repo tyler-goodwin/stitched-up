@@ -1,0 +1,359 @@
+//! The central canvas: drawing the hoop, grid, shapes and stitches, plus mouse tools.
+
+use crate::app::{App, Drag, Tool, ViewMode};
+use crate::edit;
+use eframe::egui::{
+    self, Align2, Color32, FontId, PointerButton, Pos2, Rect, Sense, Shape, Stroke, StrokeKind,
+    Vec2, pos2,
+};
+use stitched_up_core::model::{Geometry, StitchSpec};
+
+const OUTSIDE: Color32 = Color32::from_rgb(0xcf, 0xcc, 0xc4);
+const FABRIC: Color32 = Color32::from_rgb(0xf4, 0xf1, 0xea);
+const ACCENT: Color32 = Color32::from_rgb(0x1e, 0x8c, 0xff);
+/// How close (in screen pixels) a click must be to a thin shape to select it.
+const PICK_PX: f64 = 6.0;
+
+pub fn thread_color(index: u8) -> Color32 {
+    let rgb = jef::palette::color(index).map_or(0, |c| c.rgb);
+    Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
+}
+
+fn with_alpha(c: Color32, a: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
+}
+
+impl App {
+    pub fn hoop_box(&self) -> ([f64; 2], [f64; 2]) {
+        let (w, h) = jef::Hoop::from(self.project.hoop).size_mm();
+        ([-w / 2.0, -h / 2.0], [w / 2.0, h / 2.0])
+    }
+
+    pub fn canvas(&mut self, ui: &mut egui::Ui) {
+        let (response, painter) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
+        let rect = response.rect;
+        self.canvas_rect = rect;
+        if self.need_fit {
+            let (lo, hi) = self.hoop_box();
+            self.view = crate::view::View::fit(rect, lo, hi, 30.0);
+            self.need_fit = false;
+        }
+        self.canvas_input(ui, &response, rect);
+        self.paint(&painter, rect);
+    }
+
+    fn canvas_input(&mut self, ui: &egui::Ui, response: &egui::Response, rect: Rect) {
+        self.cursor = response.hover_pos().map(|p| self.view.to_world(rect, p));
+
+        if response.hovered() {
+            let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
+            let factor = (scroll as f64 * 0.002).exp() * pinch as f64;
+            if (factor - 1.0).abs() > 1e-9
+                && let Some(p) = response.hover_pos()
+            {
+                self.view.zoom_at(rect, p, factor);
+            }
+        }
+        if response.dragged_by(PointerButton::Middle)
+            || response.dragged_by(PointerButton::Secondary)
+        {
+            self.view.pan_px(response.drag_delta());
+        }
+
+        let world_at = |s: &Self, p: Pos2| s.view.to_world(rect, p);
+        let tol = PICK_PX / self.view.zoom;
+
+        if response.drag_started_by(PointerButton::Primary) {
+            let origin = ui
+                .input(|i| i.pointer.press_origin())
+                .unwrap_or(rect.center());
+            let w = world_at(self, origin);
+            self.drag = match self.tool {
+                Tool::Select => match edit::hit(&self.project, w, tol) {
+                    Some(i) => {
+                        self.selected = Some(i);
+                        Drag::Move
+                    }
+                    None => Drag::Pan,
+                },
+                Tool::Rect | Tool::Ellipse => Drag::Create { start: w },
+                Tool::Polyline => Drag::None,
+            };
+        }
+
+        if response.dragged_by(PointerButton::Primary) {
+            match self.drag {
+                Drag::Pan => self.view.pan_px(response.drag_delta()),
+                Drag::Move => {
+                    if let Some(obj) = self.selected.and_then(|i| self.project.objects.get_mut(i)) {
+                        let d = response.drag_delta();
+                        obj.geometry
+                            .translate(d.x as f64 / self.view.zoom, d.y as f64 / self.view.zoom);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if response.drag_stopped() {
+            if let (Drag::Create { start }, Some(end)) =
+                (self.drag, self.cursor_or_pointer(response, rect))
+            {
+                self.finish_drag_shape(start, end);
+            }
+            self.drag = Drag::None;
+        }
+
+        if response.clicked_by(PointerButton::Primary)
+            && let Some(p) = response.interact_pointer_pos()
+        {
+            let w = world_at(self, p);
+            match self.tool {
+                Tool::Select => self.selected = edit::hit(&self.project, w, tol),
+                Tool::Polyline => self.pending.push(w),
+                _ => {}
+            }
+        }
+        if response.double_clicked_by(PointerButton::Primary) && self.tool == Tool::Polyline {
+            self.finish_polyline();
+        }
+    }
+
+    fn cursor_or_pointer(&self, response: &egui::Response, rect: Rect) -> Option<[f64; 2]> {
+        response
+            .interact_pointer_pos()
+            .or(response.hover_pos())
+            .map(|p| self.view.to_world(rect, p))
+            .or(self.cursor)
+    }
+
+    fn finish_drag_shape(&mut self, a: [f64; 2], b: [f64; 2]) {
+        let (x0, x1) = (a[0].min(b[0]), a[0].max(b[0]));
+        let (y0, y1) = (a[1].min(b[1]), a[1].max(b[1]));
+        let (w, h) = (x1 - x0, y1 - y0);
+        if w < 1.0 || h < 1.0 {
+            return; // a stray click, not a shape
+        }
+        match self.tool {
+            Tool::Rect => self.add_object(Geometry::Rect {
+                x: x0,
+                y: y0,
+                width: w,
+                height: h,
+            }),
+            Tool::Ellipse => self.add_object(Geometry::Ellipse {
+                cx: x0 + w / 2.0,
+                cy: y0 + h / 2.0,
+                rx: w / 2.0,
+                ry: h / 2.0,
+            }),
+            _ => {}
+        }
+    }
+
+    // ---- painting --------------------------------------------------------------------
+
+    fn paint(&self, painter: &egui::Painter, rect: Rect) {
+        let v = self.view;
+        painter.rect_filled(rect, 0.0, OUTSIDE);
+
+        let (lo, hi) = self.hoop_box();
+        let hoop = Rect::from_two_pos(v.to_screen(rect, lo), v.to_screen(rect, hi));
+        painter.rect_filled(hoop, 4.0, FABRIC);
+        if self.show_grid {
+            self.paint_grid(painter, rect, hoop);
+        }
+        painter.rect_stroke(
+            hoop,
+            4.0,
+            Stroke::new(1.5, Color32::from_gray(110)),
+            StrokeKind::Middle,
+        );
+        let o = v.to_screen(rect, [0.0, 0.0]);
+        let axis = Stroke::new(1.0, Color32::from_rgba_unmultiplied(0, 0, 0, 70));
+        painter.line_segment([o - Vec2::new(8.0, 0.0), o + Vec2::new(8.0, 0.0)], axis);
+        painter.line_segment([o - Vec2::new(0.0, 8.0), o + Vec2::new(0.0, 8.0)], axis);
+
+        if self.mode != ViewMode::Stitches {
+            self.paint_shapes(painter, rect);
+        }
+        if self.mode != ViewMode::Design {
+            self.paint_stitches(painter, rect);
+        }
+        self.paint_selection(painter, rect);
+        self.paint_creation(painter, rect);
+
+        if let Some(msg) = &self.preview.error {
+            painter.text(
+                rect.left_bottom() + Vec2::new(10.0, -10.0),
+                Align2::LEFT_BOTTOM,
+                format!("Cannot compile: {msg}"),
+                FontId::proportional(13.0),
+                Color32::from_rgb(200, 30, 30),
+            );
+        } else if self.project.objects.is_empty() && self.pending.is_empty() {
+            painter.text(
+                rect.center() + Vec2::new(0.0, 60.0),
+                Align2::CENTER_CENTER,
+                "Pick a tool on the left and draw a shape, or open a project (Ctrl+O)",
+                FontId::proportional(14.0),
+                Color32::from_gray(110),
+            );
+        }
+    }
+
+    fn paint_grid(&self, painter: &egui::Painter, rect: Rect, hoop: Rect) {
+        let v = self.view;
+        let minor = [1.0, 5.0, 10.0, 50.0, 100.0]
+            .into_iter()
+            .find(|m| m * v.zoom >= 9.0)
+            .unwrap_or(100.0);
+        let (lo, hi) = v.visible(rect);
+        let clip = painter.with_clip_rect(hoop.intersect(rect));
+        let line = |major: bool| {
+            Stroke::new(
+                1.0,
+                Color32::from_rgba_unmultiplied(0, 0, 0, if major { 34 } else { 16 }),
+            )
+        };
+        let mut x = (lo[0] / minor).floor() * minor;
+        while x <= hi[0] {
+            let s = v.to_screen(rect, [x, 0.0]).x;
+            clip.line_segment(
+                [pos2(s, rect.top()), pos2(s, rect.bottom())],
+                line((x / 10.0).fract().abs() < 1e-9),
+            );
+            x += minor;
+        }
+        let mut y = (lo[1] / minor).floor() * minor;
+        while y <= hi[1] {
+            let s = v.to_screen(rect, [0.0, y]).y;
+            clip.line_segment(
+                [pos2(rect.left(), s), pos2(rect.right(), s)],
+                line((y / 10.0).fract().abs() < 1e-9),
+            );
+            y += minor;
+        }
+    }
+
+    fn outline_screen(&self, rect: Rect, g: &Geometry) -> (Vec<Pos2>, bool) {
+        let (pts, closed) = g.to_points();
+        (
+            pts.iter().map(|&p| self.view.to_screen(rect, p)).collect(),
+            closed,
+        )
+    }
+
+    fn paint_shapes(&self, painter: &egui::Painter, rect: Rect) {
+        let alpha = if self.mode == ViewMode::Both { 90 } else { 255 };
+        for obj in &self.project.objects {
+            let color = with_alpha(thread_color(obj.color.resolve().unwrap_or(1)), alpha);
+            let (mut pts, closed) = self.outline_screen(rect, &obj.geometry);
+            if pts.len() < 2 {
+                continue;
+            }
+            let convex = matches!(
+                obj.geometry,
+                Geometry::Rect { .. } | Geometry::Ellipse { .. }
+            );
+            match obj.stitch {
+                StitchSpec::Fill { .. } if convex => {
+                    painter.add(Shape::convex_polygon(
+                        pts,
+                        with_alpha(color, alpha / 2),
+                        Stroke::new(1.5, color),
+                    ));
+                }
+                StitchSpec::Satin { width_mm, .. } => {
+                    if closed {
+                        pts.push(pts[0]);
+                    }
+                    let w = (width_mm * self.view.zoom) as f32;
+                    painter.add(Shape::line(pts, Stroke::new(w.max(1.5), color)));
+                }
+                _ => {
+                    if closed {
+                        pts.push(pts[0]);
+                    }
+                    painter.add(Shape::line(pts, Stroke::new(1.5, color)));
+                }
+            }
+        }
+    }
+
+    fn paint_stitches(&self, painter: &egui::Painter, rect: Rect) {
+        let v = self.view;
+        let (lo, hi) = v.visible(rect);
+        let width = (0.3 * v.zoom).clamp(0.8, 3.0) as f32;
+        for path in &self.preview.paths {
+            if path.hi.x < lo[0] as f32
+                || path.lo.x > hi[0] as f32
+                || path.hi.y < lo[1] as f32
+                || path.lo.y > hi[1] as f32
+            {
+                continue;
+            }
+            let pts = path
+                .pts
+                .iter()
+                .map(|p| v.to_screen(rect, [p.x as f64, p.y as f64]))
+                .collect();
+            painter.add(Shape::line(pts, Stroke::new(width, path.color)));
+        }
+    }
+
+    fn paint_selection(&self, painter: &egui::Painter, rect: Rect) {
+        let Some(obj) = self.selected.and_then(|i| self.project.objects.get(i)) else {
+            return;
+        };
+        let (mut pts, closed) = self.outline_screen(rect, &obj.geometry);
+        if pts.is_empty() {
+            return;
+        }
+        let bbox = Rect::from_points(&pts).expand(5.0);
+        if closed {
+            pts.push(pts[0]);
+        }
+        painter.add(Shape::line(pts, Stroke::new(2.0, with_alpha(ACCENT, 200))));
+        painter.rect_stroke(bbox, 2.0, Stroke::new(1.0, ACCENT), StrokeKind::Outside);
+    }
+
+    fn paint_creation(&self, painter: &egui::Painter, rect: Rect) {
+        let stroke = Stroke::new(1.5, ACCENT);
+        match (self.tool, self.drag, self.cursor) {
+            (Tool::Rect | Tool::Ellipse, Drag::Create { start }, Some(end)) => {
+                let r = Rect::from_two_pos(
+                    self.view.to_screen(rect, start),
+                    self.view.to_screen(rect, end),
+                );
+                if self.tool == Tool::Rect {
+                    painter.rect_stroke(r, 0.0, stroke, StrokeKind::Middle);
+                } else {
+                    let (rx, ry) = (r.width() / 2.0, r.height() / 2.0);
+                    let pts = (0..=64)
+                        .map(|k| {
+                            let t = std::f32::consts::TAU * k as f32 / 64.0;
+                            r.center() + Vec2::new(rx * t.cos(), ry * t.sin())
+                        })
+                        .collect();
+                    painter.add(Shape::line(pts, stroke));
+                }
+            }
+            (Tool::Polyline, _, cursor) if !self.pending.is_empty() => {
+                let mut pts: Vec<Pos2> = self
+                    .pending
+                    .iter()
+                    .map(|&p| self.view.to_screen(rect, p))
+                    .collect();
+                for &p in &pts {
+                    painter.circle_filled(p, 3.0, ACCENT);
+                }
+                if let Some(c) = cursor {
+                    pts.push(self.view.to_screen(rect, c));
+                }
+                painter.add(Shape::line(pts, stroke));
+            }
+            _ => {}
+        }
+    }
+}

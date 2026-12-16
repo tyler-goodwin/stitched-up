@@ -1,0 +1,454 @@
+//! Menu bar, tool/object list, inspector and status bar.
+
+use crate::app::{App, Tool, ViewMode};
+use crate::canvas::thread_color;
+use crate::edit;
+use eframe::egui::{
+    self, Color32, DragValue, Grid, Panel, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui,
+    vec2,
+};
+use stitched_up_core::model::{ColorSpec, Geometry, HoopSpec, StitchSpec};
+
+fn mm(ui: &mut Ui, label: &str, value: &mut f64) {
+    ui.label(label);
+    ui.add(DragValue::new(value).speed(0.1).suffix(" mm"));
+    ui.end_row();
+}
+
+fn mm_range(ui: &mut Ui, label: &str, value: &mut f64, min: f64, max: f64) {
+    ui.label(label);
+    ui.add(
+        DragValue::new(value)
+            .speed(0.05)
+            .range(min..=max)
+            .suffix(" mm"),
+    );
+    ui.end_row();
+}
+
+const HOOPS: [(HoopSpec, &str); 5] = [
+    (HoopSpec::H110x110, "110 x 110 mm"),
+    (HoopSpec::H50x50, "50 x 50 mm"),
+    (HoopSpec::H140x200, "140 x 200 mm"),
+    (HoopSpec::H126x110, "126 x 110 mm"),
+    (HoopSpec::H200x200, "200 x 200 mm"),
+];
+
+impl App {
+    pub fn menu_bar(&mut self, ui: &mut Ui) {
+        Panel::top("menu").show(ui, |ui| {
+            egui::MenuBar::new().ui(ui, |ui| {
+                ui.menu_button("File", |ui| {
+                    if ui.button("New          Ctrl+N").clicked() {
+                        self.new_project();
+                        ui.close();
+                    }
+                    if ui.button("Open...      Ctrl+O").clicked() {
+                        self.open_dialog();
+                        ui.close();
+                    }
+                    if ui.button("Save         Ctrl+S").clicked() {
+                        self.save();
+                        ui.close();
+                    }
+                    if ui.button("Save As...").clicked() {
+                        self.save_as();
+                        ui.close();
+                    }
+                    ui.separator();
+                    let can_export = self.preview.compiled.is_some();
+                    if ui
+                        .add_enabled(can_export, egui::Button::new("Export JEF... Ctrl+E"))
+                        .clicked()
+                    {
+                        self.export_jef();
+                        ui.close();
+                    }
+                });
+                ui.menu_button("Edit", |ui| {
+                    if ui
+                        .add_enabled(self.can_undo(), egui::Button::new("Undo   Ctrl+Z"))
+                        .clicked()
+                    {
+                        self.undo();
+                        ui.close();
+                    }
+                    if ui
+                        .add_enabled(self.can_redo(), egui::Button::new("Redo   Ctrl+Y"))
+                        .clicked()
+                    {
+                        self.redo();
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui
+                        .add_enabled(self.selected.is_some(), egui::Button::new("Delete   Del"))
+                        .clicked()
+                    {
+                        self.delete_selected();
+                        ui.close();
+                    }
+                });
+                ui.menu_button("View", |ui| {
+                    ui.radio_value(&mut self.mode, ViewMode::Both, "Shapes and stitches");
+                    ui.radio_value(&mut self.mode, ViewMode::Stitches, "Stitches only");
+                    ui.radio_value(&mut self.mode, ViewMode::Design, "Shapes only");
+                    ui.separator();
+                    ui.checkbox(&mut self.show_grid, "Grid");
+                    if ui.button("Fit hoop   Home").clicked() {
+                        self.need_fit = true;
+                        ui.close();
+                    }
+                });
+            });
+        });
+    }
+
+    pub fn status_bar(&mut self, ui: &mut Ui) {
+        Panel::bottom("status").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                if let Some((msg, error)) = &self.message {
+                    let color = if *error {
+                        Color32::from_rgb(200, 40, 40)
+                    } else {
+                        Color32::from_rgb(40, 150, 60)
+                    };
+                    ui.label(RichText::new(msg).color(color));
+                    ui.separator();
+                }
+                if let Some(s) = &self.preview.stats {
+                    ui.label(format!(
+                        "{} stitches  |  {} color changes  |  {} jumps  |  {:.1} x {:.1} mm",
+                        s.stitches, s.color_changes, s.jumps, s.width_mm, s.height_mm
+                    ));
+                } else if let Some(e) = &self.preview.error {
+                    ui.label(
+                        RichText::new(format!("Error: {e}")).color(Color32::from_rgb(200, 40, 40)),
+                    );
+                }
+                for w in &self.preview.warnings {
+                    ui.separator();
+                    ui.label(
+                        RichText::new(format!("Warning: {w}"))
+                            .color(Color32::from_rgb(190, 120, 0)),
+                    );
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(format!("{:.1} px/mm", self.view.zoom));
+                    if let Some(c) = self.cursor {
+                        ui.label(format!("x {:.1}  y {:.1} mm", c[0], c[1]));
+                    }
+                });
+            });
+        });
+    }
+
+    pub fn left_panel(&mut self, ui: &mut Ui) {
+        Panel::left("left")
+            .default_size(210.0)
+            .resizable(true)
+            .show(ui, |ui| {
+                ui.add_space(4.0);
+                ui.heading("Tools");
+                let before = self.tool;
+                ui.horizontal_wrapped(|ui| {
+                    ui.selectable_value(&mut self.tool, Tool::Select, "Select");
+                    ui.selectable_value(&mut self.tool, Tool::Rect, "Rectangle");
+                    ui.selectable_value(&mut self.tool, Tool::Ellipse, "Ellipse");
+                    ui.selectable_value(&mut self.tool, Tool::Polyline, "Polyline");
+                });
+                if self.tool != before {
+                    self.pending.clear();
+                }
+                ui.label(
+                    RichText::new(match self.tool {
+                        Tool::Select => "Click to select, drag to move.",
+                        Tool::Rect | Tool::Ellipse => "Drag on the canvas.",
+                        Tool::Polyline => {
+                            "Click points; double-click or Enter to finish, Esc to cancel."
+                        }
+                    })
+                    .small()
+                    .weak(),
+                );
+                ui.separator();
+                ui.heading("Objects");
+                ui.label(RichText::new("Sewn top to bottom").small().weak());
+                ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .max_height(ui.available_height() - 36.0)
+                    .show(ui, |ui| {
+                        for i in 0..self.project.objects.len() {
+                            let obj = &self.project.objects[i];
+                            let swatch = thread_color(obj.color.resolve().unwrap_or(1));
+                            let label = format!("{}. {}", i + 1, edit::label(obj));
+                            ui.horizontal(|ui| {
+                                let (r, _) =
+                                    ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
+                                ui.painter().rect_filled(r, 2.0, swatch);
+                                ui.painter().rect_stroke(
+                                    r,
+                                    2.0,
+                                    Stroke::new(1.0, Color32::from_gray(90)),
+                                    StrokeKind::Inside,
+                                );
+                                if ui
+                                    .selectable_label(self.selected == Some(i), label)
+                                    .clicked()
+                                {
+                                    self.selected = Some(i);
+                                }
+                            });
+                        }
+                    });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    let has = self.selected.is_some();
+                    if ui.add_enabled(has, egui::Button::new("Up")).clicked() {
+                        self.move_selected(false);
+                    }
+                    if ui.add_enabled(has, egui::Button::new("Down")).clicked() {
+                        self.move_selected(true);
+                    }
+                    if ui
+                        .add_enabled(has, egui::Button::new("Duplicate"))
+                        .clicked()
+                    {
+                        self.duplicate_selected();
+                    }
+                    if ui.add_enabled(has, egui::Button::new("Delete")).clicked() {
+                        self.delete_selected();
+                    }
+                });
+            });
+    }
+
+    pub fn right_panel(&mut self, ui: &mut Ui) {
+        Panel::right("right")
+            .default_size(290.0)
+            .resizable(true)
+            .show(ui, |ui| {
+                ScrollArea::vertical().show(ui, |ui| {
+                    ui.add_space(4.0);
+                    self.project_section(ui);
+                    ui.separator();
+                    self.object_section(ui);
+                    ui.separator();
+                    self.palette_section(ui);
+                });
+            });
+    }
+
+    fn project_section(&mut self, ui: &mut Ui) {
+        egui::CollapsingHeader::new(RichText::new("Project").heading())
+            .default_open(true)
+            .show(ui, |ui| {
+                Grid::new("project").num_columns(2).show(ui, |ui| {
+                    ui.label("Name");
+                    ui.text_edit_singleline(&mut self.project.name);
+                    ui.end_row();
+                    ui.label("Hoop");
+                    let current = HOOPS
+                        .iter()
+                        .find(|h| h.0 == self.project.hoop)
+                        .map_or("", |h| h.1);
+                    egui::ComboBox::from_id_salt("hoop")
+                        .selected_text(current)
+                        .show_ui(ui, |ui| {
+                            for (spec, name) in HOOPS {
+                                if ui
+                                    .selectable_value(&mut self.project.hoop, spec, name)
+                                    .clicked()
+                                {
+                                    self.need_fit = true;
+                                }
+                            }
+                        });
+                    ui.end_row();
+                    ui.label("Trim long jumps");
+                    ui.checkbox(&mut self.project.settings.trim_jumps, "");
+                    ui.end_row();
+                    mm_range(
+                        ui,
+                        "Trim over",
+                        &mut self.project.settings.trim_threshold_mm,
+                        0.5,
+                        100.0,
+                    );
+                    mm_range(
+                        ui,
+                        "Max stitch",
+                        &mut self.project.settings.max_stitch_mm,
+                        1.0,
+                        12.0,
+                    );
+                });
+            });
+    }
+
+    fn object_section(&mut self, ui: &mut Ui) {
+        ui.heading("Selected object");
+        let Some(i) = self.selected.filter(|&i| i < self.project.objects.len()) else {
+            ui.label(RichText::new("Nothing selected.").weak());
+            return;
+        };
+        let obj = &mut self.project.objects[i];
+
+        Grid::new("obj-id").num_columns(2).show(ui, |ui| {
+            ui.label("Name");
+            let mut id = obj.id.clone().unwrap_or_default();
+            if ui.text_edit_singleline(&mut id).changed() {
+                obj.id = (!id.is_empty()).then_some(id);
+            }
+            ui.end_row();
+        });
+
+        ui.add_space(4.0);
+        ui.label(RichText::new("Geometry").strong());
+        Grid::new("geometry")
+            .num_columns(2)
+            .show(ui, |ui| match &mut obj.geometry {
+                Geometry::Rect {
+                    x,
+                    y,
+                    width,
+                    height,
+                } => {
+                    mm(ui, "X", x);
+                    mm(ui, "Y", y);
+                    mm_range(ui, "Width", width, 0.5, 1000.0);
+                    mm_range(ui, "Height", height, 0.5, 1000.0);
+                }
+                Geometry::Ellipse { cx, cy, rx, ry } => {
+                    mm(ui, "Center X", cx);
+                    mm(ui, "Center Y", cy);
+                    mm_range(ui, "Radius X", rx, 0.5, 500.0);
+                    mm_range(ui, "Radius Y", ry, 0.5, 500.0);
+                }
+                Geometry::Polyline { points, closed } => {
+                    ui.label("Closed");
+                    ui.checkbox(closed, "");
+                    ui.end_row();
+                    for (n, p) in points.iter_mut().enumerate() {
+                        ui.label(format!("Point {}", n + 1));
+                        ui.horizontal(|ui| {
+                            ui.add(DragValue::new(&mut p[0]).speed(0.1));
+                            ui.add(DragValue::new(&mut p[1]).speed(0.1));
+                        });
+                        ui.end_row();
+                    }
+                }
+            });
+
+        ui.add_space(4.0);
+        ui.label(RichText::new("Stitch").strong());
+        let kind = |s: &StitchSpec| match s {
+            StitchSpec::Running { .. } => 0,
+            StitchSpec::Satin { .. } => 1,
+            StitchSpec::Fill { .. } => 2,
+        };
+        let names = ["Running", "Satin", "Fill"];
+        let mut k = kind(&obj.stitch);
+        egui::ComboBox::from_id_salt("stitch-type")
+            .selected_text(names[k])
+            .show_ui(ui, |ui| {
+                for (n, name) in names.iter().enumerate() {
+                    ui.selectable_value(&mut k, n, *name);
+                }
+            });
+        if k != kind(&obj.stitch) {
+            obj.stitch = match k {
+                0 => edit::default_running(),
+                1 => edit::default_satin(),
+                _ => edit::default_fill(),
+            };
+        }
+        Grid::new("stitch")
+            .num_columns(2)
+            .show(ui, |ui| match &mut obj.stitch {
+                StitchSpec::Running { length_mm } => {
+                    mm_range(ui, "Stitch length", length_mm, 0.5, 12.0)
+                }
+                StitchSpec::Satin {
+                    width_mm,
+                    density_mm,
+                } => {
+                    mm_range(ui, "Width", width_mm, 0.5, 12.0);
+                    mm_range(ui, "Density", density_mm, 0.15, 2.0);
+                }
+                StitchSpec::Fill {
+                    density_mm,
+                    angle_deg,
+                    stitch_length_mm,
+                } => {
+                    mm_range(ui, "Row spacing", density_mm, 0.15, 2.0);
+                    ui.label("Angle");
+                    ui.add(
+                        DragValue::new(angle_deg)
+                            .speed(1.0)
+                            .range(-180.0..=180.0)
+                            .suffix(" deg"),
+                    );
+                    ui.end_row();
+                    mm_range(ui, "Stitch length", stitch_length_mm, 1.0, 12.0);
+                }
+            });
+        if matches!(obj.stitch, StitchSpec::Fill { .. })
+            && matches!(obj.geometry, Geometry::Polyline { closed: false, .. })
+        {
+            ui.label(
+                RichText::new("Open polylines are filled as if closed.")
+                    .small()
+                    .weak(),
+            );
+        }
+    }
+
+    fn palette_section(&mut self, ui: &mut Ui) {
+        ui.heading("Thread color");
+        let selected_color = self
+            .selected
+            .and_then(|i| self.project.objects.get(i))
+            .map(|o| o.color.resolve().unwrap_or(1));
+        let shown = selected_color.unwrap_or(self.color);
+        if let Some(c) = jef::palette::color(shown) {
+            ui.label(format!("{} ({})", c.name, c.code));
+        }
+        ui.label(
+            RichText::new(if selected_color.is_some() {
+                "Click a swatch to recolor the selected object."
+            } else {
+                "Color for new shapes."
+            })
+            .small()
+            .weak(),
+        );
+        let mut picked = None;
+        ui.spacing_mut().item_spacing = vec2(3.0, 3.0);
+        ui.horizontal_wrapped(|ui| {
+            for (index, c) in jef::palette::entries() {
+                let (r, resp) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
+                ui.painter().rect_filled(r, 3.0, thread_color(index));
+                let chosen = index == shown;
+                let stroke = if chosen {
+                    Stroke::new(2.5, Color32::from_rgb(30, 140, 255))
+                } else {
+                    Stroke::new(1.0, Color32::from_gray(100))
+                };
+                ui.painter().rect_stroke(r, 3.0, stroke, StrokeKind::Inside);
+                if resp
+                    .on_hover_text(format!("{} ({})", c.name, c.code))
+                    .clicked()
+                {
+                    picked = Some(index);
+                }
+            }
+        });
+        if let Some(index) = picked {
+            self.color = index;
+            if let Some(obj) = self.selected.and_then(|i| self.project.objects.get_mut(i)) {
+                obj.color = ColorSpec::Jef { jef: index };
+            }
+        }
+    }
+}

@@ -1,0 +1,237 @@
+//! Drives the real UI with synthetic pointer and key events, without opening a window.
+
+use crate::app::{App, Args, Tool};
+use eframe::egui::{self, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, vec2};
+use stitched_up_core::model::{Geometry, StitchSpec};
+
+struct Harness {
+    ctx: egui::Context,
+    app: App,
+    time: f64,
+}
+
+impl Harness {
+    fn new() -> Harness {
+        let mut h = Harness {
+            ctx: egui::Context::default(),
+            app: App::from_args(Args::default()),
+            time: 0.0,
+        };
+        h.frame(vec![]); // first frame lays out the canvas and fits the hoop
+        h
+    }
+
+    fn frame(&mut self, events: Vec<Event>) {
+        self.time += 0.05;
+        let raw = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1360.0, 860.0))),
+            time: Some(self.time),
+            events,
+            ..Default::default()
+        };
+        let app = &mut self.app;
+        self.ctx
+            .run_ui(raw, |ui| app.frame_ui(ui))
+            .drop_without_applying_deltas();
+    }
+
+    fn at(&self, world: [f64; 2]) -> Pos2 {
+        self.app.view.to_screen(self.app.canvas_rect, world)
+    }
+
+    fn button(&mut self, pos: Pos2, button: PointerButton, pressed: bool) {
+        self.frame(vec![Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }]);
+    }
+
+    fn drag(&mut self, from: Pos2, to: Pos2) {
+        self.frame(vec![Event::PointerMoved(from)]);
+        self.button(from, PointerButton::Primary, true);
+        for k in 1..=5 {
+            let t = k as f32 / 5.0;
+            self.frame(vec![Event::PointerMoved(from + (to - from) * t)]);
+        }
+        self.button(to, PointerButton::Primary, false);
+        self.frame(vec![]);
+    }
+
+    fn click(&mut self, at: Pos2) {
+        self.frame(vec![Event::PointerMoved(at)]);
+        self.button(at, PointerButton::Primary, true);
+        self.button(at, PointerButton::Primary, false);
+        self.frame(vec![]);
+    }
+
+    fn key(&mut self, key: Key) {
+        self.frame(vec![Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }]);
+        self.frame(vec![]);
+    }
+}
+
+fn rect_of(app: &App, i: usize) -> (f64, f64, f64, f64) {
+    match app.project.objects[i].geometry {
+        Geometry::Rect {
+            x,
+            y,
+            width,
+            height,
+        } => (x, y, width, height),
+        ref g => panic!("expected a rect, got {g:?}"),
+    }
+}
+
+#[test]
+fn drawing_a_rectangle_creates_a_selected_fill_object_and_compiles_it() {
+    let mut h = Harness::new();
+    h.app.tool = Tool::Rect;
+    h.drag(h.at([-20.0, -10.0]), h.at([20.0, 10.0]));
+
+    assert_eq!(h.app.project.objects.len(), 1);
+    let (x, y, w, hgt) = rect_of(&h.app, 0);
+    assert!((x + 20.0).abs() < 0.5 && (y + 10.0).abs() < 0.5, "{x} {y}");
+    assert!(
+        (w - 40.0).abs() < 1.0 && (hgt - 20.0).abs() < 1.0,
+        "{w} {hgt}"
+    );
+    assert!(matches!(
+        h.app.project.objects[0].stitch,
+        StitchSpec::Fill { .. }
+    ));
+    assert_eq!(h.app.selected, Some(0));
+    assert_eq!(h.app.tool, Tool::Select, "tool resets after drawing");
+    assert!(h.app.modified);
+    assert!(
+        h.app
+            .preview
+            .stats
+            .as_ref()
+            .is_some_and(|s| s.stitches > 100),
+        "should have compiled"
+    );
+}
+
+#[test]
+fn a_stray_click_with_the_rect_tool_makes_nothing() {
+    let mut h = Harness::new();
+    h.app.tool = Tool::Rect;
+    h.click(h.at([0.0, 0.0]));
+    assert!(h.app.project.objects.is_empty());
+}
+
+#[test]
+fn dragging_moves_an_object_and_is_one_undo_step() {
+    let mut h = Harness::new();
+    h.app.tool = Tool::Rect;
+    h.drag(h.at([-20.0, -10.0]), h.at([20.0, 10.0]));
+    let (x0, y0, ..) = rect_of(&h.app, 0);
+
+    h.drag(h.at([0.0, 0.0]), h.at([10.0, 5.0]));
+    let (x1, y1, ..) = rect_of(&h.app, 0);
+    assert!(
+        (x1 - x0 - 10.0).abs() < 1.0 && (y1 - y0 - 5.0).abs() < 1.0,
+        "moved by ({}, {})",
+        x1 - x0,
+        y1 - y0
+    );
+
+    h.app.undo();
+    h.frame(vec![]);
+    let (x2, y2, ..) = rect_of(&h.app, 0);
+    assert!(
+        (x2 - x0).abs() < 1e-9 && (y2 - y0).abs() < 1e-9,
+        "one undo restores the pre-drag position"
+    );
+    h.app.redo();
+    h.frame(vec![]);
+    assert!((rect_of(&h.app, 0).0 - x1).abs() < 1e-9);
+}
+
+#[test]
+fn clicking_selects_and_delete_removes() {
+    let mut h = Harness::new();
+    h.app.tool = Tool::Ellipse;
+    h.drag(h.at([-10.0, -10.0]), h.at([10.0, 10.0]));
+    assert!(matches!(
+        h.app.project.objects[0].geometry,
+        Geometry::Ellipse { .. }
+    ));
+
+    h.click(h.at([40.0, 40.0]));
+    assert_eq!(h.app.selected, None, "clicking empty space deselects");
+    h.click(h.at([0.0, 0.0]));
+    assert_eq!(
+        h.app.selected,
+        Some(0),
+        "clicking inside a filled shape selects it"
+    );
+    h.key(Key::Delete);
+    assert!(h.app.project.objects.is_empty());
+    assert!(
+        h.app.preview.stats.is_none(),
+        "an empty design has nothing to show"
+    );
+    h.app.undo();
+    assert_eq!(h.app.project.objects.len(), 1);
+}
+
+#[test]
+fn polyline_tool_collects_clicks_and_enter_finishes() {
+    let mut h = Harness::new();
+    h.app.tool = Tool::Polyline;
+    for p in [[-20.0, 0.0], [0.0, 15.0], [20.0, 0.0]] {
+        h.click(h.at(p));
+    }
+    assert_eq!(h.app.pending.len(), 3);
+    h.key(Key::Enter);
+    assert_eq!(h.app.project.objects.len(), 1);
+    match &h.app.project.objects[0].geometry {
+        Geometry::Polyline { points, closed } => {
+            assert_eq!(points.len(), 3);
+            assert!(!closed);
+        }
+        g => panic!("{g:?}"),
+    }
+    assert!(matches!(
+        h.app.project.objects[0].stitch,
+        StitchSpec::Running { .. }
+    ));
+    assert!(h.app.pending.is_empty());
+}
+
+#[test]
+fn zooming_keeps_the_point_under_the_cursor_fixed() {
+    let mut h = Harness::new();
+    let cursor = h.at([30.0, -20.0]);
+    let before = h.app.view.zoom;
+    h.frame(vec![Event::PointerMoved(cursor)]);
+    h.frame(vec![Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        source: egui::MouseWheelSource::Wheel,
+        delta: vec2(0.0, 120.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: Modifiers::NONE,
+    }]);
+    h.frame(vec![]);
+    h.frame(vec![]);
+    assert!(
+        h.app.view.zoom > before,
+        "scrolling up zooms in ({} -> {})",
+        before,
+        h.app.view.zoom
+    );
+    let now = h.at([30.0, -20.0]);
+    assert!(
+        (now - cursor).length() < 2.0,
+        "world point stayed under the cursor: {now:?} vs {cursor:?}"
+    );
+}

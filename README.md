@@ -3,10 +3,21 @@
 Design embroidery for Janome machines. Describe a design in JSON, get a `.jef` file you can
 copy to a USB stick.
 
-Status: early. The core library and CLI work; there is no graphical editor yet, and output
-has not been sewn on a real machine.
+Status: early. The core library, CLI and a basic desktop editor work. There is no text support
+yet, and output has not been sewn on a real machine.
 
-## Quick start
+## Desktop editor
+
+```
+cargo run -p stitched-up-app -- examples/hello.json
+```
+
+Draw rectangles, ellipses and polylines, pick a stitch type (running, satin, fill) and a
+Janome thread color for each, and see the stitches rendered live. Save projects as JSON and
+export a `.jef` from the File menu. Scroll to zoom, middle- or right-drag (or drag empty space
+with the Select tool) to pan, Ctrl+Z / Ctrl+Y to undo and redo.
+
+## Command line
 
 ```
 cargo run -p stitched-up-cli -- build examples/hello.json --svg hello.svg
@@ -56,6 +67,7 @@ back into shapes, fonts, or fill settings.
 - `crates/jef`: JEF reader/writer and the Janome thread palette.
 - `crates/core`: project model, stitch generation, and the compile step.
 - `crates/cli`: the `stitched-up` command.
+- `crates/app`: the egui desktop editor.
 - `tools/`: a script that cross-checks output with [pyembroidery](https://github.com/EmbroidePy/pyembroidery).
 
 ## Development
