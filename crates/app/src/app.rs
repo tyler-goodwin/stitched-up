@@ -249,11 +249,11 @@ impl App {
         if now - self.last_autosave < self.autosave_interval {
             return;
         }
-        if let (Some(store), Ok(json)) = (&self.store, self.project.to_json()) {
-            if store.write_autosave(&json, self.path.as_deref()).is_ok() {
-                self.autosave_due = false;
-                self.last_autosave = now;
-            }
+        if let (Some(store), Ok(json)) = (&self.store, self.project.to_json())
+            && store.write_autosave(&json, self.path.as_deref()).is_ok()
+        {
+            self.autosave_due = false;
+            self.last_autosave = now;
         }
     }
 

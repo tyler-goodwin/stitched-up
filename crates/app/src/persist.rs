@@ -122,9 +122,7 @@ mod tests {
         push_recent(&mut list, PathBuf::from("f8.json"));
         assert_eq!(list[0], PathBuf::from("f8.json"));
         assert_eq!(
-            list.iter()
-                .filter(|p| **p == PathBuf::from("f8.json"))
-                .count(),
+            list.iter().filter(|p| p.as_os_str() == "f8.json").count(),
             1
         );
         assert_eq!(list.len(), MAX_RECENT);
