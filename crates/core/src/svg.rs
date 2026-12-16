@@ -3,13 +3,16 @@
 //! Supported: `<path>` (all commands, including arcs), `<rect>` (with rounded corners),
 //! `<circle>`, `<ellipse>`, `<line>`, `<polyline>`, `<polygon>`, nested `<g>`, `transform`s,
 //! the `viewBox` and physical units, `fill`/`stroke`/`stroke-width` (as attributes or in a
-//! `style`), hex/rgb()/named colors, `display:none`, and `<use>` of local ids. Curves are
-//! flattened to polylines. A filled shape with several subpaths becomes one compound shape, so
-//! holes stay open. Fills become fill stitches; strokes become running stitches, or satin when
-//! the stroke is wide.
+//! `style`, or a `<style>` sheet with simple selectors), hex/rgb()/named colors, `display:none`,
+//! `fill-rule`, `stroke-dasharray`, and `<use>` of local ids. Curves are flattened to polylines.
+//! A filled shape with several subpaths becomes one compound shape, so holes stay open (the
+//! `nonzero` rule, the SVG default, merges overlapping subpaths first). Fills become fill stitches;
+//! strokes become running stitches, or satin when the stroke is wide; dashed strokes become a
+//! separate stitch line per dash.
 //!
 //! Not supported (reported as warnings): text, images, gradients (the first stop's color is used),
-//! patterns, clipping, masks, filters, and opacity. Fills use the even-odd rule.
+//! patterns, clipping, masks, filters, opacity, line joins and caps, and CSS beyond tag, `.class`
+//! and `#id` selectors (comma lists and compounds like `path.a` work).
 
 use crate::error::Error;
 use crate::model::{ColorSpec, Geometry, Object, StitchSpec};
@@ -504,31 +507,182 @@ struct Style {
     fill: Option<String>,
     stroke: Option<String>,
     stroke_width: f64,
+    /// `fill-rule`: nonzero (the default) or even-odd.
+    nonzero: bool,
+    /// `stroke-dasharray` in user units (already doubled up to an even count), empty for solid.
+    dash: Vec<f64>,
+    dash_offset: f64,
 }
 
 impl Default for Style {
     fn default() -> Self {
-        // SVG defaults: black fill, no stroke, 1 unit wide.
+        // SVG defaults: black fill, no stroke, 1 unit wide, nonzero rule, solid.
         Style {
             fill: Some("#000000".into()),
             stroke: None,
             stroke_width: 1.0,
+            nonzero: true,
+            dash: Vec::new(),
+            dash_offset: 0.0,
         }
     }
 }
 
-/// A property from the `style` attribute, else the presentation attribute.
-fn prop<'a>(n: &Node<'a, '_>, name: &str) -> Option<String> {
-    if let Some(style) = n.attribute("style") {
-        for decl in style.split(';') {
-            if let Some((k, v)) = decl.split_once(':')
-                && k.trim() == name
-            {
-                return Some(v.trim().to_string());
+// ---- CSS ---------------------------------------------------------------------------------
+
+/// One simple selector: `tag`, `.class`, `#id`, `*` or a compound of those (`path.a#b`).
+#[derive(Debug, Clone, Default)]
+struct Selector {
+    tag: Option<String>,
+    id: Option<String>,
+    classes: Vec<String>,
+}
+
+impl Selector {
+    fn parse(s: &str) -> Option<Selector> {
+        let s = s.trim();
+        if s.is_empty() || s.contains(|c: char| c.is_whitespace() || ">+~:[()*".contains(c)) {
+            return if s == "*" { Some(Selector::default()) } else { None };
+        }
+        let mut sel = Selector::default();
+        let mut cur = String::new();
+        let mut kind = 't';
+        let mut flush = |kind: char, cur: &mut String, sel: &mut Selector| {
+            if cur.is_empty() {
+                return;
+            }
+            let v = std::mem::take(cur);
+            match kind {
+                '.' => sel.classes.push(v),
+                '#' => sel.id = Some(v),
+                _ => sel.tag = Some(v),
+            }
+        };
+        for c in s.chars() {
+            if c == '.' || c == '#' {
+                flush(kind, &mut cur, &mut sel);
+                kind = c;
+            } else {
+                cur.push(c);
+            }
+        }
+        flush(kind, &mut cur, &mut sel);
+        Some(sel)
+    }
+
+    fn matches(&self, n: &Node) -> bool {
+        self.tag.as_deref().is_none_or(|t| n.tag_name().name() == t)
+            && self.id.as_deref().is_none_or(|i| n.attribute("id") == Some(i))
+            && self.classes.iter().all(|c| {
+                n.attribute("class")
+                    .is_some_and(|v| v.split_whitespace().any(|x| x == c))
+            })
+    }
+
+    /// CSS specificity as one number: ids beat classes beat tags.
+    fn specificity(&self) -> u32 {
+        100 * u32::from(self.id.is_some())
+            + 10 * self.classes.len() as u32
+            + u32::from(self.tag.is_some())
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Rule {
+    selector: Selector,
+    decls: Vec<(String, String)>,
+}
+
+/// Rules from the text of a `<style>` element. Rules with selectors we can't match are skipped
+/// (and counted in the returned number).
+fn parse_css(text: &str) -> (Vec<Rule>, usize) {
+    // Drop comments.
+    let mut clean = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find("/*") {
+        clean.push_str(&rest[..i]);
+        rest = match rest[i + 2..].find("*/") {
+            Some(j) => &rest[i + 2 + j + 2..],
+            None => "",
+        };
+    }
+    clean.push_str(rest);
+    let (mut rules, mut skipped) = (Vec::new(), 0);
+    let mut s = clean.as_str();
+    loop {
+        s = s.trim_start();
+        if s.is_empty() {
+            break;
+        }
+        // An at-rule (@media, @font-face, @import...): skip its block or its line.
+        if s.starts_with('@') {
+            let semi = s.find(';');
+            let brace = s.find('{');
+            match (semi, brace) {
+                (Some(a), Some(b)) if a < b => s = &s[a + 1..],
+                (_, Some(b)) => {
+                    let mut depth = 0;
+                    let mut end = s.len();
+                    for (k, c) in s[b..].char_indices() {
+                        match c {
+                            '{' => depth += 1,
+                            '}' => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    end = b + k + 1;
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    s = &s[end..];
+                    skipped += 1;
+                }
+                (Some(a), None) => s = &s[a + 1..],
+                (None, None) => break,
+            }
+            continue;
+        }
+        let Some(open) = s.find('{') else { break };
+        let Some(close) = s[open..].find('}').map(|c| open + c) else {
+            break;
+        };
+        let (selectors, body) = (&s[..open], &s[open + 1..close]);
+        s = &s[close + 1..];
+        let decls: Vec<(String, String)> = body
+            .split(';')
+            .filter_map(|d| d.split_once(':'))
+            .map(|(k, v)| (k.trim().to_string(), v.replace("!important", "").trim().to_string()))
+            .filter(|(k, _)| !k.is_empty())
+            .collect();
+        for sel in selectors.split(',') {
+            match Selector::parse(sel) {
+                Some(selector) => rules.push(Rule {
+                    selector,
+                    decls: decls.clone(),
+                }),
+                None => skipped += 1,
             }
         }
     }
-    n.attribute(name).map(|v| v.trim().to_string())
+    (rules, skipped)
+}
+
+/// A property from the `style` attribute, else the presentation attribute.
+fn prop<'a>(n: &Node<'a, '_>, name: &str) -> Option<String> {
+    inline_prop(n, name).or_else(|| n.attribute(name).map(|v| v.trim().to_string()))
+}
+
+fn inline_prop(n: &Node, name: &str) -> Option<String> {
+    for decl in n.attribute("style")?.split(';') {
+        if let Some((k, v)) = decl.split_once(':')
+            && k.trim() == name
+        {
+            return Some(v.trim().to_string());
+        }
+    }
+    None
 }
 
 const NAMED: &[(&str, &str)] = &[
@@ -688,11 +842,37 @@ fn parse_length_mm(s: &str) -> Option<f64> {
 
 struct Ctx<'a, 'b> {
     doc: &'a Document<'b>,
+    /// Rules of the document's `<style>` elements.
+    rules: Vec<Rule>,
     ids: HashMap<&'a str, Node<'a, 'b>>,
     objects: Vec<Object>,
     warnings: Vec<String>,
     used_ids: HashMap<String, usize>,
     skipped: HashMap<String, usize>,
+}
+
+impl Ctx<'_, '_> {
+    /// A property as CSS would resolve it: the `style` attribute, then the most specific (and
+    /// latest) matching rule of a `<style>` sheet, then the presentation attribute.
+    fn prop(&self, n: &Node, name: &str) -> Option<String> {
+        if let Some(v) = inline_prop(n, name) {
+            return Some(v);
+        }
+        let mut best: Option<((u32, usize), &str)> = None;
+        for (i, rule) in self.rules.iter().enumerate() {
+            if !rule.selector.matches(n) {
+                continue;
+            }
+            if let Some((_, v)) = rule.decls.iter().rev().find(|(k, _)| k == name) {
+                let key = (rule.selector.specificity(), i);
+                if best.is_none_or(|(k, _)| key >= k) {
+                    best = Some((key, v));
+                }
+            }
+        }
+        best.map(|(_, v)| v.to_string())
+            .or_else(|| n.attribute(name).map(|v| v.trim().to_string()))
+    }
 }
 
 /// Import SVG artwork into `project`: the objects are appended (centered on the hoop, shrunk to
@@ -727,14 +907,27 @@ pub fn import(svg: &str, options: &SvgOptions) -> Result<SvgImport, Error> {
             ids.entry(id).or_insert(n);
         }
     }
+    let (mut rules, mut unmatched) = (Vec::new(), 0);
+    for n in doc.descendants().filter(|n| n.has_tag_name("style")) {
+        let text: String = n.children().filter_map(|c| c.text()).collect();
+        let (r, skipped) = parse_css(&text);
+        rules.extend(r);
+        unmatched += skipped;
+    }
     let mut cx = Ctx {
         doc: &doc,
+        rules,
         ids,
         objects: Vec::new(),
         warnings: Vec::new(),
         used_ids: HashMap::new(),
         skipped: HashMap::new(),
     };
+    if unmatched > 0 {
+        cx.warnings.push(format!(
+            "{unmatched} CSS rule(s) were ignored (only tag, .class and #id selectors work)"
+        ));
+    }
     walk(&mut cx, root, &base, &Style::default(), 0);
 
     let mut warnings = cx.warnings;
@@ -809,8 +1002,8 @@ fn walk(cx: &mut Ctx, node: Node, parent_ctm: &Affine, parent_style: &Style, dep
         }
         return;
     }
-    if prop(&node, "display").as_deref() == Some("none")
-        || prop(&node, "visibility").as_deref() == Some("hidden")
+    if cx.prop(&node, "display").as_deref() == Some("none")
+        || cx.prop(&node, "visibility").as_deref() == Some("hidden")
     {
         return;
     }
@@ -819,19 +1012,26 @@ fn walk(cx: &mut Ctx, node: Node, parent_ctm: &Affine, parent_style: &Style, dep
         None => *parent_ctm,
     };
     let mut style = parent_style.clone();
-    if let Some(v) = prop(&node, "fill") {
+    if let Some(v) = cx.prop(&node, "fill") {
         style.fill = parse_color(&v, cx.doc, &mut cx.warnings);
     }
-    if let Some(v) = prop(&node, "stroke") {
+    if let Some(v) = cx.prop(&node, "stroke") {
         style.stroke = parse_color(&v, cx.doc, &mut cx.warnings);
     }
-    if let Some(v) = prop(&node, "stroke-width") {
+    if let Some(v) = cx.prop(&node, "stroke-width") {
         style.stroke_width = parse_length_user(&v).unwrap_or(style.stroke_width);
     }
+    if let Some(v) = cx.prop(&node, "fill-rule") {
+        style.nonzero = v.trim() != "evenodd";
+    }
+    if let Some(v) = cx.prop(&node, "stroke-dasharray") {
+        style.dash = parse_dashes(&v);
+    }
+    if let Some(v) = cx.prop(&node, "stroke-dashoffset") {
+        style.dash_offset = parse_length_user(&v).unwrap_or(0.0);
+    }
     for unsupported in ["clip-path", "mask", "filter"] {
-        if node.attribute(unsupported).is_some()
-            && prop(&node, unsupported).as_deref() != Some("none")
-        {
+        if cx.prop(&node, unsupported).is_some_and(|v| v != "none") {
             cx.warnings.push(format!("{unsupported} is ignored"));
         }
     }
@@ -870,6 +1070,79 @@ fn walk(cx: &mut Ctx, node: Node, parent_ctm: &Affine, parent_style: &Style, dep
         }
         _ => {}
     }
+}
+
+/// `stroke-dasharray` as an even number of non-negative lengths (an odd list is repeated), or
+/// empty for a solid line (`none`, bad or all-zero values).
+fn parse_dashes(v: &str) -> Vec<f64> {
+    if v.trim() == "none" {
+        return Vec::new();
+    }
+    let mut d: Vec<f64> = Numbers::new(&v.replace("px", "")).collect();
+    if d.is_empty() || d.iter().any(|x| !x.is_finite() || *x < 0.0) || d.iter().sum::<f64>() <= 0.0 {
+        return Vec::new();
+    }
+    if d.len() % 2 == 1 {
+        d.extend_from_within(..);
+    }
+    d
+}
+
+/// Cut a polyline into dashes: `dash` alternates on and off lengths (mm), starting `offset` mm
+/// into the pattern. A closed path is treated as a loop. An empty pattern gives the path whole.
+fn dashed(pts: &[Pt], closed: bool, dash: &[f64], offset: f64) -> Vec<(Vec<Pt>, bool)> {
+    if dash.is_empty() {
+        return vec![(pts.to_vec(), closed)];
+    }
+    let mut path = pts.to_vec();
+    if closed && path.first() != path.last() {
+        path.push(path[0]);
+    }
+    let period: f64 = dash.iter().sum();
+    let mut phase = offset.rem_euclid(period);
+    let mut idx = 0;
+    while phase >= dash[idx] {
+        phase -= dash[idx];
+        idx = (idx + 1) % dash.len();
+    }
+    let mut left = dash[idx] - phase;
+    let mut on = idx % 2 == 0;
+    let mut out: Vec<(Vec<Pt>, bool)> = Vec::new();
+    let mut current: Vec<Pt> = if on { vec![path[0]] } else { Vec::new() };
+    for w in path.windows(2) {
+        let len = dist(w[0], w[1]);
+        if len < 1e-12 {
+            continue;
+        }
+        let mut at = 0.0;
+        while len - at > left {
+            at += left;
+            let t = at / len;
+            let p = [w[0][0] + (w[1][0] - w[0][0]) * t, w[0][1] + (w[1][1] - w[0][1]) * t];
+            if on {
+                current.push(p);
+                out.push((std::mem::take(&mut current), false));
+            } else {
+                current = vec![p];
+            }
+            on = !on;
+            idx = (idx + 1) % dash.len();
+            left = dash[idx];
+            // A zero-length "on" would loop forever on a zero period; the sum check rules that out.
+            if left <= 0.0 {
+                left = 1e-9;
+            }
+        }
+        left -= len - at;
+        if on {
+            current.push(w[1]);
+        }
+    }
+    if on && current.len() >= 2 {
+        out.push((current, false));
+    }
+    out.retain(|(p, _)| p.len() >= 2);
+    out
 }
 
 /// A stroke-width in user units (a bare number or px; other units are rare here).
@@ -1046,11 +1319,15 @@ fn shape(cx: &mut Ctx, node: Node, tag: &str, ctm: &Affine, style: &Style) {
     }
     if let Some(color) = &style.fill {
         // Fill closes every subpath; shapes under 3 points or with no area can't be filled.
-        let rings: Vec<Vec<Pt>> = subs
+        let mut rings: Vec<Vec<Pt>> = subs
             .iter()
             .filter(|s| s.pts.len() >= 3 && area(&s.pts).abs() > 0.01)
             .map(|s| s.pts.clone())
             .collect();
+        if style.nonzero && rings.len() > 1 {
+            // Overlapping subpaths with the same winding merge; opposite winding cuts holes.
+            rings = crate::knockout::union_nonzero(&rings);
+        }
         let geometry = match rings.len() {
             0 => None,
             1 => Some(Geometry::Polyline {
@@ -1071,18 +1348,17 @@ fn shape(cx: &mut Ctx, node: Node, tag: &str, ctm: &Affine, style: &Style) {
     }
     if let Some(color) = &style.stroke {
         let width_mm = style.stroke_width * ctm.scale();
+        let (dash, offset) = dash_mm(style, ctm);
         for s in &subs {
-            let stitch = stroke_stitch(width_mm);
-            cx.objects.push(Object {
-                id: None,
-                group: None,
-                geometry: Geometry::Polyline {
-                    points: s.pts.clone(),
-                    closed: s.closed,
-                },
-                stitch,
-                color: ColorSpec::Hex(color.clone()),
-            });
+            for (points, closed) in dashed(&s.pts, s.closed, &dash, offset) {
+                cx.objects.push(Object {
+                    id: None,
+                    group: None,
+                    geometry: Geometry::Polyline { points, closed },
+                    stitch: stroke_stitch(width_mm),
+                    color: ColorSpec::Hex(color.clone()),
+                });
+            }
         }
     }
 }
@@ -1094,22 +1370,31 @@ fn stroke_simple(cx: &mut Ctx, node: &Node, tag: &str, ctm: &Affine, style: &Sty
         return;
     };
     let width_mm = style.stroke_width * ctm.scale();
+    let (dash, offset) = dash_mm(style, ctm);
     for s in flatten_path(&d, ctm, &mut cx.warnings)
         .into_iter()
         .map(clean)
         .filter(|s| s.pts.len() >= 2)
     {
-        cx.objects.push(Object {
-            id: None,
-            group: None,
-            geometry: Geometry::Polyline {
-                points: s.pts,
-                closed: s.closed,
-            },
-            stitch: stroke_stitch(width_mm),
-            color: ColorSpec::Hex(color.clone()),
-        });
+        for (points, closed) in dashed(&s.pts, s.closed, &dash, offset) {
+            cx.objects.push(Object {
+                id: None,
+                group: None,
+                geometry: Geometry::Polyline { points, closed },
+                stitch: stroke_stitch(width_mm),
+                color: ColorSpec::Hex(color.clone()),
+            });
+        }
     }
+}
+
+/// The dash pattern and offset of a style in millimetres.
+fn dash_mm(style: &Style, ctm: &Affine) -> (Vec<f64>, f64) {
+    let k = ctm.scale();
+    (
+        style.dash.iter().map(|d| d * k).collect(),
+        style.dash_offset * k,
+    )
 }
 
 fn stroke_stitch(width_mm: f64) -> StitchSpec {
@@ -1642,5 +1927,128 @@ mod tests {
         let c = crate::compile::compile(&project).unwrap();
         assert!(c.stats.stitches > 1000, "{} stitches", c.stats.stitches);
         assert!(c.warnings.is_empty(), "{:?}", c.warnings);
+    }
+
+    const HEAD: &str = r#"<svg width="100mm" height="100mm" viewBox="0 0 100 100">"#;
+
+    fn color_of(r: &SvgImport, i: usize) -> String {
+        match &r.objects[i].color {
+            ColorSpec::Hex(h) => h.clone(),
+            c => panic!("{c:?}"),
+        }
+    }
+
+    #[test]
+    fn style_sheets_color_shapes_by_tag_class_and_id() {
+        let svg = format!(
+            r##"{HEAD}<style>
+                /* all rects */
+                rect {{ fill: #111111 }}
+                .red {{ fill: #ff0000 }}
+                #special, .also {{ fill: #00ff00; }}
+                rect.blue.big {{ fill: #0000ff }}
+                @media print {{ rect {{ fill: #abcdef }} }}
+              </style>
+              <rect x="0" y="0" width="10" height="10"/>
+              <rect class="red" x="20" y="0" width="10" height="10"/>
+              <rect id="special" class="red" x="40" y="0" width="10" height="10"/>
+              <rect class="also" x="60" y="0" width="10" height="10"/>
+              <rect class="blue big" x="80" y="0" width="10" height="10"/>
+              <rect class="blue" x="0" y="20" width="10" height="10"/>
+              <rect class="red" style="fill:#123456" x="20" y="20" width="10" height="10"/>
+              <rect class="red" fill="#654321" x="40" y="20" width="10" height="10"/>
+            </svg>"##
+        );
+        let r = import_ok(&svg);
+        let colors: Vec<String> = (0..r.objects.len()).map(|i| color_of(&r, i)).collect();
+        assert_eq!(
+            colors,
+            vec![
+                "#111111", "#ff0000", "#00ff00", "#00ff00", "#0000ff", "#111111", "#123456",
+                "#ff0000"
+            ],
+            "tag < class < id; inline style wins; a stylesheet beats a presentation attribute"
+        );
+    }
+
+    #[test]
+    fn unsupported_css_selectors_are_reported_not_applied() {
+        let svg = format!(
+            r##"{HEAD}<style>g > rect {{ fill: #ff0000 }} rect:hover {{ fill: #00ff00 }}</style>
+               <g><rect x="0" y="0" width="10" height="10" fill="#000000"/></g></svg>"##
+        );
+        let r = import_ok(&svg);
+        assert_eq!(color_of(&r, 0), "#000000");
+        assert!(r.warnings.iter().any(|w| w.contains("CSS rule")), "{:?}", r.warnings);
+    }
+
+    #[test]
+    fn nonzero_merges_overlapping_subpaths_and_evenodd_cuts_the_overlap_out() {
+        // Two overlapping squares, both clockwise.
+        let path = "M0 0H30V30H0Z M15 15H45V45H15Z";
+        let one = |rule: &str| {
+            let r = import_ok(&format!(
+                r##"{HEAD}<path d="{path}" fill="#000000" fill-rule="{rule}"/></svg>"##
+            ));
+            assert_eq!(r.objects.len(), 1);
+            r.objects.into_iter().next().unwrap().geometry
+        };
+        // Nonzero: one merged outline (an L-ish union of 8 corners), no hole.
+        match one("nonzero") {
+            Geometry::Polyline { points, closed } => {
+                assert!(closed && points.len() == 8, "{points:?}")
+            }
+            g => panic!("{g:?}"),
+        }
+        // Even-odd keeps both squares as rings, so the overlap is a hole when filled.
+        match one("evenodd") {
+            Geometry::Compound { rings } => assert_eq!(rings.len(), 2),
+            g => panic!("{g:?}"),
+        }
+        // Opposite winding makes a hole under nonzero too.
+        let donut = import_ok(&format!(
+            r##"{HEAD}<path d="M0 0H40V40H0Z M10 10V30H30V10Z" fill="#000000"/></svg>"##
+        ));
+        match &donut.objects[0].geometry {
+            Geometry::Compound { rings } => assert_eq!(rings.len(), 2),
+            g => panic!("{g:?}"),
+        }
+        // fill-rule from a style sheet works too.
+        let sheet = import_ok(&format!(
+            r##"{HEAD}<style>.eo {{ fill-rule: evenodd }}</style><path class="eo" d="{path}"/></svg>"##
+        ));
+        assert!(matches!(sheet.objects[0].geometry, Geometry::Compound { .. }));
+    }
+
+    #[test]
+    fn dashed_strokes_become_one_line_per_dash() {
+        let r = import_ok(&format!(
+            r##"{HEAD}<path d="M0 10H50" fill="none" stroke="#000000" stroke-width="0.5" stroke-dasharray="5 5"/></svg>"##
+        ));
+        // 50 mm of 5 on / 5 off: five dashes.
+        assert_eq!(r.objects.len(), 5, "{:?}", r.objects.len());
+        for o in &r.objects {
+            let Geometry::Polyline { points, closed } = &o.geometry else {
+                panic!()
+            };
+            assert!(!closed && points.len() == 2);
+            assert!((dist(points[0], points[1]) - 5.0).abs() < 1e-6);
+        }
+        // An offset shifts the pattern: starting 3 mm in leaves a 2 mm first dash.
+        let r = import_ok(&format!(
+            r##"{HEAD}<path d="M0 10H50" fill="none" stroke="#000000" stroke-width="0.5" stroke-dasharray="5 5" stroke-dashoffset="3"/></svg>"##
+        ));
+        let Geometry::Polyline { points, .. } = &r.objects[0].geometry else {
+            panic!()
+        };
+        assert!((dist(points[0], points[1]) - 2.0).abs() < 1e-6, "{points:?}");
+        // none and zero patterns stay solid; an odd list repeats.
+        assert!(parse_dashes("none").is_empty() && parse_dashes("0 0").is_empty());
+        assert_eq!(parse_dashes("3 1 2"), vec![3.0, 1.0, 2.0, 3.0, 1.0, 2.0]);
+        // A closed shape's dashes follow the loop.
+        let sq = import_ok(&format!(
+            r##"{HEAD}<rect x="10" y="10" width="20" height="20" fill="none" stroke="#000000" stroke-width="0.5" stroke-dasharray="10 10"/></svg>"##
+        ));
+        assert_eq!(sq.objects.len(), 4, "80 mm perimeter, 10 on / 10 off");
     }
 }

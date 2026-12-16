@@ -32,6 +32,16 @@ pub fn region(rings: &[Vec<Pt>]) -> Shapes {
     contours.simplify_shape(FillRule::EvenOdd)
 }
 
+/// The union of `rings` under the nonzero winding rule, as rings to be filled even-odd: overlapping
+/// rings of the same direction merge, rings of the opposite direction inside them are holes.
+pub fn union_nonzero(rings: &[Vec<Pt>]) -> Vec<Vec<Pt>> {
+    let contours: Vec<Vec<Pt>> = rings.iter().filter(|r| r.len() >= 3).cloned().collect();
+    if contours.is_empty() {
+        return Vec::new();
+    }
+    flatten(&contours.simplify_shape(FillRule::NonZero))
+}
+
 /// `shapes` pulled in by `by` mm on every side (a no-op for `by <= 0`).
 pub fn shrink(shapes: &Shapes, by: f64) -> Shapes {
     if by <= 0.0 || shapes.is_empty() {

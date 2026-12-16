@@ -133,14 +133,18 @@ Entries are roughly ordered by importance within each section.
 
 - **Drag and drop of files.** Dropping an SVG (or later an image) onto the window should import
   it; today files only come in through the File menu.
-- **SVG import gaps.** Paths, basic shapes, groups, transforms, `use`, units and viewBox are
-  imported (File > Import SVG, or `stitched-up import-svg`), with fills as fill stitch (even-odd
-  only; `fill-rule` is ignored) and strokes as running or satin. Not imported: text (convert to
-  outlines first), images, clipping, masks, filters, opacity, markers, dashes, line joins/caps,
-  CSS stylesheets (`<style>`; only attributes and `style=""`), and `preserveAspectRatio` other
-  than the default. Gradients become their first color. Overlapping shapes are not merged and
-  stroke widths over 7 mm are clamped. Colors snap to the nearest Janome thread with no palette
-  reduction, so a many-colored drawing gives many color changes.
+- **SVG import gaps.** Paths, basic shapes, groups, transforms, `use`, units, viewBox,
+  `fill-rule` (nonzero by default, merging overlapping subpaths), `stroke-dasharray` and
+  `stroke-dashoffset` (one stitch line per dash) and `<style>` sheets are imported (File >
+  Import SVG, or `stitched-up import-svg`), with fills as fill stitch and strokes as running or
+  satin. CSS support is only tag, `.class` and `#id` selectors (and compounds and comma lists of
+  them); descendant/child selectors, attribute selectors, pseudo-classes and `@media` rules are
+  ignored with a warning, and nothing inherits from CSS beyond what the attribute would.
+  Not imported: text (convert to outlines first), images, clipping, masks, filters, opacity,
+  markers, line joins/caps (so a dash is a plain butt-ended line), and `preserveAspectRatio`
+  other than the default. Gradients become their first color. Overlapping shapes are not merged
+  and stroke widths over 7 mm are clamped. Colors snap to the nearest Janome thread with no
+  palette reduction, so a many-colored drawing gives many color changes.
 - **JEF import into a project.** The reader exists, but there is no way to load a JEF as a
   locked reference layer in a project.
 - **Other machine formats** (DST, PES, etc.). Only JEF is written.
