@@ -15,6 +15,8 @@ const ACCENT: Color32 = Color32::from_rgb(0x1e, 0x8c, 0xff);
 const PICK_PX: f64 = 6.0;
 /// How close (in screen pixels) the pointer must be to grab a selection handle.
 const HANDLE_PX: f32 = 8.0;
+/// How far above a multi-selection's box the rotate handle sits.
+const ROTATE_PX: f32 = 26.0;
 
 pub fn thread_color(index: u8) -> Color32 {
     let rgb = jef::palette::color(index).map_or(0, |c| c.rgb);
@@ -114,6 +116,10 @@ impl App {
             let grabbed = (self.tool == Tool::Select)
                 .then(|| self.handle_at(rect, origin))
                 .flatten();
+            let rotate_grab = (self.tool == Tool::Select && grabbed.is_none())
+                .then(|| self.rotate_handle_screen(rect))
+                .flatten()
+                .filter(|h| h.distance(origin) <= HANDLE_PX);
             let ruler = self.show_rulers.then(|| ruler_hit(rect, origin)).flatten();
             let guide = (self.tool == Tool::Select && ruler.is_none())
                 .then(|| edit::guide_near(&self.project.guides, w, GUIDE_PX / self.view.zoom))
@@ -128,6 +134,26 @@ impl App {
                     let start = self.snapped(w, alt);
                     self.measure = Some((start, start));
                     Drag::Measure { start }
+                }
+                Tool::Select if rotate_grab.is_some() => {
+                    let originals: Vec<_> = self
+                        .all_selected()
+                        .into_iter()
+                        .map(|i| (i, self.project.objects[i].geometry.clone()))
+                        .collect();
+                    let geoms: Vec<_> = originals.iter().map(|(_, g)| g).collect();
+                    match edit::group_box(&geoms) {
+                        Some((lo, hi)) => {
+                            self.group_rotate = Some(crate::app::GroupRotate {
+                                pivot: [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0],
+                                grab: w,
+                                originals,
+                            });
+                            self.rotate_deg = 0.0;
+                            Drag::Rotate
+                        }
+                        None => Drag::None,
+                    }
                 }
                 Tool::Select if grabbed.is_some() => {
                     let handle = grabbed.unwrap();
@@ -176,6 +202,10 @@ impl App {
                 }
                 _ => Vec::new(),
             };
+            self.snap_boxes = match self.drag {
+                Drag::Move => edit::snap_boxes(&self.project, &exclude),
+                _ => Vec::new(),
+            };
             self.snap_hits.clear();
         }
 
@@ -216,6 +246,20 @@ impl App {
                         self.measure = Some((start, end));
                     }
                 }
+                Drag::Rotate => {
+                    if let (Some(r), Some(p)) =
+                        (self.group_rotate.clone(), response.interact_pointer_pos())
+                    {
+                        let to = world_at_view(self.view, rect, p);
+                        // Shift steps by 15 degrees.
+                        let step = ui.input(|i| i.modifiers.shift).then_some(15.0);
+                        let deg = edit::rotation_angle(r.pivot, r.grab, to, step);
+                        self.rotate_deg = deg;
+                        for (i, g) in edit::rotate_group(&r.originals, deg, r.pivot) {
+                            self.project.objects[i].geometry = g;
+                        }
+                    }
+                }
                 Drag::Handle if self.group_resize.is_some() => {
                     if let (Some((handle, originals)), Some(p)) =
                         (self.group_resize.clone(), response.interact_pointer_pos())
@@ -251,6 +295,7 @@ impl App {
                                 m.bottom_right,
                                 d,
                                 &self.snap_targets,
+                                &self.snap_boxes,
                                 Some(step),
                                 guide_tol,
                             );
@@ -295,9 +340,11 @@ impl App {
             }
             self.drag = Drag::None;
             self.snap_targets.clear();
+            self.snap_boxes.clear();
             self.snap_hits.clear();
             self.handle_drag = None;
             self.group_resize = None;
+            self.group_rotate = None;
             self.move_drag = None;
         }
 
@@ -440,6 +487,13 @@ impl App {
             .collect();
         let (lo, hi) = edit::group_box(&geoms)?;
         Some(edit::box_geometry(lo, hi))
+    }
+
+    /// Screen position of the rotate handle of a multi-selection (above its box).
+    fn rotate_handle_screen(&self, rect: Rect) -> Option<Pos2> {
+        let (lo, hi) = self.group_box_geometry()?.bounds()?;
+        let top = self.view.to_screen(rect, [(lo[0] + hi[0]) / 2.0, lo[1]]);
+        Some(Pos2::new(top.x, top.y - ROTATE_PX))
     }
 
     fn selected_geometry(&self) -> Option<&Geometry> {
@@ -714,6 +768,24 @@ impl App {
                 let r = Rect::from_center_size(self.view.to_screen(rect, p), Vec2::splat(8.0));
                 painter.rect_filled(r, 1.0, Color32::WHITE);
                 painter.rect_stroke(r, 1.0, Stroke::new(1.5, ACCENT), StrokeKind::Middle);
+            }
+            if let (Some(h), Some((lo, hi))) = (self.rotate_handle_screen(rect), b.bounds()) {
+                let top = self.view.to_screen(rect, [(lo[0] + hi[0]) / 2.0, lo[1]]);
+                painter.line_segment(
+                    [Pos2::new(top.x, top.y - 5.0), h],
+                    Stroke::new(1.0, ACCENT),
+                );
+                painter.circle_filled(h, 5.0, Color32::WHITE);
+                painter.circle_stroke(h, 5.0, Stroke::new(1.5, ACCENT));
+                if self.group_rotate.is_some() {
+                    painter.text(
+                        h + Vec2::new(10.0, -4.0),
+                        egui::Align2::LEFT_BOTTOM,
+                        format!("{:.0}\u{b0}", self.rotate_deg),
+                        egui::FontId::proportional(13.0),
+                        ACCENT,
+                    );
+                }
             }
         }
     }

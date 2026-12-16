@@ -114,16 +114,17 @@ JEF export, and asks before discarding unsaved changes. Missing:
 - **More canvas editing.** Shapes can be moved and resized by handles, and polyline points
   can be dragged, inserted (double-click a segment) and deleted (Ctrl+click). Shift/Ctrl-click or
   Ctrl+A selects several objects, which move, delete, duplicate, recolor, copy, cut and paste
-  together. Rotation and flipping are
-  applied in place (rects and ellipses at non-right angles become polylines; text keeps an
-  `angle_deg` but can't be mirrored, and there is no drag-to-rotate handle). A drag box over empty space selects
-  what it touches (Shift adds; Space+drag pans). Missing: rotating a multi-selection by dragging (resizing works through the group box; text scales uniformly),
-  (View > Snap snaps drawing, moving, resizing and polyline points to the visible grid, ruler
-  guides and other objects' edges and centers; Alt bypasses it; there is no distance or
-  equal-spacing snapping) and distributing relative to the hoop (selections align to each other, or the
-  selection as a unit to the hoop). Groups (Ctrl+G) are flat: no nesting, and a member can't be edited alone until
-  the group is dissolved. Guides are straight horizontal/vertical lines only (no
-  angled guides, no numeric entry), and the measure tool is not kept in the project.
+  together. Rotation and flipping are applied in place (rects and ellipses at non-right angles
+  become polylines; text keeps an `angle_deg` but can't be mirrored). A multi-selection has a
+  rotate handle above its box (Shift steps 15 degrees); a single object has none (use the
+  inspector). A drag box over empty space selects what it touches (Shift adds; Space+drag pans).
+  Resizing works through the group box; text scales uniformly. View > Snap snaps drawing, moving,
+  resizing and polyline points to the visible grid, ruler guides and other objects' edges and
+  centers, and a move also snaps to gaps equal to ones already between other objects (Alt
+  bypasses it all); there is no distance read-out while dragging. Groups (Ctrl+G) are flat: no
+  nesting, and a member can't be edited alone until the group is dissolved. Guides are straight
+  horizontal/vertical lines only (no angled guides, no numeric entry), and the measure tool is
+  not kept in the project.
 - **Stitch preview performance.** Stitches are drawn as immediate-mode lines with only
   bounding-box culling, and the project is recompiled synchronously on every change (including
   every frame of a drag). Large designs (tens of thousands of stitches and up) will get slow.

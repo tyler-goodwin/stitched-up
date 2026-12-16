@@ -110,6 +110,7 @@ pub fn snap_move(
     hi: [f64; 2],
     d: [f64; 2],
     targets: &[Guide],
+    others: &[Bounds],
     grid: Option<f64>,
     tol: f64,
 ) -> ([f64; 2], Vec<Guide>) {
@@ -130,19 +131,98 @@ pub fn snap_move(
             .flat_map(|t| edges.iter().map(move |e| (t.mm, t.mm - e)))
             .filter(|(_, off)| off.abs() <= tol)
             .min_by(|a, b| a.1.abs().total_cmp(&b.1.abs()));
-        match (best, grid) {
-            (Some((line, off)), _) => {
+        let spaced = if best.is_none() {
+            spacing_offset(lo, hi, d, axis_i, others, tol)
+        } else {
+            None
+        };
+        match (best, spaced, grid) {
+            (Some((line, off)), _, _) => {
                 out[axis_i] += off;
                 hits.push(Guide { axis, mm: line });
             }
-            (None, Some(step)) => {
+            (None, Some(off), _) => {
+                out[axis_i] += off;
+                // Show the box's new edges so the equal gaps are visible.
+                for edge in [lo[axis_i] + out[axis_i], hi[axis_i] + out[axis_i]] {
+                    hits.push(Guide { axis, mm: edge });
+                }
+            }
+            (None, None, Some(step)) => {
                 let corner = lo[axis_i] + d[axis_i];
                 out[axis_i] = (corner / step).round() * step - lo[axis_i];
             }
-            (None, None) => {}
+            (None, None, None) => {}
         }
     }
     (out, hits)
+}
+
+/// A bounding box as `(min, max)`.
+pub type Bounds = ([f64; 2], [f64; 2]);
+
+/// The boxes of every object not in `exclude`, for equal-spacing snapping.
+pub fn snap_boxes(project: &Project, exclude: &[usize]) -> Vec<Bounds> {
+    project
+        .objects
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !exclude.contains(i))
+        .filter_map(|(_, o)| o.geometry.bounds())
+        .collect()
+}
+
+/// Equal-spacing snap along `axis` (0 = x, 1 = y) for a box at `lo..hi` being moved by `d`.
+/// Looks at the gaps already between `others` that overlap each other across the other axis, and
+/// returns the extra shift (within `tol`) that would make the moving box's gap to a neighbor
+/// match one of them, or that would center it between two neighbors.
+fn spacing_offset(
+    lo: [f64; 2],
+    hi: [f64; 2],
+    d: [f64; 2],
+    axis: usize,
+    others: &[Bounds],
+    tol: f64,
+) -> Option<f64> {
+    let cross = 1 - axis;
+    let overlaps = |a: &Bounds, l: f64, h: f64| a.0[cross] < h && a.1[cross] > l;
+    let (mlo, mhi) = (lo[axis] + d[axis], hi[axis] + d[axis]);
+    let (clo, chi) = (lo[cross] + d[cross], hi[cross] + d[cross]);
+    // Only neighbors in the moving box's row (or column) take part.
+    let mut row: Vec<&Bounds> = others.iter().filter(|b| overlaps(b, clo, chi)).collect();
+    row.sort_by(|a, b| a.0[axis].total_cmp(&b.0[axis]));
+    let width = mhi - mlo;
+    let mut best: Option<f64> = None;
+    let mut consider = |off: f64| {
+        if off.abs() <= tol && best.is_none_or(|b| off.abs() < b.abs()) {
+            best = Some(off);
+        }
+    };
+    // Gaps that already exist between objects of the whole design that line up with each other.
+    let mut gaps = Vec::new();
+    for (i, a) in others.iter().enumerate() {
+        for b in &others[i + 1..] {
+            let (first, second) = if a.0[axis] <= b.0[axis] { (a, b) } else { (b, a) };
+            let gap = second.0[axis] - first.1[axis];
+            if gap > 0.1 && first.0[cross] < second.1[cross] && first.1[cross] > second.0[cross] {
+                gaps.push(gap);
+            }
+        }
+    }
+    for n in &row {
+        for &g in &gaps {
+            consider(n.1[axis] + g - mlo); // to the right of / below the neighbor
+            consider(n.0[axis] - g - mhi); // to the left of / above it
+        }
+    }
+    // Centered between two neighbors (equal gaps on both sides).
+    for pair in row.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        if b.0[axis] - a.1[axis] > width {
+            consider((a.1[axis] + b.0[axis] - width) / 2.0 - mlo);
+        }
+    }
+    best
 }
 
 /// Bounding box of several geometries.
@@ -247,6 +327,31 @@ pub fn resize_group(
     originals
         .iter()
         .map(|(i, g)| (*i, remap(g, lo, hi, nlo, nhi)))
+        .collect()
+}
+
+/// Clockwise angle in degrees (+y down) that turns the direction `pivot -> from` into
+/// `pivot -> to`, rounded to multiples of `step` when given.
+pub fn rotation_angle(pivot: [f64; 2], from: [f64; 2], to: [f64; 2], step: Option<f64>) -> f64 {
+    let a0 = (from[1] - pivot[1]).atan2(from[0] - pivot[0]);
+    let a1 = (to[1] - pivot[1]).atan2(to[0] - pivot[0]);
+    let mut deg = (a1 - a0).to_degrees();
+    deg = (deg + 180.0).rem_euclid(360.0) - 180.0;
+    match step {
+        Some(s) if s > 0.0 => (deg / s).round() * s,
+        _ => deg,
+    }
+}
+
+/// Every original rotated by `deg` about `pivot`. A shape that can't be rotated stays as it was.
+pub fn rotate_group(
+    originals: &[(usize, Geometry)],
+    deg: f64,
+    pivot: [f64; 2],
+) -> Vec<(usize, Geometry)> {
+    originals
+        .iter()
+        .map(|(i, g)| (*i, g.rotated(deg, pivot).unwrap_or_else(|| g.clone())))
         .collect()
 }
 
@@ -984,17 +1089,17 @@ mod tests {
             mm: 50.0,
         }];
         // A 10-wide box at x 0..10 dragged +39.8: its right edge (49.8) is 0.2 from the line.
-        let (d, hits) = snap_move([0.0, 0.0], [10.0, 4.0], [39.8, 0.0], &targets, None, 0.5);
+        let (d, hits) = snap_move([0.0, 0.0], [10.0, 4.0], [39.8, 0.0], &targets, &[], None, 0.5);
         assert!((d[0] - 40.0).abs() < 1e-9, "{d:?}");
         assert_eq!(hits, vec![targets[0]]);
         // Its middle can snap too: middle would be 44.8, line at 50 is 5.2 away -> no hit.
-        let (d, hits) = snap_move([0.0, 0.0], [10.0, 4.0], [39.0, 0.0], &targets, None, 0.5);
+        let (d, hits) = snap_move([0.0, 0.0], [10.0, 4.0], [39.0, 0.0], &targets, &[], None, 0.5);
         assert_eq!(d[0], 39.0);
         assert!(hits.is_empty());
-        let (d, _) = snap_move([0.0, 0.0], [10.0, 4.0], [44.7, 0.0], &targets, None, 0.5);
+        let (d, _) = snap_move([0.0, 0.0], [10.0, 4.0], [44.7, 0.0], &targets, &[], None, 0.5);
         assert!((d[0] - 45.0).abs() < 1e-9, "middle on the line: {d:?}");
         // With nothing near, the top-left corner goes to the grid.
-        let (d, _) = snap_move([1.0, 1.0], [11.0, 5.0], [3.2, 6.9], &[], Some(5.0), 0.5);
+        let (d, _) = snap_move([1.0, 1.0], [11.0, 5.0], [3.2, 6.9], &[], &[], Some(5.0), 0.5);
         // Corner (4.2, 7.9) goes to the grid at (5, 10), so the move is (4, 9).
         assert!(
             (d[0] - 4.0).abs() < 1e-9 && (d[1] - 9.0).abs() < 1e-9,
@@ -1089,6 +1194,53 @@ mod tests {
             panic!()
         };
         assert!(points.iter().flatten().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn moving_snaps_to_equal_gaps() {
+        // Two boxes 10 wide with a 6 mm gap between them: x 0..10 and 16..26.
+        let others = [([0.0, 0.0], [10.0, 5.0]), ([16.0, 0.0], [26.0, 5.0])];
+        // A 4 wide box dropped so its gap to the right box is about 6: left edge near 32.
+        let (d, hits) = snap_move([0.0, 0.0], [4.0, 5.0], [32.3, 0.0], &[], &others, None, 0.5);
+        assert!((d[0] - 32.0).abs() < 1e-9, "{d:?}");
+        assert!(!hits.is_empty());
+        // And to the left of the first box.
+        let (d, _) = snap_move([0.0, 0.0], [4.0, 5.0], [-10.2, 0.0], &[], &others, None, 0.5);
+        assert!((d[0] + 10.0).abs() < 1e-9, "{d:?}");
+        // Far from any matching gap nothing changes.
+        let (d, hits) = snap_move([0.0, 0.0], [4.0, 5.0], [30.0, 0.0], &[], &others, None, 0.5);
+        assert!((d[0] - 30.0).abs() < 1e-9 && hits.is_empty());
+        // Centered between two boxes: gaps 10 -> box of width 4 sits at 16..20? Use a wider pair.
+        let wide = [([0.0, 0.0], [10.0, 5.0]), ([30.0, 0.0], [40.0, 5.0])];
+        let (d, _) = snap_move([0.0, 0.0], [4.0, 5.0], [18.3, 0.0], &[], &wide, None, 0.5);
+        assert!((d[0] - 18.0).abs() < 1e-9, "{d:?}");
+        // A box in another row isn't a neighbor.
+        let (d, _) = snap_move([0.0, 0.0], [4.0, 5.0], [35.8, 20.0], &[], &others, None, 0.5);
+        assert!((d[0] - 35.8).abs() < 1e-9);
+    }
+
+    #[test]
+    fn rotation_angle_follows_the_pointer_and_snaps() {
+        let c = [0.0, 0.0];
+        // Straight up to straight right is a quarter turn clockwise on screen (+y down).
+        assert!((rotation_angle(c, [0.0, -5.0], [5.0, 0.0], None) - 90.0).abs() < 1e-9);
+        assert!((rotation_angle(c, [0.0, -5.0], [-5.0, 0.0], None) + 90.0).abs() < 1e-9);
+        let a = rotation_angle(c, [0.0, -5.0], [5.0, -4.0], Some(15.0));
+        assert!((a - 75.0).abs() < 1e-9 || (a - 90.0).abs() < 1e-9 || a % 15.0 == 0.0);
+        // Crossing the +-180 seam doesn't jump.
+        assert!(rotation_angle(c, [-5.0, 0.1], [-5.0, -0.1], None).abs() < 5.0);
+    }
+
+    #[test]
+    fn rotating_a_group_turns_every_member_about_the_pivot() {
+        let originals = vec![(0, rect(10.0, -1.0, 2.0, 2.0)), (3, rect(-12.0, -1.0, 2.0, 2.0))];
+        let out = rotate_group(&originals, 90.0, [0.0, 0.0]);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[1].0, 3);
+        let (lo, hi) = out[0].1.bounds().unwrap();
+        assert!((lo[1] - 10.0).abs() < 1e-9 && (hi[1] - 12.0).abs() < 1e-9);
+        let (lo, hi) = out[1].1.bounds().unwrap();
+        assert!((lo[1] + 12.0).abs() < 1e-9 && (hi[1] + 10.0).abs() < 1e-9);
     }
 
     #[test]

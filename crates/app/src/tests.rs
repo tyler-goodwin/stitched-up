@@ -1500,6 +1500,33 @@ fn aligning_to_the_hoop_works_for_a_single_object() {
     assert!((hi[0] - hoop_hi[0]).abs() < 1e-6);
 }
 
+#[test]
+fn dragging_the_rotate_handle_turns_a_multi_selection_as_one_undo_step() {
+    let mut h = Harness::new();
+    three_rects(&mut h);
+    h.app.select_set(vec![0, 1, 2]);
+    h.frame(vec![]);
+    // The group box is x -40..30, y -10..0, so its pivot is (-5, -5) and the handle hangs
+    // 26 px above the top edge's middle.
+    let grab = h.at([-5.0, -10.0]) - vec2(0.0, 26.0);
+    let to = h.at([25.0, -5.0]); // straight right of the pivot: a quarter turn clockwise
+    h.drag(grab, to);
+    let center_y = |app: &App, i: usize| {
+        let (lo, hi) = app.project.objects[i].geometry.bounds().unwrap();
+        (lo[1] + hi[1]) / 2.0
+    };
+    assert!(
+        center_y(&h.app, 0) < -30.0 && center_y(&h.app, 2) > 15.0,
+        "{} {}",
+        center_y(&h.app, 0),
+        center_y(&h.app, 2)
+    );
+    assert_eq!(h.app.project.objects.len(), 3);
+    h.app.undo();
+    h.frame(vec![]);
+    assert_eq!(left_edges(&h.app), vec![-40, -10, 20], "one undo restores all");
+}
+
 // ---- filled shapes on the canvas ---------------------------------------------------------
 
 #[test]

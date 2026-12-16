@@ -61,6 +61,8 @@ pub enum Drag {
     Move,
     /// Dragging a handle of the selected object; see `App::handle_drag`.
     Handle,
+    /// Dragging the rotate handle of a multi-selection; see `App::group_rotate`.
+    Rotate,
     Create {
         start: [f64; 2],
     },
@@ -77,6 +79,14 @@ pub enum Drag {
         start: [f64; 2],
         additive: bool,
     },
+}
+
+/// State of a drag on the rotate handle.
+#[derive(Clone)]
+pub struct GroupRotate {
+    pub pivot: [f64; 2],
+    pub grab: [f64; 2],
+    pub originals: Vec<(usize, stitched_up_core::model::Geometry)>,
 }
 
 /// One connected run of stitches, pre-converted for drawing. Points are in world mm.
@@ -147,6 +157,8 @@ pub struct App {
     pub measure: Option<([f64; 2], [f64; 2])>,
     /// Lines the current drag can snap to (guides and other objects' edges), fixed at drag start.
     pub snap_targets: Vec<stitched_up_core::model::Guide>,
+    /// Boxes of the objects a move can snap equal gaps to.
+    pub snap_boxes: Vec<crate::edit::Bounds>,
     /// The snap lines the drag is currently locked to, drawn while dragging.
     pub snap_hits: Vec<stitched_up_core::model::Guide>,
     pub view: View,
@@ -159,6 +171,11 @@ pub struct App {
         crate::edit::Handle,
         Vec<(usize, stitched_up_core::model::Geometry)>,
     )>,
+    /// A multi-selection being rotated: the pivot (center of its box), the world point where
+    /// the drag grabbed the handle, and each object's original shape.
+    pub group_rotate: Option<GroupRotate>,
+    /// The angle of the rotation in progress, for the on-canvas readout.
+    pub rotate_deg: f64,
     /// While moving a selection: the geometry of each moved object as it was when the drag began,
     /// where the pointer started (world mm), and the top-left of the selection's bounding box.
     /// Moves are computed from this, so snapping doesn't accumulate error.
@@ -332,12 +349,15 @@ impl App {
             show_rulers: true,
             measure: None,
             snap_targets: Vec::new(),
+            snap_boxes: Vec::new(),
             snap_hits: Vec::new(),
             view: View::default(),
             need_fit: true,
             drag: Drag::None,
             handle_drag: None,
             group_resize: None,
+            group_rotate: None,
+            rotate_deg: 0.0,
             move_drag: None,
             snap: false,
             store: None,
