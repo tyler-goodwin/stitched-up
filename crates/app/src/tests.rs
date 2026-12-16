@@ -1485,3 +1485,50 @@ fn aligning_the_selection_uses_every_selected_object_and_nothing_else() {
     h.app.arrange_selected(crate::edit::Arrange::AlignLeft);
     assert_eq!(h.app.project, before);
 }
+
+// ---- filled shapes on the canvas ---------------------------------------------------------
+
+#[test]
+fn concave_and_compound_fills_get_canvas_triangles_but_plain_rects_do_not() {
+    use stitched_up_core::model::{ColorSpec, Object};
+    let mut h = Harness::new();
+    let obj = |geometry| Object {
+        id: None,
+        geometry,
+        stitch: crate::edit::default_fill(),
+        color: ColorSpec::Jef { jef: 1 },
+    };
+    h.app.project.objects = vec![
+        obj(Geometry::Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        }),
+        obj(Geometry::Polyline {
+            points: vec![
+                [0.0, 0.0],
+                [20.0, 0.0],
+                [20.0, 5.0],
+                [5.0, 5.0],
+                [5.0, 20.0],
+                [0.0, 20.0],
+            ],
+            closed: true,
+        }),
+        obj(Geometry::Compound {
+            rings: vec![
+                vec![[0.0, 0.0], [30.0, 0.0], [30.0, 30.0], [0.0, 30.0]],
+                vec![[10.0, 10.0], [20.0, 10.0], [20.0, 20.0], [10.0, 20.0]],
+            ],
+        }),
+    ];
+    h.app.recompile();
+    let fills = &h.app.preview.fills;
+    assert_eq!(fills.len(), 3);
+    assert!(fills[0].is_none(), "rects use egui's own convex fill");
+    assert!(fills[1].as_ref().is_some_and(|t| !t.is_empty()));
+    assert!(fills[2].as_ref().is_some_and(|t| !t.is_empty()));
+    // And the frame draws without trouble.
+    h.frame(vec![]);
+}

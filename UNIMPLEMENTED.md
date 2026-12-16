@@ -119,8 +119,6 @@ JEF export, and asks before discarding unsaved changes. Missing:
   polyline points to the visible grid and to ruler guides; Alt bypasses it), persistent groups,
   and aligning/distributing relative to the hoop (selections align to each other). Guides are straight horizontal/vertical lines only (no
   angled guides, no numeric entry), and the measure tool is not kept in the project.
-- **Concave shapes in the shapes view.** egui only fills convex polygons, so concave polylines
-  (like the star in `hello.json`) show as outlines; rects and ellipses are filled.
 - **Stitch preview performance.** Stitches are drawn as immediate-mode lines with only
   bounding-box culling, and the project is recompiled synchronously on every change (including
   every frame of a drag). Large designs (tens of thousands of stitches and up) will get slow.

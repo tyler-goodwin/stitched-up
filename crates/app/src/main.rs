@@ -13,6 +13,7 @@ mod edit;
 mod headless;
 mod panels;
 mod persist;
+mod tess;
 #[cfg(test)]
 mod tests;
 mod view;

@@ -95,6 +95,9 @@ pub struct Preview {
     /// Why the project can't currently be compiled; `paths` then shows the last good result.
     pub error: Option<String>,
     pub compiled: Option<Compiled>,
+    /// Triangles (world mm) for each filled object that egui can't fill itself (concave shapes,
+    /// holes, text); `None` for other objects. Indexed like `project.objects`.
+    pub fills: Vec<Option<Vec<[[f64; 2]; 3]>>>,
 }
 
 #[derive(Default)]
@@ -188,6 +191,21 @@ pub struct App {
     allow_close: bool,
     quit: bool,
     last_title: String,
+}
+
+/// Triangles for the on-canvas fill of an object, if it needs them (see `Preview::fills`).
+fn shape_fill(obj: &stitched_up_core::model::Object) -> Option<Vec<[[f64; 2]; 3]>> {
+    use stitched_up_core::model::{Geometry, StitchSpec};
+    if !matches!(obj.stitch, StitchSpec::Fill { .. })
+        || matches!(
+            obj.geometry,
+            Geometry::Rect { .. } | Geometry::Ellipse { .. }
+        )
+    {
+        return None;
+    }
+    let rings: Vec<Vec<[f64; 2]>> = obj.geometry.rings().into_iter().map(|(p, _)| p).collect();
+    Some(crate::tess::triangulate(&rings))
 }
 
 pub fn blank_project() -> Project {
@@ -414,6 +432,7 @@ impl App {
     // ---- compile ---------------------------------------------------------------------
 
     pub fn recompile(&mut self) {
+        let fills: Vec<_> = self.project.objects.iter().map(shape_fill).collect();
         match compile(&self.project) {
             Ok(c) => {
                 let paths = preview::paths(&c.design)
@@ -453,15 +472,22 @@ impl App {
                     warnings: c.warnings.clone(),
                     error: None,
                     compiled: Some(c),
+                    fills,
                 };
             }
-            Err(Error::Empty) => self.preview = Preview::default(),
+            Err(Error::Empty) => {
+                self.preview = Preview {
+                    fills,
+                    ..Preview::default()
+                }
+            }
             Err(e) => {
                 // Keep showing the last good stitches while the user fixes the problem.
                 self.preview.error = Some(e.to_string());
                 self.preview.stats = None;
                 self.preview.warnings.clear();
                 self.preview.compiled = None;
+                self.preview.fills = fills;
             }
         }
     }

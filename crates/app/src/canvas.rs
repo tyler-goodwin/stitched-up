@@ -556,8 +556,20 @@ impl App {
 
     fn paint_shapes(&self, painter: &egui::Painter, rect: Rect) {
         let alpha = if self.mode == ViewMode::Both { 90 } else { 255 };
-        for obj in &self.project.objects {
+        for (oi, obj) in self.project.objects.iter().enumerate() {
             let color = with_alpha(thread_color(obj.color.resolve().unwrap_or(1)), alpha);
+            if let Some(Some(tris)) = self.preview.fills.get(oi) {
+                let fill = with_alpha(color, alpha / 2);
+                let mut mesh = egui::Mesh::default();
+                for t in tris {
+                    let base = mesh.vertices.len() as u32;
+                    for p in t {
+                        mesh.colored_vertex(self.view.to_screen(rect, *p), fill);
+                    }
+                    mesh.add_triangle(base, base + 1, base + 2);
+                }
+                painter.add(Shape::mesh(mesh));
+            }
             let convex = matches!(
                 obj.geometry,
                 Geometry::Rect { .. } | Geometry::Ellipse { .. }
