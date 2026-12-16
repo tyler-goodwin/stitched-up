@@ -24,12 +24,27 @@ enum Command {
     },
     /// Print what is inside a .jef file
     Inspect { input: PathBuf },
+    /// Convert an SVG drawing into a project JSON file
+    ImportSvg {
+        input: PathBuf,
+        /// Output path (default: the input with a .json extension)
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Hoop to fit the artwork to
+        #[arg(long, default_value = "110x110")]
+        hoop: String,
+    },
 }
 
 fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Build { input, output, svg } => build(&input, output, svg),
         Command::Inspect { input } => inspect(&input),
+        Command::ImportSvg {
+            input,
+            output,
+            hoop,
+        } => import_svg(&input, output, &hoop),
     }
 }
 
@@ -61,6 +76,23 @@ fn build(input: &Path, output: Option<PathBuf>, svg: Option<PathBuf>) -> Result<
         s.height_mm
     );
     for w in &compiled.warnings {
+        eprintln!("warning: {w}");
+    }
+    Ok(())
+}
+
+fn import_svg(input: &Path, output: Option<PathBuf>, hoop: &str) -> Result<()> {
+    let svg =
+        std::fs::read_to_string(input).with_context(|| format!("reading {}", input.display()))?;
+    let mut project = Project::from_json(&format!(r#"{{"hoop":"{hoop}","objects":[]}}"#))
+        .with_context(|| format!("unknown hoop '{hoop}'"))?;
+    let (n, warnings) = stitched_up_core::svg::import_into(&mut project, &svg)
+        .with_context(|| format!("importing {}", input.display()))?;
+    let output = output.unwrap_or_else(|| input.with_extension("json"));
+    std::fs::write(&output, project.to_json()?)
+        .with_context(|| format!("writing {}", output.display()))?;
+    println!("wrote {} ({n} objects)", output.display());
+    for w in &warnings {
         eprintln!("warning: {w}");
     }
     Ok(())

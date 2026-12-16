@@ -56,7 +56,9 @@ Entries are roughly ordered by importance within each section.
 
 ## Project model
 
-- **Curves.** Geometry is polylines, rects, and ellipses only. No Bezier/arc paths.
+- **Curves.** Geometry is polylines, rects, ellipses, text and compound shapes. There are no
+  Bezier/arc paths: SVG import flattens curves to polylines (about 0.35 mm segments), so imported
+  curves are not editable as curves and many points result.
 - **Transforms and structure.** Rotation and flipping are applied to the geometry, so there is
   no stored transform, no scale other than resizing, no persistent groups, and no reusable
   components.
@@ -68,7 +70,14 @@ Entries are roughly ordered by importance within each section.
 
 ## Import and export
 
-- **SVG import** for artwork.
+- **SVG import gaps.** Paths, basic shapes, groups, transforms, `use`, units and viewBox are
+  imported (File > Import SVG, or `stitched-up import-svg`), with fills as fill stitch (even-odd
+  only; `fill-rule` is ignored) and strokes as running or satin. Not imported: text (convert to
+  outlines first), images, clipping, masks, filters, opacity, markers, dashes, line joins/caps,
+  CSS stylesheets (`<style>`; only attributes and `style=""`), and `preserveAspectRatio` other
+  than the default. Gradients become their first color. Overlapping shapes are not merged and
+  stroke widths over 7 mm are clamped. Colors snap to the nearest Janome thread with no palette
+  reduction, so a many-colored drawing gives many color changes.
 - **JEF import into a project.** The reader exists, but there is no way to load a JEF as a
   locked reference layer in a project.
 - **Other machine formats** (DST, PES, etc.). Only JEF is written.

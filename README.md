@@ -14,7 +14,7 @@ cargo run -p stitched-up-app -- examples/hello.json
 
 Draw rectangles, ellipses, polylines and text (tool keys: V select, R rectangle, E ellipse, P polyline, T text), pick a stitch type (running, satin, fill) and a
 Janome thread color for each, and see the stitches rendered live. Save projects as JSON and
-export a `.jef` from the File menu. Scroll to zoom, middle- or right-drag (or hold Space and
+import SVG artwork (File > Import SVG; curves are flattened, holes kept) and export a `.jef` from the File menu. Scroll to zoom, middle- or right-drag (or hold Space and
 drag) to pan, drag a box over empty space to select what it touches (Shift adds), Ctrl+Z / Ctrl+Y to undo and redo. Select a shape to get handles: drag
 a corner or edge to resize, drag a polyline point to reshape it, double-click a segment to add a
 point, Ctrl+click a point to delete it. Shift+click (or Ctrl+A) selects several objects to move, delete, duplicate or recolor together;
@@ -30,6 +30,8 @@ cargo run -p stitched-up-cli -- inspect examples/hello.jef
 `build` writes `hello.jef` next to the input (or wherever `-o` says) and prints a summary.
 `--svg` also writes a preview of the stitches, which is handy for checking a design without
 sewing it. `inspect` prints a JEF file's hoop, size, stitch count and threads.
+
+`stitched-up import-svg art.svg -o art.json` converts a drawing to a project the same way.
 
 ## Project format
 

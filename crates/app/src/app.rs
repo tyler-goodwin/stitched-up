@@ -144,6 +144,8 @@ pub struct App {
     pub recent: Vec<PathBuf>,
     /// A file chosen from the recent list, waiting for the unsaved-changes question.
     pending_open: Option<PathBuf>,
+    /// An SVG to import at the start of the next frame, so change detection sees the edit.
+    pub pending_svg: Option<PathBuf>,
     /// An autosave left behind by a session that didn't exit cleanly, awaiting a decision.
     pub recover: Option<(Project, Option<PathBuf>)>,
     /// Seconds between autosaves of a modified project.
@@ -284,6 +286,7 @@ impl App {
             store: None,
             recent: Vec::new(),
             pending_open: None,
+            pending_svg: None,
             recover: None,
             autosave_interval: 20.0,
             last_autosave: 0.0,
@@ -510,6 +513,37 @@ impl App {
             .pick_file()
         {
             self.open_path(&path);
+        }
+    }
+
+    pub fn import_svg_dialog(&mut self) {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("SVG drawing", &["svg"])
+            .pick_file()
+        {
+            self.pending_svg = Some(path);
+        }
+    }
+
+    /// Add the shapes of an SVG file to the design, centered and fitted to the hoop.
+    pub fn import_svg_path(&mut self, path: &Path) {
+        let result = std::fs::read_to_string(path)
+            .map_err(|e| e.to_string())
+            .and_then(|svg| {
+                stitched_up_core::svg::import_into(&mut self.project, &svg)
+                    .map_err(|e| e.to_string())
+            });
+        match result {
+            Ok((n, warnings)) => {
+                let total = self.project.objects.len();
+                self.select_set((total - n..total).collect());
+                let note = match warnings.first() {
+                    Some(w) => format!("Imported {n} objects. Note: {w}"),
+                    None => format!("Imported {n} objects"),
+                };
+                self.say(note, false);
+            }
+            Err(e) => self.say(format!("Could not import {}: {e}", path.display()), true),
         }
     }
 
@@ -946,6 +980,9 @@ impl App {
             self.in_gesture = false;
         }
         let before = self.project.clone();
+        if let Some(path) = self.pending_svg.take() {
+            self.import_svg_path(&path);
+        }
 
         if ctx.input(|i| i.viewport().close_requested()) && self.modified && !self.allow_close {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);

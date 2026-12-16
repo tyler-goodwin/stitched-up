@@ -1200,3 +1200,46 @@ fn the_recent_list_survives_a_restart() {
     assert_eq!(h2.app.recent, vec![file]);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+// ---- SVG import -----------------------------------------------------------------------
+
+#[test]
+fn importing_an_svg_adds_selected_objects_that_undo_as_one_step() {
+    let dir = crate::persist::scratch("svg-import");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("art.svg");
+    std::fs::write(
+        &file,
+        r##"<svg width="40mm" height="40mm" viewBox="0 0 40 40">
+            <circle cx="20" cy="20" r="15" fill="#cc0000"/>
+            <path d="M5 5 L35 35" stroke="#000" stroke-width="0.5" fill="none"/></svg>"##,
+    )
+    .unwrap();
+    let mut h = Harness::new();
+    h.frame(vec![]);
+    let before = h.app.project.objects.len();
+    h.app.pending_svg = Some(file.clone());
+    h.frame(vec![]);
+    assert_eq!(h.app.project.objects.len(), before + 2);
+    assert_eq!(
+        h.app.all_selected().len(),
+        2,
+        "the imported shapes are selected"
+    );
+    assert!(h.app.modified);
+    h.app.undo();
+    h.frame(vec![]);
+    assert_eq!(
+        h.app.project.objects.len(),
+        before,
+        "one undo removes the whole import"
+    );
+
+    // A bad file reports an error and changes nothing.
+    std::fs::write(&file, "not svg").unwrap();
+    h.app.pending_svg = Some(file.clone());
+    h.frame(vec![]);
+    assert_eq!(h.app.project.objects.len(), before);
+    assert!(matches!(h.app.message, Some((_, true))));
+    let _ = std::fs::remove_dir_all(&dir);
+}

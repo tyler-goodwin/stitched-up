@@ -61,6 +61,10 @@ impl App {
                         self.request(Pending::Open);
                         ui.close();
                     }
+                    if ui.button("Import SVG...").clicked() {
+                        self.import_svg_dialog();
+                        ui.close();
+                    }
                     ui.add_enabled_ui(!self.recent.is_empty(), |ui| {
                         ui.menu_button("Open Recent", |ui| {
                             for path in self.recent.clone() {

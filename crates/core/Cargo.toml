@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 jef = { path = "../jef" }
+roxmltree = "0.21.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

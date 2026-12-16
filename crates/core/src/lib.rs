@@ -16,6 +16,7 @@ pub mod generate;
 pub mod model;
 pub mod preview;
 mod skeleton;
+pub mod svg;
 pub mod text;
 
 pub use compile::{Compiled, Stats, compile};

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="60mm" height="60mm" viewBox="0 0 60 60">
+  <!-- A ring (hole), a heart drawn with curves, and a stroked wave. -->
+  <path fill="#1e77ac" fill-rule="evenodd"
+        d="M30 4a26 26 0 1 0 0.01 0Z M30 10a20 20 0 1 1-0.01 0Z"/>
+  <path fill="#d9232d" d="M30 44 C14 32 20 20 30 28 C40 20 46 32 30 44Z"/>
+  <path d="M12 50 q6 -6 12 0 t12 0 t12 0" fill="none" stroke="#222" stroke-width="1.6"/>
+</svg>
