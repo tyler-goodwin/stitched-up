@@ -1,14 +1,16 @@
 //! Auto-digitizing: turn a picture into fill objects, one per patch of color.
 //!
 //! The picture is averaged down to a grid of cells (no finer than [`MIN_CELL_MM`], since
-//! stitches can't show more), each cell snapped to the nearest Janome thread, and the threads
-//! cut down to the `max_colors` most used (the rest join their nearest kept thread). Patches
-//! smaller than `min_area_mm2` are absorbed by the neighbor they touch most, which also cleans up
-//! anti-aliased edges. The cell outlines of each remaining patch are traced, simplified, and
-//! become a fill object (a compound shape when the patch has holes).
+//! stitches can't show more). The threads are the `max_colors` that together come closest to the
+//! picture, and each cell takes the one that suits both its own color and its neighbours', which
+//! keeps photos from breaking into speckles. Long thin marks (drawn outlines) are lifted out and
+//! become running or satin lines sewn last. Patches smaller than `min_area_mm2` are absorbed by
+//! the neighbor they touch most, which also cleans up anti-aliased edges. The cell outlines of
+//! each remaining patch are traced, simplified, and become a fill object (a compound shape when
+//! the patch has holes).
 //!
-//! This suits flat artwork (logos, clip art, cartoons). Photos and gradients come out as
-//! blotchy bands of color; thin lines become narrow fills rather than satin or running stitch.
+//! This suits flat artwork (logos, clip art, cartoons). Photos come out as a poster: a few areas
+//! of plain color.
 
 use crate::model::{ColorSpec, Geometry, Object, StitchSpec};
 use std::collections::HashMap;
@@ -39,6 +41,8 @@ pub struct Options {
     pub skip_background: bool,
     /// Patches smaller than this (mm²) are merged into a neighbor.
     pub min_area_mm2: f64,
+    /// Sew long thin marks as lines (running or satin stitch) instead of fills.
+    pub lines: bool,
 }
 
 impl Default for Options {
@@ -47,6 +51,7 @@ impl Default for Options {
             max_colors: 6,
             skip_background: true,
             min_area_mm2: 4.0,
+            lines: true,
         }
     }
 }
@@ -70,11 +75,27 @@ pub fn digitize(pic: &Picture, mm_per_px: f64, center: Pt, opts: &Options) -> Ve
     let (w, h) = (pic.width.div_ceil(k), pic.height.div_ceil(k));
     let cell_mm = k as f64 * mm_per_px;
 
-    let mut grid = cells(pic, k, w, h);
-    reduce_colors(&mut grid, opts.max_colors.max(1));
-    if opts.skip_background {
-        skip_background(&mut grid, w, h);
+    let colors = sharpen(&cells(pic, k, w, h), w, h);
+    let mut threads = choose_threads(&colors, opts.max_colors.max(1));
+    let mut grid = assign(&colors, &threads, w, h);
+    while opts.lines
+        && let Some(t) = edge_mixture(&grid, &threads, w, h, cell_mm)
+    {
+        threads.retain(|&k| k != t);
+        grid = assign(&colors, &threads, w, h);
     }
+    let background = if opts.skip_background {
+        skip_background(&mut grid, w, h)
+    } else {
+        None
+    };
+    let marks = if opts.lines {
+        // First settle the blurred strips along edges, which would break up the lines.
+        lift_lines(&mut grid, &colors, background, w, h, cell_mm, true);
+        lift_lines(&mut grid, &colors, background, w, h, cell_mm, false)
+    } else {
+        Vec::new()
+    };
     let min_cells = (opts.min_area_mm2 / (cell_mm * cell_mm)).ceil().max(1.0) as usize;
     // A patch must hold a block about 1 mm across somewhere, or it is a sliver (often the
     // blend along the boundary of two colors) that can't be sewn as fill.
@@ -120,6 +141,8 @@ pub fn digitize(pic: &Picture, mm_per_px: f64, center: Pt, opts: &Options) -> Ve
             Object {
                 id: None,
                 group: None,
+                pull_mm: None,
+                hidden: false,
                 geometry,
                 stitch: fill(),
                 color: ColorSpec::Jef { jef: color },
@@ -127,7 +150,260 @@ pub fn digitize(pic: &Picture, mm_per_px: f64, center: Pt, opts: &Options) -> Ve
         ));
     }
     patches.sort_by_key(|(size, _)| std::cmp::Reverse(*size));
-    patches.into_iter().map(|(_, o)| o).collect()
+    let mut out: Vec<Object> = patches.into_iter().map(|(_, o)| o).collect();
+    for (color, cells) in marks {
+        out.extend(line_objects(&cells, color, w, h, cell_mm, &to_mm));
+    }
+    out
+}
+
+/// Marks wider than this are areas to fill, not lines.
+const MAX_LINE_MM: f64 = 2.4;
+/// Shorter marks are specks, not lines.
+const MIN_LINE_MM: f64 = 4.0;
+/// Lines from this width up are satin; thinner ones are running stitch.
+const MIN_SATIN_MM: f64 = 1.0;
+
+/// Which cells lie in a part of their own color wider than a line.
+fn wide_cells(grid: &[u8], w: usize, h: usize, cell_mm: f64) -> Vec<bool> {
+    let r = ((MAX_LINE_MM / 2.0 / cell_mm).round() as usize).max(1);
+    let mut wide = vec![false; w * h];
+    for y in r..h.saturating_sub(r) {
+        for x in r..w.saturating_sub(r) {
+            let c = grid[y * w + x];
+            let square =
+                || (y - r..=y + r).flat_map(|yy| (x - r..=x + r).map(move |xx| yy * w + xx));
+            if c != NONE && square().all(|i| grid[i] == c) {
+                square().for_each(|i| wide[i] = true);
+            }
+        }
+    }
+    wide
+}
+
+/// A thread that is a mixture of two others and is only used in thin strips: not a color of the
+/// picture but the blur along its edges.
+fn edge_mixture(grid: &[u8], threads: &[u8], w: usize, h: usize, cell_mm: f64) -> Option<u8> {
+    let wide = wide_cells(grid, w, h, cell_mm);
+    threads.iter().copied().find(|&t| {
+        let used = grid.iter().filter(|&&c| c == t).count();
+        let solid = (0..grid.len()).filter(|&i| wide[i] && grid[i] == t).count();
+        let others = || threads.iter().copied().filter(move |&o| o != t);
+        solid * 5 < used.max(1)
+            && others().any(|a| others().any(|b| a < b && is_blend(rgb(t), rgb(a), rgb(b))))
+    })
+}
+
+/// Take the long thin marks off the grid: each is returned as its thread and which cells it
+/// covers, and the cells are given to whatever surrounds them.
+///
+/// With `blends`, the strips of mixed color along the edge between two areas are dealt with
+/// instead: each cell goes to the side it is closer to, and nothing is returned.
+fn lift_lines(
+    grid: &mut [u8],
+    colors: &[Option<[u8; 3]>],
+    background: Option<u8>,
+    w: usize,
+    h: usize,
+    cell_mm: f64,
+    blends: bool,
+) -> Vec<(u8, Vec<bool>)> {
+    let wide = wide_cells(grid, w, h, cell_mm);
+    let around = |i: usize| {
+        let (x, y) = ((i % w) as i64, (i / w) as i64);
+        (-1..=1).flat_map(move |dy| (-1..=1).map(move |dx| (x + dx, y + dy)))
+            .filter(move |&p| p != (x, y))
+            .filter(move |&(x, y)| x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h)
+            .map(move |(x, y)| y as usize * w + x as usize)
+    };
+    let mut seen = vec![false; w * h];
+    let mut marks = Vec::new();
+    let mut lifted = vec![false; w * h];
+    for start in 0..grid.len() {
+        let color = grid[start];
+        if seen[start] || wide[start] || color == NONE {
+            continue;
+        }
+        // Lines may run diagonally, so corners count as touching.
+        seen[start] = true;
+        let mut cells = vec![start];
+        let (mut k, mut edges, mut attached) = (0, 0usize, 0usize);
+        let mut beside: HashMap<u8, usize> = HashMap::new();
+        while k < cells.len() {
+            let i = cells[k];
+            k += 1;
+            for j in around(i) {
+                let side = j == i + 1 || i == j + 1 || j == i + w || i == j + w;
+                if grid[j] == color && !wide[j] {
+                    if !seen[j] {
+                        seen[j] = true;
+                        cells.push(j);
+                    }
+                } else if side && grid[j] == color {
+                    attached += 1;
+                } else if side {
+                    edges += 1;
+                    *beside.entry(grid[j]).or_default() += 1;
+                }
+            }
+        }
+        // For a strip, area = length x width and perimeter is about twice the length.
+        let area = cells.len() as f64 * cell_mm * cell_mm;
+        let length = edges as f64 * cell_mm / 2.0;
+        let width = area / length.max(cell_mm);
+        // The tip of a filled shape is thin too, but stubby.
+        let slender = if attached > 0 { 8.0 } else { 4.0 };
+        let line = length >= MIN_LINE_MM && length >= slender * width;
+        if width > MAX_LINE_MM || !(line || blends) {
+            continue;
+        }
+        // Along the edge between two colors there is often a strip of their mixture.
+        let mut sides: Vec<(u8, usize)> = beside.into_iter().collect();
+        sides.sort_by_key(|&(c, n)| (std::cmp::Reverse(n), c));
+        let real = |c: u8| if c == NONE { background } else { Some(c) };
+        sides.retain(|s| s.1 * 6 >= edges);
+        let mixed = (0..sides.len())
+            .flat_map(|j| (0..j).map(move |i| (i, j)))
+            .map(|(i, j)| (sides[i].0, sides[j].0))
+            .filter_map(|(a, b)| Some((a, b, real(a)?, real(b)?)))
+            .find(|&(_, _, ca, cb)| is_blend(rgb(color), rgb(ca), rgb(cb)));
+        if let Some((a, b, ca, cb)) = mixed {
+            if blends {
+                for &i in &cells {
+                    if let Some(c) = colors[i] {
+                        let nearer_a = color_dist(c, rgb(ca)) <= color_dist(c, rgb(cb));
+                        grid[i] = if nearer_a { a } else { b };
+                    }
+                }
+            }
+            continue;
+        }
+        if blends {
+            continue;
+        }
+        let mut mask = vec![false; w * h];
+        for &i in &cells {
+            mask[i] = true;
+            lifted[i] = true;
+        }
+        marks.push((color, mask));
+    }
+    // What is under the lines: the nearest other cell, spreading in from both sides.
+    let mut front: Vec<usize> = (0..grid.len()).filter(|&i| !lifted[i]).collect();
+    if front.is_empty() {
+        grid.fill(NONE);
+    }
+    while !front.is_empty() {
+        let mut next = Vec::new();
+        for i in front {
+            for j in around(i) {
+                if lifted[j] {
+                    lifted[j] = false;
+                    grid[j] = grid[i];
+                    next.push(j);
+                }
+            }
+        }
+        front = next;
+    }
+    marks
+}
+
+/// Whether `c` lies about on the way from `a` to `b`.
+fn is_blend(c: [u8; 3], a: [u8; 3], b: [u8; 3]) -> bool {
+    let v = |p: [u8; 3], q: [u8; 3]| [0, 1, 2].map(|i| f64::from(q[i]) - f64::from(p[i]));
+    let dot = |p: [f64; 3], q: [f64; 3]| p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
+    let (ab, ac) = (v(a, b), v(a, c));
+    let len2 = dot(ab, ab);
+    if len2 < 1.0 {
+        return false;
+    }
+    let t = dot(ac, ab) / len2;
+    let off = [0, 1, 2].map(|i| ac[i] - t * ab[i]);
+    // Loose, since the mixture was snapped to a thread.
+    (0.05..0.95).contains(&t) && dot(off, off).sqrt() < 60.0
+}
+
+/// The strokes of a thin mark as running or satin lines.
+fn line_objects(
+    mask: &[bool],
+    color: u8,
+    w: usize,
+    h: usize,
+    cell_mm: f64,
+    to_mm: &impl Fn(Pt) -> Pt,
+) -> Vec<Object> {
+    // Fill in a corner where cells only touch diagonally, so the mark is one piece.
+    let mut labels: Vec<usize> = mask.iter().map(|&m| usize::from(!m)).collect();
+    for y in 1..h {
+        for x in 1..w {
+            let (a, b, c, d) = (
+                (y - 1) * w + x - 1,
+                (y - 1) * w + x,
+                y * w + x - 1,
+                y * w + x,
+            );
+            if (mask[a] && mask[d] && !mask[b] && !mask[c])
+                || (mask[b] && mask[c] && !mask[a] && !mask[d])
+            {
+                labels[if mask[a] { b } else { a }] = 0;
+            }
+        }
+    }
+    let rings: Vec<Vec<Pt>> = trace(&labels, w, h, 0)
+        .into_iter()
+        .map(|r| simplify_ring(&r, 0.75))
+        .filter(|r| r.len() >= 3)
+        .map(|r| r.into_iter().map(to_mm).collect())
+        .collect();
+    crate::skeleton::satin_strokes(&rings, 0.4, 0.0)
+        .into_iter()
+        .filter_map(|s| {
+            let length: f64 = s.center.windows(2).map(|p| dist(p[0], p[1])).sum();
+            if length < 1.5 {
+                return None;
+            }
+            // Needle points alternate sides, so the middle value of their spacing is the width.
+            let mut across: Vec<f64> = s.zigzag.windows(2).map(|p| dist(p[0], p[1])).collect();
+            across.sort_by(f64::total_cmp);
+            let width = across.get(across.len() / 2).copied().unwrap_or(cell_mm);
+            let closed = length > 6.0 && dist(s.center[0], *s.center.last()?) < 2.0 * cell_mm;
+            let mut points = simplify_open(&s.center, cell_mm / 3.0);
+            if closed && points.len() > 3 {
+                points.pop();
+            }
+            let stitch = if width >= MIN_SATIN_MM {
+                StitchSpec::Satin {
+                    width_mm: (width * 10.0).round() / 10.0,
+                    density_mm: 0.4,
+                    underlay: false,
+                    underlay_kind: Default::default(),
+                    underlay_mm: None,
+                }
+            } else {
+                StitchSpec::Running {
+                    length_mm: 2.0,
+                    centerline: false,
+                    style: Default::default(),
+                    motif: Default::default(),
+                    motif_mm: 5.0,
+                }
+            };
+            Some(Object {
+                id: None,
+                group: None,
+                pull_mm: None,
+                hidden: false,
+                geometry: Geometry::Polyline { closed: closed && points.len() > 2, points },
+                stitch,
+                color: ColorSpec::Jef { jef: color },
+            })
+        })
+        .collect()
+}
+
+fn dist(a: Pt, b: Pt) -> f64 {
+    (a[0] - b[0]).hypot(a[1] - b[1])
 }
 
 fn fill() -> StitchSpec {
@@ -141,15 +417,20 @@ fn fill() -> StitchSpec {
         border_mm: 0.0,
         border_density_mm: None,
         border_underlay: false,
+        border_color: None,
         style: Default::default(),
         angle_end_deg: None,
         stagger: Default::default(),
+        density_end_mm: None,
+        inset_mm: 0.0,
+        motif: Default::default(),
+        motif_mm: 5.0,
     }
 }
 
-/// Average each `k`x`k` block (ignoring transparent pixels) and snap it to a thread.
-fn cells(pic: &Picture, k: usize, w: usize, h: usize) -> Vec<u8> {
-    let mut out = vec![NONE; w * h];
+/// The average color of each `k`x`k` block, ignoring transparent pixels (`None` if most are).
+fn cells(pic: &Picture, k: usize, w: usize, h: usize) -> Vec<Option<[u8; 3]>> {
+    let mut out = vec![None; w * h];
     for cy in 0..h {
         for cx in 0..w {
             let (mut sum, mut n, mut total) = ([0u64; 3], 0u64, 0u64);
@@ -166,8 +447,7 @@ fn cells(pic: &Picture, k: usize, w: usize, h: usize) -> Vec<u8> {
                 }
             }
             if n * 2 > total {
-                let avg = sum.map(|s| (s / n) as u8);
-                out[cy * w + cx] = jef::palette::nearest(avg);
+                out[cy * w + cx] = Some(sum.map(|s| (s / n) as u8));
             }
         }
     }
@@ -179,41 +459,132 @@ fn rgb(index: u8) -> [u8; 3] {
     [(c >> 16) as u8, (c >> 8) as u8, c as u8]
 }
 
-/// "Redmean" distance between two colors.
 fn color_dist(a: [u8; 3], b: [u8; 3]) -> i64 {
-    let (dr, dg, db) = (
-        i64::from(a[0]) - i64::from(b[0]),
-        i64::from(a[1]) - i64::from(b[1]),
-        i64::from(a[2]) - i64::from(b[2]),
-    );
-    let rm = (i64::from(a[0]) + i64::from(b[0])) / 2;
-    (512 + rm) * dr * dr + 1024 * dg * dg + (512 + 255 - rm) * db * db
+    let pack = |[r, g, b]: [u8; 3]| u32::from_be_bytes([0, r, g, b]);
+    crate::threads::distance(pack(a), pack(b))
 }
 
-/// Keep the `max` most used threads; every other cell takes its nearest kept one.
-fn reduce_colors(grid: &mut [u8], max: usize) {
-    let mut counts: HashMap<u8, usize> = HashMap::new();
-    for &c in grid.iter().filter(|&&c| c != NONE) {
-        *counts.entry(c).or_default() += 1;
+/// The cells' colors with blurred edges made crisp: a cell that is a mixture of the colors on its
+/// two sides takes the nearer one, or the mixtures would be matched to threads of their own.
+fn sharpen(colors: &[Option<[u8; 3]>], w: usize, h: usize) -> Vec<Option<[u8; 3]>> {
+    /// Colors closer than this are shading, not an edge (about 60 gray levels).
+    const EDGE: i64 = 60 * 60 * 2304;
+    let get = |x: i64, y: i64| {
+        let inside = x >= 0 && y >= 0 && x < w as i64 && y < h as i64;
+        inside.then(|| colors[y as usize * w + x as usize]).flatten()
+    };
+    (0..colors.len())
+        .map(|i| {
+            let c = colors[i]?;
+            let (x, y) = ((i % w) as i64, (i / w) as i64);
+            let sides = [(1, 0), (0, 1), (1, 1), (1, -1)]
+                .iter()
+                .flat_map(|&(dx, dy)| (1..=2).map(move |k| (k * dx, k * dy)))
+                .filter_map(|(dx, dy)| Some((get(x - dx, y - dy)?, get(x + dx, y + dy)?)))
+                .filter(|&(a, b)| color_dist(a, b) > EDGE && is_blend(c, a, b))
+                .max_by_key(|&(a, b)| color_dist(a, b));
+            Some(match sides {
+                Some((a, b)) if color_dist(c, a) <= color_dist(c, b) => a,
+                Some((_, b)) => b,
+                None => c,
+            })
+        })
+        .collect()
+}
+
+/// The up to `max` threads that together come closest to the picture's colors.
+fn choose_threads(colors: &[Option<[u8; 3]>], max: usize) -> Vec<u8> {
+    // Group the cells into coarse color bins to keep this quick.
+    let mut bins: HashMap<[u8; 3], (i64, [i64; 3])> = HashMap::new();
+    for c in colors.iter().flatten() {
+        let b = bins.entry(c.map(|v| v >> 3)).or_default();
+        b.0 += 1;
+        for (sum, v) in b.1.iter_mut().zip(c) {
+            *sum += i64::from(*v);
+        }
     }
-    let mut by_use: Vec<(u8, usize)> = counts.into_iter().collect();
-    by_use.sort_by_key(|&(c, n)| (std::cmp::Reverse(n), c));
-    let kept: Vec<u8> = by_use.iter().take(max).map(|&(c, _)| c).collect();
-    let mut map: HashMap<u8, u8> = HashMap::new();
-    for &(c, _) in &by_use {
-        let to = *kept
+    let mut bins: Vec<(i64, [u8; 3])> = bins
+        .into_values()
+        .map(|(n, sum)| (n, sum.map(|s| (s / n) as u8)))
+        .collect();
+    bins.sort_unstable();
+    let all: Vec<(u8, Vec<i64>)> = jef::palette::entries()
+        .map(|(i, _)| (i, bins.iter().map(|b| b.0 * color_dist(b.1, rgb(i))).collect()))
+        .collect();
+    // Start with the best single thread and keep adding the one that helps most.
+    let mut best = vec![i64::MAX / 4; bins.len()];
+    let mut kept: Vec<u8> = Vec::new();
+    while kept.len() < max {
+        let total: i64 = best.iter().map(|&v| v.min(1 << 50)).sum();
+        let Some((cost, i)) = all
             .iter()
-            .min_by_key(|&&k| color_dist(rgb(c), rgb(k)))
-            .unwrap();
-        map.insert(c, to);
+            .map(|(i, d)| (d.iter().zip(&best).map(|(a, b)| *a.min(b)).sum::<i64>(), *i))
+            .min()
+        else {
+            break;
+        };
+        if !kept.is_empty() && cost >= total {
+            break;
+        }
+        kept.push(i);
+        let d = &all.iter().find(|a| a.0 == i).unwrap().1;
+        best.iter_mut().zip(d).for_each(|(b, d)| *b = (*b).min(*d));
     }
-    for c in grid.iter_mut().filter(|c| **c != NONE) {
-        *c = map[c];
-    }
+    kept
 }
 
-/// Clear the color that covers at least half of the border cells.
-fn skip_background(grid: &mut [u8], w: usize, h: usize) {
+/// What it costs a cell to differ from one of its eight neighbours, in [`color_dist`] terms: two
+/// grays about 10 levels apart.
+const ROUGHNESS: i64 = 250_000;
+
+/// A thread for every cell: close to its color, and the same as its neighbours' unless the
+/// difference is plain to see.
+fn assign(colors: &[Option<[u8; 3]>], threads: &[u8], w: usize, h: usize) -> Vec<u8> {
+    let cost: Vec<Vec<i64>> = colors
+        .iter()
+        .map(|c| {
+            c.map_or_else(Vec::new, |c| {
+                threads.iter().map(|&t| color_dist(c, rgb(t))).collect()
+            })
+        })
+        .collect();
+    let mut pick: Vec<Option<usize>> = cost
+        .iter()
+        .map(|c| (0..c.len()).min_by_key(|&t| c[t]))
+        .collect();
+    for _ in 0..6 {
+        let mut changed = false;
+        for i in 0..pick.len() {
+            let Some(now) = pick[i] else { continue };
+            let (x, y) = (i % w, i / w);
+            let mut same = vec![0i64; threads.len()];
+            for yy in y.saturating_sub(1)..(y + 2).min(h) {
+                for xx in x.saturating_sub(1)..(x + 2).min(w) {
+                    if (xx, yy) != (x, y)
+                        && let Some(t) = pick[yy * w + xx]
+                    {
+                        same[t] += 1;
+                    }
+                }
+            }
+            let score = |t: usize| cost[i][t] - ROUGHNESS * same[t];
+            let to = (0..threads.len())
+                .min_by_key(|&t| (score(t), t != now))
+                .unwrap_or(now);
+            if to != now {
+                pick[i] = Some(to);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    pick.iter().map(|p| p.map_or(NONE, |t| threads[t])).collect()
+}
+
+/// Clear the color that covers at least half of the border cells, and say which it was.
+fn skip_background(grid: &mut [u8], w: usize, h: usize) -> Option<u8> {
     let mut counts: HashMap<u8, usize> = HashMap::new();
     let mut border = 0;
     for y in 0..h {
@@ -231,7 +602,9 @@ fn skip_background(grid: &mut [u8], w: usize, h: usize) {
         for v in grid.iter_mut().filter(|v| **v == c) {
             *v = NONE;
         }
+        return Some(c);
     }
+    None
 }
 
 /// Label 4-connected patches of equal value: the label of every cell, and each label's size.
@@ -613,6 +986,7 @@ mod tests {
             max_colors: 2,
             skip_background: false,
             min_area_mm2: 4.0,
+            lines: true,
         };
         let objs = run(80, 40, &px, 0.5, &opts);
         let colors: std::collections::HashSet<u8> = objs
@@ -673,5 +1047,122 @@ mod tests {
         assert!(run(0, 0, &[], 1.0, &opts).is_empty());
         assert!(run(2, 2, &[0; 3], 1.0, &opts).is_empty());
         assert!(run(2, 2, &[255; 16], 0.0, &opts).is_empty());
+    }
+
+    /// A picture painted by `color(x, y)`, 10 pixels per mm.
+    fn painted(w: usize, h: usize, color: impl Fn(f64, f64) -> [u8; 3]) -> Vec<u8> {
+        (0..w * h)
+            .flat_map(|i| {
+                let [r, g, b] = color((i % w) as f64 / 10.0, (i / w) as f64 / 10.0);
+                [r, g, b, 255]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_thin_drawn_outline_becomes_a_line() {
+        // A yellow disc with a 0.8 mm black outline on white.
+        let rgba = painted(400, 400, |x, y| {
+            let d = (x - 20.0).hypot(y - 20.0);
+            match d {
+                _ if d < 14.0 => [255, 255, 23],
+                _ if d < 14.8 => [0, 0, 0],
+                _ => [255, 255, 255],
+            }
+        });
+        let pic = Picture {
+            rgba: &rgba,
+            width: 400,
+            height: 400,
+        };
+        let objs = digitize(&pic, 0.1, [0.0, 0.0], &Options::default());
+        let lines: Vec<&Object> = objs
+            .iter()
+            .filter(|o| !matches!(o.stitch, StitchSpec::Fill { .. }))
+            .collect();
+        assert_eq!(objs.len() - lines.len(), 1, "one fill, the disc: {objs:?}");
+        assert!(!lines.is_empty());
+        let mut length = 0.0;
+        for l in &lines {
+            assert_eq!(l.color, ColorSpec::Jef { jef: 1 });
+            let (p, _) = l.geometry.to_points();
+            assert!(p.iter().all(|p| (p[0].hypot(p[1]) - 14.4).abs() < 0.5));
+            length += p.windows(2).map(|s| dist(s[0], s[1])).sum::<f64>();
+        }
+        assert!(length > 0.9 * std::f64::consts::TAU * 14.4, "{length}");
+        let off = Options {
+            lines: false,
+            ..Options::default()
+        };
+        let objs = digitize(&pic, 0.1, [0.0, 0.0], &off);
+        assert!(objs.iter().all(|o| matches!(o.stitch, StitchSpec::Fill { .. })));
+    }
+
+    #[test]
+    fn a_small_line_keeps_its_own_color() {
+        // A big yellow disc outlined in black, and a short blue stroke beside it; edges blurred.
+        let mix = |a: [f64; 3], b: [f64; 3], t: f64| {
+            let t = (t / 0.3 + 0.5).clamp(0.0, 1.0);
+            [0, 1, 2].map(|i| a[i] * (1.0 - t) + b[i] * t)
+        };
+        let rgba = painted(500, 500, |x, y| {
+            let d = (x - 22.0).hypot(y - 28.0);
+            let mut c = mix([255.0, 220.0, 40.0], [0.0; 3], d - 18.0);
+            c = mix(c, [255.0; 3], d - 19.4);
+            let off = ((x - y - 25.0).abs() / 2f64.sqrt() - 0.6).max(38.0 - x).max(x - 47.0);
+            mix([30.0, 90.0, 200.0], c, off).map(|v| v as u8)
+        });
+        let pic = Picture {
+            rgba: &rgba,
+            width: 500,
+            height: 500,
+        };
+        let objs = digitize(&pic, 0.1, [0.0, 0.0], &Options::default());
+        let blue = objs
+            .iter()
+            .filter_map(|o| o.color.resolve().ok())
+            .map(rgb)
+            .any(|[r, _, b]| b > 120 && b > r.saturating_add(60));
+        assert!(blue, "{:?}", objs.iter().map(|o| &o.color).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_blurred_edge_is_not_a_line() {
+        // Red meets white through a 1.2 mm wide blur.
+        let rgba = painted(400, 300, |x, _| {
+            let t = ((x - 18.0) / 1.2).clamp(0.0, 1.0);
+            [255, (t * 255.0) as u8, (t * 255.0) as u8]
+        });
+        let pic = Picture {
+            rgba: &rgba,
+            width: 400,
+            height: 300,
+        };
+        let opts = Options {
+            skip_background: false,
+            ..Options::default()
+        };
+        let objs = digitize(&pic, 0.1, [0.0, 0.0], &opts);
+        assert!(objs.iter().all(|o| matches!(o.stitch, StitchSpec::Fill { .. })));
+    }
+
+    #[test]
+    fn a_noisy_gradient_gives_a_few_clean_areas() {
+        let rgba = painted(600, 400, |x, y| {
+            let noise = ((x * 10.0) as i64 * 7919 + (y * 10.0) as i64 * 104_729) % 41 - 20;
+            let v = (x / 60.0 * 255.0) as i64 + noise;
+            [v.clamp(0, 255) as u8, 60, (255 - v).clamp(0, 255) as u8]
+        });
+        let pic = Picture {
+            rgba: &rgba,
+            width: 600,
+            height: 400,
+        };
+        let opts = Options {
+            skip_background: false,
+            ..Options::default()
+        };
+        let objs = digitize(&pic, 0.1, [0.0, 0.0], &opts);
+        assert!((3..=8).contains(&objs.len()), "{} objects", objs.len());
     }
 }

@@ -37,9 +37,17 @@ pub fn is_container(bytes: &[u8]) -> bool {
 }
 
 /// Read a project file of either kind: a container, or plain project JSON (no assets).
+///
+/// Fonts in the container become available to text (see [`crate::text::register_font`]).
 pub fn open(bytes: &[u8]) -> Result<Container, Error> {
     if is_container(bytes) {
-        return read(bytes);
+        let c = read(bytes)?;
+        for (name, bytes) in &c.assets {
+            if crate::text::is_font_name(name) {
+                crate::text::register_font(name, bytes);
+            }
+        }
+        return Ok(c);
     }
     let text =
         std::str::from_utf8(bytes).map_err(|_| Error::Invalid("not a project file".into()))?;

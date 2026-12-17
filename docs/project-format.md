@@ -1,7 +1,7 @@
 # Project format
 
 A project is JSON. The editor saves it as a `.stitched` file: a zip holding `project.json` plus
-`assets/` (reference pictures and JEF files). A bare `.json` project opens everywhere too, which
+`assets/` (reference pictures, JEF files and fonts). A bare `.json` project opens everywhere too, which
 is the easy way to write one by hand.
 
 - Units are millimetres. The origin is the hoop center and +y points down.
@@ -14,11 +14,33 @@ is the easy way to write one by hand.
 |---|---|---|
 | `version` | `1` | Format version; only 1 exists |
 | `name` | empty | Design name |
-| `hoop` | `"110x110"` | `50x50`, `110x110`, `126x110`, `140x200` or `200x200` |
+| `hoop` | `"110x110"` | A size from the [hoop list](#hoops) |
 | `settings` | see [Settings](#settings) | Design-wide stitch settings |
 | `objects` | required | What to sew, in order |
+| `group_parents` | empty | For nested groups: which group each inner one is in, e.g. `{"2": 1}` |
+| `thread_chart` | none | Another brand's threads to match colors to: `name`, and `threads` with `code`, `name` and `rgb` (`[r, g, b]`) |
 
-The editor also writes `guides` and `references`, which never affect the stitches.
+The editor also writes `guides` and `references`, which never affect the stitches. Neither does
+`thread_chart`: it only changes the thread list.
+
+### Hoops
+
+| `hoop` | Janome name | | `hoop` | Janome name |
+|---|---|---|---|---|
+| `50x50` | Hoop C | | `230x200` | Giga Hoop D |
+| `110x110` | Standard | | `200x280` | RE28 |
+| `126x110` | Hoop A/F | | `230x300` | GR |
+| `140x140` | SQ14 | | `200x360` | RE36 |
+| `140x200` | Hoop B | | `280x280` | SQ28 |
+| `200x200` | SQ20 | | `280x460` | RE46 |
+
+Which hoops fit depends on the machine.
+
+The Giga Hoop is sewn in two positions, so a JEF export writes two hoop B files. `rose.jef` becomes
+`rose_1.jef`, the right-hand side, sewn first, and `rose_2.jef`, the left-hand side, turned by 180
+degrees because the hoop is turned around before it. Both sides reach the middle 50 mm. An object
+that fits one side is sewn whole there; wider ones are cut in the middle with a 1 mm overlap. DST and
+PES exports are not split.
 
 ## Objects
 
@@ -29,6 +51,8 @@ The editor also writes `guides` and `references`, which never affect the stitche
 | `color` | `"#rrggbb"`, snapped to the nearest Janome thread, or `{"jef": 10}` for a palette index (1-78) |
 | `id` | Optional name |
 | `group` | Optional number; objects sharing one are selected and moved together in the editor |
+| `pull_mm` | Optional pull compensation for this object, instead of the one in settings |
+| `hidden` | `true` leaves the object out: it is neither drawn nor sewn |
 
 Consecutive objects of the same color share a thread.
 
@@ -43,7 +67,21 @@ Set `type` to one of these. Points are `[x, y]` pairs.
 | `ellipse` | `cx`, `cy`, `rx`, `ry` |
 | `text` | See below |
 | `compound` | `rings`: closed outlines filled even-odd, so inner ones are holes |
+| `curve` | `paths`: lines of Bezier curves; see below |
 | `rails` | `left`, `right`: two open edges that satin zig-zags between |
+
+### Curves
+
+Each of a curve's `paths` has `nodes` and `closed` (default `false`). Several closed paths fill
+even-odd, like `compound`. A node is:
+
+| Field | Default | Meaning |
+|---|---|---|
+| `at` | required | Where the node is |
+| `handle_in` | none | Control point of the segment arriving at the node (a position, not an offset) |
+| `handle_out` | none | Control point of the segment leaving it |
+
+A segment with no handle at either end is straight.
 
 ### Text
 
@@ -52,8 +90,8 @@ Set `type` to one of these. Points are `[x, y]` pairs.
 | `text` | required | Use `\n` for a new line |
 | `x`, `y` | required | Anchor on the first baseline |
 | `height_mm` | required | Height of capital letters |
-| `font` | `sans_bold` | `sans`, `sans_bold` or `serif_bold` |
-| `font_file` | none | Path to a TrueType/OpenType font to use instead; the font is not stored in the project |
+| `font` | `sans_bold` | `sans`, `sans_bold`, `serif_bold`, `rounded`, `slab`, `condensed`, `comic`, `script`, `brush` or `calligraphy` |
+| `font_file` | none | TrueType/OpenType font to use instead: a path, or the name of a font in the project's `assets/` (the editor copies it there) |
 | `align` | `left` | `left`, `center` or `right` of the anchor |
 | `letter_spacing_mm` | `0` | Extra space between letters |
 | `angle_deg` | `0` | Clockwise rotation about the anchor |
@@ -77,6 +115,9 @@ Set `type` to one of these.
 |---|---|---|
 | `length_mm` | `2.5` | Stitch length |
 | `centerline` | `false` | Text only: sew one line down each stroke instead of the outline |
+| `style` | `plain` | `plain`, `bean` (each stitch sewn three times), `chain` or `motif` |
+| `motif` | `diamond` | For `motif`: `diamond`, `wave`, `zigzag`, `leaf` or `star` |
+| `motif_mm` | `5` | Length of one motif |
 
 ### `satin`
 
@@ -93,10 +134,13 @@ Set `type` to one of these.
 | Field | Default | Meaning |
 |---|---|---|
 | `density_mm` | `0.4` | Distance between rows |
+| `density_end_mm` | none | Change the distance gradually to this across the shape |
 | `angle_deg` | `0` | Row angle |
 | `angle_end_deg` | none | Turn the rows gradually to this angle across the shape |
 | `stitch_length_mm` | `3.5` | Stitch length |
-| `style` | `tatami` | `tatami` (rows) or `contour` (loops inward from the outline) |
+| `style` | `tatami` | `tatami` (rows), `contour` (loops inward from the outline), `spiral` (one line winding inward) or `motif` (rows of a pattern) |
+| `motif`, `motif_mm` | `diamond`, `5` | The pattern for `motif`, as for `running` |
+| `inset_mm` | `0` | Stop this far inside the edge, or past it if negative |
 | `stagger` | `thirds` | Needle-drop pattern: `thirds`, `halves`, `aligned` or `random` |
 | `underlay` | `false` | Sew a sparse crosswise layer first |
 | `underlay_mm` | from settings | Row spacing of the underlay |
@@ -104,12 +148,15 @@ Set `type` to one of these.
 | `border_mm` | `0` (none) | Sew a satin border this wide around the edge |
 | `border_density_mm` | `density_mm` | Stitch spacing of the border |
 | `border_underlay` | `false` | Sew underlay beneath the border |
+| `border_color` | the object's color | Another thread for the border or the running lap |
 
 ### `cross`
 
 | Field | Default | Meaning |
 |---|---|---|
 | `size_mm` | `2` | Size of each cross |
+| `angle_deg` | `0` | Rotation of the grid |
+| `partial` | `false` | Sew half and quarter stitches along the edge (on for new shapes in the editor) |
 
 ### `sequins`
 
@@ -129,6 +176,8 @@ machine stops between them.
 | `width_mm` | `3` | Width of the satin cover |
 | `density_mm` | `0.4` | Stitch spacing of the cover |
 | `guide_color` | object's color | Thread for the placement and tack-down lines |
+| `tack` | `run` | Tack-down stitch: `run` or `zigzag` |
+| `offset_mm` | `0` | Move the cover outward from the outline by this much, or inward if negative |
 
 ## Settings
 
@@ -141,6 +190,8 @@ out, so older files keep sewing the same way. Where the two differ, both default
 | `knockout_overlap_mm` | `0.3` | | How far a fill still runs under the one covering it |
 | `group_colors` | `false` | `true` | Sew same-colored objects together when they can't overlap |
 | `smart_travel` | `false` | `true` | Sew along outlines instead of jumping, and start objects near the needle |
+| `optimize_order` | `false` | `true` | Sew objects that don't touch, and the strokes of satin letters, in the order with least travel |
+| `join_gap_mm` | `0` | | Sew across gaps up to this long instead of jumping |
 | `satin_split_mm` | `0` (off) | `7` | Split satin wider than this into side-by-side columns |
 | `auto_underlay_mm` | `0` (off) | `3.5` | Add underlay to satin wider than this |
 | `pull_compensation_mm` | `0` | | Lengthen fill rows and widen satin to offset fabric pull |

@@ -1,7 +1,7 @@
 # stitched-up
 
 Design embroidery for Janome machines: draw it in a desktop editor or describe it in JSON, then
-export a `.jef` file to copy to a USB stick.
+export a `.jef` file to copy to a USB stick. It also writes `.dst` and `.pes` for other machines.
 
 ![The editor showing a star badge as stitches, with tools on the left and stitch settings on the right](docs/editor.png)
 
@@ -18,16 +18,20 @@ Windows so far.
 cargo run -p stitched-up-app -- examples/hello.json
 ```
 
-Change something, then press Ctrl+E to export a `.jef`.
+Change something, then press Ctrl+E to export the stitches.
 
 ## What it does
 
-- **Shapes and text:** rectangles, ellipses, polylines, and text in bundled or your own fonts.
-- **Stitches:** running, satin, fill, cross-stitch, appliqué and sequin placement, in Janome
-  thread colors, with a live stitch preview.
-- **Artwork:** import an SVG as editable shapes, or turn a flat-colored PNG or JPEG into fills.
+- **Shapes and text:** rectangles, ellipses, hearts, stars, arches, polylines, Bezier curves, and
+  text in bundled fonts or any font on your computer. Join shapes or cut one out of another.
+- **Stitches:** running, bean, chain, satin, many kinds of fill, cross-stitch, appliqué and sequin
+  placement.
+- **Preview:** shaded thread that updates as you draw, and a player that sews the design stitch by
+  stitch.
+- **Threads:** Janome colors, with the closest match in Brother's chart or one you load.
+- **Artwork:** import an SVG as editable shapes, or turn a PNG or JPEG into fills and lines.
 - **Tracing:** put a picture or an existing `.jef` behind the design as a reference.
-- **Layout:** snapping, guides, rulers, alignment, groups, and undo.
+- **Layout:** snapping, guides, rulers, alignment, nested groups, and undo.
 
 Projects save as `.stitched` files. Keep them: a `.jef` holds only stitches and can't be turned
 back into an editable design.
@@ -36,17 +40,21 @@ back into an editable design.
 
 | Action | Input |
 |---|---|
-| Select, Rectangle, Ellipse, Polyline, Text, Measure | V, R, E, P, T, M |
+| Select, Rectangle, Ellipse, Polyline, Curve, Text, Measure | V, R, E, P, C, T, M |
 | Zoom / pan | Scroll / middle-drag, right-drag or Space+drag |
 | Fit the view | Home |
-| Finish a polyline | Enter |
-| Add / delete a polyline point | Double-click a segment / Ctrl+click a point |
+| Finish a polyline or curve | Enter |
+| Add / delete a point | Double-click a segment / Ctrl+click a point |
 | Add to the selection | Shift+click, or Shift+drag a box |
 | Group / ungroup | Ctrl+G / Ctrl+Shift+G |
-| Rotate 90° | Ctrl+R |
+| Edit inside a group / leave it | Double-click it / Esc |
+| Rotate | Drag the round handle above the selection (Shift: 15° steps), or Ctrl+R for 90° |
+| Hide or show | Ctrl+H, or the eye in the object list (hidden objects aren't sewn) |
+| Combine shapes | Select two or more, then Join, Cut out or Overlap |
 | Bypass snapping | Hold Alt |
 | Add a guide | Drag out of a ruler |
-| Export `.jef` | Ctrl+E |
+| Play or pause the stitch player | Space (open it from View) |
+| Export stitches | Ctrl+E |
 
 The usual shortcuts for new, open, save, undo, redo, copy, cut, paste and select all work too.
 You can also drop projects, SVGs, pictures and `.jef` files onto the window. Unsaved work is
@@ -57,6 +65,12 @@ autosaved every 20 seconds and can be restored after a crash.
 ```
 # Compile a project to examples/hello.jef, with an SVG preview of the stitches
 cargo run -p stitched-up-cli -- build examples/hello.json --svg hello.svg
+
+# The same for another machine; the extension picks the format (.jef, .dst or .pes)
+cargo run -p stitched-up-cli -- build examples/hello.json -o hello.pes
+
+# List the threads to buy, matched to another brand ("brother" or a .csv/.gpl chart)
+cargo run -p stitched-up-cli -- threads examples/hello.json --chart brother
 
 # Show a JEF file's hoop, size, stitch count and threads
 cargo run -p stitched-up-cli -- inspect examples/hello.jef
@@ -106,8 +120,8 @@ cargo test --workspace
 
 ## License
 
-[MIT](LICENSE). The thread palette comes from pyembroidery (also MIT), and the bundled DejaVu
-fonts have their own license; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+[MIT](LICENSE). The thread palettes come from pyembroidery (also MIT), and the bundled
+fonts have their own licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-"Janome" and "JEF" are trademarks of their respective owners. This project is not affiliated with
-or endorsed by Janome.
+"Janome", "JEF", "Brother" and "Tajima" are trademarks of their respective owners. This project
+is not affiliated with or endorsed by any of them.

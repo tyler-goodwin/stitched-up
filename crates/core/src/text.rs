@@ -1,6 +1,6 @@
 //! Text layout: turns a string into glyph outlines (closed contours, in millimetres).
 //!
-//! Fonts are bundled TrueType files (DejaVu; see THIRD_PARTY_NOTICES.md), or a TrueType/OpenType
+//! Fonts are bundled TrueType files (see THIRD_PARTY_NOTICES.md), or a TrueType/OpenType
 //! file named by path. Layout is deliberately simple: left-to-right, one advance per glyph, optional
 //! pair kerning (the `kern` table and GPOS pair adjustments), no other shaping.
 
@@ -11,32 +11,58 @@ use ttf_parser::{Face, GlyphId, OutlineBuilder};
 
 type Pt = [f64; 2];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Font {
     Sans,
     #[default]
     SansBold,
     SerifBold,
+    Rounded,
+    Slab,
+    Condensed,
+    Comic,
+    Script,
+    Brush,
+    Calligraphy,
 }
 
 impl Font {
-    pub const ALL: [(Font, &'static str); 3] = [
+    pub const ALL: [(Font, &'static str); 10] = [
         (Font::Sans, "Sans"),
         (Font::SansBold, "Sans Bold"),
         (Font::SerifBold, "Serif Bold"),
+        (Font::Rounded, "Rounded (Varela Round)"),
+        (Font::Slab, "Slab (Alfa Slab One)"),
+        (Font::Condensed, "Condensed (Anton)"),
+        (Font::Comic, "Comic (Bangers)"),
+        (Font::Script, "Script (Pacifico)"),
+        (Font::Brush, "Brush (Lobster)"),
+        (Font::Calligraphy, "Calligraphy (Great Vibes)"),
     ];
+
+    /// Whether neighbouring letters overlap.
+    fn joined(self) -> bool {
+        matches!(self, Font::Script | Font::Brush | Font::Calligraphy)
+    }
 
     fn data(self) -> &'static [u8] {
         match self {
             Font::Sans => include_bytes!("../assets/fonts/DejaVuSans.ttf"),
             Font::SansBold => include_bytes!("../assets/fonts/DejaVuSans-Bold.ttf"),
             Font::SerifBold => include_bytes!("../assets/fonts/DejaVuSerif-Bold.ttf"),
+            Font::Rounded => include_bytes!("../assets/fonts/VarelaRound-Regular.ttf"),
+            Font::Slab => include_bytes!("../assets/fonts/AlfaSlabOne-Regular.ttf"),
+            Font::Condensed => include_bytes!("../assets/fonts/Anton-Regular.ttf"),
+            Font::Comic => include_bytes!("../assets/fonts/Bangers-Regular.ttf"),
+            Font::Script => include_bytes!("../assets/fonts/Pacifico-Regular.ttf"),
+            Font::Brush => include_bytes!("../assets/fonts/Lobster-Regular.ttf"),
+            Font::Calligraphy => include_bytes!("../assets/fonts/GreatVibes-Regular.ttf"),
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Align {
     #[default]
@@ -92,12 +118,80 @@ pub fn check_font_file(path: &str) -> Result<(), String> {
     load_file(path).map(|_| ())
 }
 
+/// Make a font available under `name` (an asset name of a project file), so text can use it as
+/// its `font_file` without the file being on this computer.
+pub fn register_font(name: &str, bytes: &[u8]) {
+    let mut cache = font_cache().lock().unwrap_or_else(|e| e.into_inner());
+    cache.entry(name.to_string()).or_insert_with(|| {
+        Face::parse(bytes, 0).map_err(|e| format!("{name} is not a usable font: {e}"))?;
+        Ok(Arc::new(bytes.to_vec()))
+    });
+    drop(cache);
+    forget_layouts();
+}
+
+/// The name a font gives itself ("Pacifico Regular"), if it can be used and its maker allows
+/// embedding it in documents (a project carries the fonts its text uses).
+pub fn font_name(bytes: &[u8]) -> Option<String> {
+    use ttf_parser::{Permissions, name_id};
+    let face = Face::parse(bytes, 0).ok()?;
+    if face.permissions() == Some(Permissions::Restricted) {
+        return None;
+    }
+    let get = |id: u16| {
+        face.names()
+            .into_iter()
+            .filter(|n| n.name_id == id)
+            .find_map(|n| n.to_string())
+            .filter(|s| !s.trim().is_empty())
+    };
+    get(name_id::FULL_NAME).or_else(|| get(name_id::FAMILY))
+}
+
+/// Whether an asset of this name is a font.
+pub fn is_font_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.ends_with(".ttf") || name.ends_with(".otf")
+}
+
 /// Forget a font file that was loaded or failed to, so a changed file is read again.
 pub fn forget_font_file(path: &str) {
     font_cache()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .remove(path);
+    forget_layouts();
+}
+
+/// Everything a layout depends on except where it is, so moved text is not laid out again.
+#[derive(PartialEq, Eq, Hash)]
+struct LayoutKey {
+    text: String,
+    font: Font,
+    align: Align,
+    font_file: Option<String>,
+    kerning: bool,
+    mirror: bool,
+    /// Height, letter spacing, then the path's coordinates, as bits.
+    numbers: Vec<u64>,
+}
+
+type LayoutCache = Mutex<HashMap<LayoutKey, Arc<Vec<Vec<Pt>>>>>;
+
+/// Laying out text takes far longer than drawing it, and the same text is asked for many times
+/// (stitching, selecting, every frame on screen), so the latest layouts are kept.
+fn layout_cache() -> &'static LayoutCache {
+    static CACHE: OnceLock<LayoutCache> = OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+const LAYOUTS_KEPT: usize = 512;
+
+fn forget_layouts() {
+    layout_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
 }
 
 fn font_data(spec: &TextSpec) -> FontData {
@@ -275,6 +369,47 @@ impl OutlineBuilder for Builder {
 /// Lay out `spec` and return every glyph contour (outer outlines and holes alike; use the
 /// even-odd rule to fill). Empty if nothing drawable.
 pub fn layout(spec: &TextSpec) -> Vec<Vec<Pt>> {
+    let key = LayoutKey {
+        text: spec.text.to_string(),
+        font: spec.font,
+        align: spec.align,
+        font_file: spec.font_file.map(str::to_string),
+        kerning: spec.kerning,
+        mirror: spec.mirror,
+        numbers: [spec.height_mm, spec.letter_spacing_mm]
+            .iter()
+            .chain(spec.path.iter().flatten())
+            .map(|v| v.to_bits())
+            .collect(),
+    };
+    let lock = || layout_cache().lock().unwrap_or_else(|e| e.into_inner());
+    let kept = lock().get(&key).cloned();
+    let at_origin = kept.unwrap_or_else(|| {
+        let made = Arc::new(lay_out(&TextSpec {
+            x: 0.0,
+            y: 0.0,
+            ..*spec
+        }));
+        let mut cache = lock();
+        if cache.len() >= LAYOUTS_KEPT {
+            cache.clear();
+        }
+        cache.insert(key, made.clone());
+        made
+    });
+    // Text on a path is placed by the path alone.
+    let (x, y) = if spec.path.len() >= 2 {
+        (0.0, 0.0)
+    } else {
+        (spec.x, spec.y)
+    };
+    at_origin
+        .iter()
+        .map(|c| c.iter().map(|p| [p[0] + x, p[1] + y]).collect())
+        .collect()
+}
+
+fn lay_out(spec: &TextSpec) -> Vec<Vec<Pt>> {
     let data = font_data(spec);
     let Ok(face) = Face::parse(data.bytes(), 0) else {
         return Vec::new();
@@ -361,6 +496,11 @@ pub fn layout(spec: &TextSpec) -> Vec<Vec<Pt>> {
         for p in out.iter_mut().flatten() {
             p[0] = 2.0 * spec.x - p[0];
         }
+    }
+    // Joined-up letters overlap, as do the parts of some glyphs. Filled even-odd, the overlaps
+    // would be holes.
+    if spec.font_file.is_some() || spec.font.joined() {
+        out = crate::knockout::union_nonzero(&out);
     }
     out
 }
@@ -607,7 +747,12 @@ mod tests {
         // Same outlines as the serif font it was copied from, whatever `font` says.
         let mut serif = spec("Hello");
         serif.font = Font::SerifBold;
-        assert_eq!(layout(&s), layout(&serif));
+        // (They may start at another point: a font file's overlapping outlines are merged.)
+        let (a, b) = (bbox(&layout(&s)), bbox(&layout(&serif)));
+        for k in 0..2 {
+            assert!((a.0[k] - b.0[k]).abs() < 1e-3 && (a.1[k] - b.1[k]).abs() < 1e-3);
+        }
+        assert_eq!(layout(&s).len(), layout(&serif).len());
         assert_ne!(layout(&s), bundled);
         let bad = dir.join("nope.ttf");
         assert!(check_font_file(&bad.to_string_lossy()).is_err());
@@ -615,5 +760,63 @@ mod tests {
         std::fs::write(&junk, b"not a font").unwrap();
         assert!(check_font_file(&junk.to_string_lossy()).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn every_bundled_font_draws_letters_at_the_asked_height() {
+        for (font, name) in Font::ALL {
+            let rings = layout(&TextSpec {
+                font,
+                height_mm: 10.0,
+                ..spec("HAn3")
+            });
+            let (lo, _) = bbox(&rings);
+            assert!((-14.0..=-9.9).contains(&lo[1]), "{name}: top at {}", lo[1]);
+            assert!(font_name(font.data()).is_some(), "{name}");
+        }
+    }
+
+    #[test]
+    fn joined_letters_have_no_holes_where_they_overlap() {
+        let inside = |rings: &[Vec<Pt>]| {
+            rings
+                .iter()
+                .map(|r| {
+                    let n = r.len();
+                    (0..n)
+                        .map(|i| {
+                            let (a, b) = (r[i], r[(i + 1) % n]);
+                            a[0] * b[1] - b[0] * a[1]
+                        })
+                        .sum::<f64>()
+                        / 2.0
+                })
+                .sum::<f64>()
+                .abs()
+        };
+        let word = layout(&TextSpec {
+            font: Font::Script,
+            ..spec("minimum")
+        });
+        // Letters that join become one outline, so there are fewer than letters and dots.
+        let solid = word
+            .iter()
+            .filter(|r| inside(std::slice::from_ref(r)) > 0.5)
+            .count();
+        assert!(solid < 7, "{solid} separate pieces");
+    }
+
+    #[test]
+    fn moved_text_is_the_same_layout_moved() {
+        let a = layout(&spec("Move"));
+        let b = layout(&TextSpec {
+            x: 7.0,
+            y: -3.0,
+            ..spec("Move")
+        });
+        assert_eq!(a.len(), b.len());
+        for (p, q) in a.iter().flatten().zip(b.iter().flatten()) {
+            assert!((q[0] - p[0] - 7.0).abs() < 1e-9 && (q[1] - p[1] + 3.0).abs() < 1e-9);
+        }
     }
 }

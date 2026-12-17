@@ -364,7 +364,7 @@ fn clicking_inside_text_selects_it_and_dragging_moves_it() {
     let mut h = Harness::new();
     h.app.tool = Tool::Text;
     h.click(h.at([-20.0, 10.0]));
-    h.click(h.at([60.0, -40.0])); // empty space
+    h.click(h.at([55.0, -40.0])); // empty space
     assert_eq!(h.app.selected, None);
     // 10 mm caps sit above the baseline; (-15, 5) is inside the "T" box.
     h.click(h.at([-14.0, 5.0]));
@@ -533,7 +533,7 @@ fn dragging_a_text_corner_scales_the_text() {
 fn an_unselected_shapes_corner_moves_it_instead_of_resizing() {
     let mut h = Harness::new();
     make_rect(&mut h, [-20.0, -10.0], [20.0, 10.0]);
-    h.click(h.at([60.0, 40.0])); // deselect
+    h.click(h.at([55.0, 40.0])); // deselect
     assert_eq!(h.app.selected, None);
     let (x0, y0, w0, h0) = rect_of(&h.app, 0);
     // Without a selection there are no handles, so this grabs the shape itself.
@@ -556,7 +556,7 @@ fn selecting_an_object_shows_how_to_edit_it() {
             .unwrap()
             .contains("Double-click a segment")
     );
-    h.click(h.at([60.0, 40.0]));
+    h.click(h.at([55.0, 40.0]));
     assert_eq!(h.app.tool_hint(), None, "no hint with nothing selected");
     make_rect(&mut h, [-20.0, -10.0], [20.0, 10.0]);
     assert!(h.app.tool_hint().unwrap().contains("handle to resize"));
@@ -1582,6 +1582,8 @@ fn two_open_lines_combine_into_a_two_rail_satin() {
     let line = |pts: Vec<[f64; 2]>| Object {
         id: None,
         group: None,
+        pull_mm: None,
+        hidden: false,
         geometry: Geometry::Polyline {
             points: pts,
             closed: false,
@@ -1589,6 +1591,9 @@ fn two_open_lines_combine_into_a_two_rail_satin() {
         stitch: stitched_up_core::model::StitchSpec::Running {
         length_mm: 2.5,
         centerline: false,
+        style: Default::default(),
+        motif: Default::default(),
+        motif_mm: 5.0,
     },
         color: stitched_up_core::model::ColorSpec::Jef { jef: 1 },
     };
@@ -1631,6 +1636,8 @@ fn add_picture_reference(h: &mut Harness, bytes: &[u8]) {
         scale: 0.5,
         opacity: 0.4,
         visible: true,
+        angle_deg: 0.0,
+        crop: [0.0; 4],
     });
 }
 
@@ -1701,6 +1708,8 @@ fn concave_and_compound_fills_get_canvas_triangles_but_plain_rects_do_not() {
     let obj = |geometry| Object {
         id: None,
         group: None,
+        pull_mm: None,
+        hidden: false,
         geometry,
         stitch: crate::edit::default_fill(),
         color: ColorSpec::Jef { jef: 1 },
@@ -2113,7 +2122,10 @@ fn reference_picture_pixels_show_on_the_canvas_and_hide_with_visibility() {
         scale: 2.0,
         opacity: 1.0,
         visible: true,
+        angle_deg: 0.0,
+        crop: [0.0; 4],
     });
+    h.app.show_center = false; // it would cover the pixel looked at
     h.frame(vec![]);
     let centre = |h: &mut Harness| {
         let out = h.runner.frame(&mut h.app, vec![]);
@@ -2143,6 +2155,8 @@ fn an_adjusted_reference_moves_by_dragging_and_scales_by_a_corner() {
         scale: 1.0, // 40 x 20 mm
         opacity: 1.0,
         visible: true,
+        angle_deg: 0.0,
+        crop: [0.0; 4],
     });
     h.frame(vec![]);
     // Locked: a drag over it is an ordinary marquee and leaves it alone.
@@ -2195,6 +2209,8 @@ fn a_jef_reference_scales_about_its_middle() {
         scale: 1.0,
         opacity: 1.0,
         visible: true,
+        angle_deg: 0.0,
+        crop: [0.0; 4],
     });
     h.frame(vec![]);
     let (lo, hi) = h.app.ref_box(0).unwrap();
@@ -2227,6 +2243,8 @@ fn a_picture_reference_digitizes_into_selected_fill_objects() {
         scale: 1.0,
         opacity: 0.5,
         visible: true,
+        angle_deg: 0.0,
+        crop: [0.0; 4],
     });
     h.frame(vec![]);
     h.app.pending_digitize = Some(0);
@@ -2244,4 +2262,594 @@ fn a_picture_reference_digitizes_into_selected_fill_objects() {
     h.app.undo();
     h.frame(vec![]);
     assert!(h.app.project.objects.is_empty());
+}
+
+/// A new empty folder for a test's files.
+fn scratch(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("stitched-up-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn object_from(geometry: &str, stitch: &str) -> stitched_up_core::model::Object {
+    let json = format!(
+        r#"{{"version":1,"hoop":"110x110","objects":[{{"geometry":{geometry},"stitch":{stitch},"color":{{"jef":1}}}}]}}"#
+    );
+    let mut p = stitched_up_core::Project::from_json(&json).unwrap();
+    p.objects.remove(0)
+}
+
+fn add_rect(h: &mut Harness, x: f64, y: f64) {
+    let g = Geometry::Rect {
+        x,
+        y,
+        width: 10.0,
+        height: 10.0,
+    };
+    h.app
+        .project
+        .objects
+        .push(crate::edit::new_object(g, 10));
+}
+
+#[test]
+fn the_stitch_player_runs_pauses_and_stops_at_the_end() {
+    let mut h = Harness::new();
+    add_rect(&mut h, -5.0, -5.0);
+    h.app.recompile();
+    h.frame(vec![]);
+    h.app.toggle_player();
+    h.app.player.as_mut().unwrap().speed = 1.0;
+    h.frame(vec![]);
+    assert!(h.app.player.is_some(), "opens");
+    let total = h.app.preview.stitch_count();
+    assert!(total > 50);
+    let p = h.app.player.as_mut().unwrap();
+    assert!(p.playing, "and starts by itself");
+    (p.at, p.playing) = (0.0, false);
+    h.key(Key::Space);
+    assert!(h.app.player.as_ref().unwrap().playing, "Space plays");
+    for _ in 0..3 {
+        h.frame(vec![]);
+    }
+    assert!(h.app.player.as_ref().unwrap().at > 0.0, "it moves on");
+    h.key(Key::Space);
+    assert!(!h.app.player.as_ref().unwrap().playing, "Space pauses");
+    let p = h.app.player.as_mut().unwrap();
+    (p.at, p.playing, p.speed) = (total as f64 - 1.0, true, 1e9);
+    for _ in 0..3 {
+        h.frame(vec![]);
+    }
+    let p = h.app.player.as_ref().unwrap();
+    assert!(!p.playing && p.at <= total as f64, "stops at the end");
+    h.app.toggle_player();
+    h.frame(vec![]);
+    assert!(h.app.player.is_none());
+}
+
+#[test]
+fn a_slow_design_compiles_in_the_background_and_catches_up() {
+    let mut h = Harness::new();
+    let mut c = crate::compiler::Compiler::default();
+    let ctx = egui::Context::default();
+    add_rect(&mut h, 0.0, 0.0);
+    let mut last = h.app.project.clone();
+    for k in 0..5 {
+        last.objects[0].geometry = Geometry::Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0 + f64::from(k),
+            height: 10.0,
+        };
+        c.request(&last, &ctx);
+    }
+    assert!(c.busy());
+    let start = std::time::Instant::now();
+    let mut got = None;
+    while c.busy() && start.elapsed().as_secs() < 20 {
+        if let Some(o) = c.poll() {
+            got = Some(o);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let stats = got.expect("a result").result.expect("it compiles").unwrap().0.stats;
+    assert!(
+        (stats.width_mm - 14.0).abs() < 0.3,
+        "the newest version wins: {}",
+        stats.width_mm
+    );
+}
+
+#[test]
+fn the_curve_tool_draws_a_curve_whose_nodes_and_handles_drag() {
+    let mut h = Harness::new();
+    h.app.snap = false;
+    h.key(Key::C);
+    assert_eq!(h.app.tool, Tool::Curve);
+    for p in [[-30.0, 0.0], [0.0, 15.0], [30.0, 0.0]] {
+        h.click(h.at(p));
+    }
+    h.key(Key::Enter);
+    let curve = |h: &Harness| match &h.app.project.objects[0].geometry {
+        Geometry::Curve { paths } => paths[0].clone(),
+        g => panic!("{g:?}"),
+    };
+    let before = curve(&h);
+    assert_eq!(before.nodes.len(), 3);
+    assert!(matches!(
+        h.app.project.objects[0].stitch,
+        StitchSpec::Running { .. }
+    ));
+
+    // Moving the middle node takes its handles along.
+    h.drag(h.at(before.nodes[1].at), h.at([5.0, 25.0]));
+    let moved = curve(&h);
+    let d = |a: [f64; 2], b: [f64; 2]| [a[0] - b[0], a[1] - b[1]];
+    assert!((moved.nodes[1].at[1] - 25.0).abs() < 0.5);
+    let (a, b) = (
+        d(before.nodes[1].handle_out.unwrap(), before.nodes[1].at),
+        d(moved.nodes[1].handle_out.unwrap(), moved.nodes[1].at),
+    );
+    assert!((a[0] - b[0]).abs() < 1e-6 && (a[1] - b[1]).abs() < 1e-6);
+
+    // Turning one handle turns the other, so the line stays smooth.
+    let out = moved.nodes[1].handle_out.unwrap();
+    h.drag(h.at(out), h.at([out[0], out[1] + 10.0]));
+    let n = curve(&h).nodes[1];
+    let (u, v) = (
+        d(n.handle_out.unwrap(), n.at),
+        d(n.handle_in.unwrap(), n.at),
+    );
+    assert!(u[1] > 5.0, "{n:?}");
+    let cross = (u[0] * v[1] - u[1] * v[0]) / (u[0].hypot(u[1]) * v[0].hypot(v[1]));
+    assert!(cross.abs() < 1e-6 && v[1] < 0.0);
+    assert!(h.app.preview.compiled.is_some());
+}
+
+#[test]
+fn adding_a_node_keeps_a_curves_shape() {
+    let mut g = Geometry::Ellipse {
+        cx: 0.0,
+        cy: 0.0,
+        rx: 20.0,
+        ry: 10.0,
+    }
+    .to_curve()
+    .unwrap();
+    let Geometry::Curve { paths } = &mut g else {
+        unreachable!()
+    };
+    let on = stitched_up_core::model::cubic(paths[0].segment(0).0, 0.5);
+    assert!(crate::edit::insert_node(paths, on, 0.5));
+    assert_eq!(paths[0].nodes.len(), 5);
+    assert!(
+        paths[0].flatten().iter().all(|p| {
+            let r = (p[0] / 20.0).hypot(p[1] / 10.0);
+            (r - 1.0).abs() < 0.002
+        }),
+        "still the ellipse"
+    );
+    assert!(!crate::edit::insert_node(paths, [100.0, 100.0], 0.5));
+    crate::edit::remove_node(paths, 1);
+    assert_eq!(paths[0].nodes.len(), 4);
+}
+
+#[test]
+fn shapes_convert_to_curves_and_back() {
+    let mut h = Harness::new();
+    add_rect(&mut h, 0.0, 0.0);
+    h.frame(vec![]);
+    h.app.select_only(Some(0));
+    h.app.convert_selected(true);
+    h.frame(vec![]);
+    assert!(matches!(
+        h.app.project.objects[0].geometry,
+        Geometry::Curve { .. }
+    ));
+    h.app.convert_selected(false);
+    h.frame(vec![]);
+    match &h.app.project.objects[0].geometry {
+        Geometry::Polyline { points, closed } => assert!(*closed && points.len() == 4),
+        g => panic!("{g:?}"),
+    }
+}
+
+#[test]
+fn groups_nest_and_a_member_can_be_edited_inside_one() {
+    let mut h = Harness::new();
+    for x in [-40.0, -20.0, 0.0, 20.0] {
+        add_rect(&mut h, x, 0.0);
+    }
+    h.frame(vec![]);
+    let select = |h: &mut Harness, which: &[usize]| {
+        h.app.select_only(Some(which[0]));
+        for &i in &which[1..] {
+            if !h.app.all_selected().contains(&i) {
+                h.app.toggle_selected(i);
+            }
+        }
+    };
+    select(&mut h, &[0, 1]);
+    h.app.group_selected();
+    h.frame(vec![]);
+    select(&mut h, &[0, 2]);
+    h.app.group_selected();
+    h.frame(vec![]);
+    let middle = |x: f64| [x + 5.0, 5.0];
+
+    // A click takes the outermost group; a double-click goes in one level at a time.
+    h.click(h.at([45.0, 45.0]));
+    h.click(h.at(middle(-40.0)));
+    assert_eq!(h.app.all_selected(), vec![0, 1, 2]);
+    assert!(h.app.enter_group(0));
+    assert_eq!(h.app.all_selected(), vec![0, 1], "the inner group");
+    assert!(h.app.enter_group(0));
+    assert_eq!(h.app.all_selected(), vec![0], "one member");
+    assert!(!h.app.enter_group(0), "nothing further in");
+
+    // Moving it leaves the others alone.
+    let others = h.app.project.objects[1].clone();
+    h.drag(h.at(middle(-40.0)), h.at([-35.0, 20.0]));
+    assert!(rect_of(&h.app, 0).1 > 10.0);
+    assert_eq!(h.app.project.objects[1], others);
+
+    // Esc steps back out, level by level.
+    h.key(Key::Escape);
+    assert_eq!(h.app.all_selected(), vec![0, 1]);
+    h.key(Key::Escape);
+    assert_eq!(h.app.all_selected(), vec![0, 1, 2]);
+    assert_eq!(h.app.entered_group, None);
+
+    // The nesting is saved, and ungrouping takes off only the outer layer.
+    let json = h.app.project.to_json().unwrap();
+    let back = stitched_up_core::Project::from_json(&json).unwrap();
+    assert_eq!(back.group_parents, h.app.project.group_parents);
+    h.app.ungroup_selected();
+    h.frame(vec![]);
+    let p = &h.app.project;
+    assert_eq!(p.objects[2].group, None);
+    assert!(p.objects[0].group.is_some() && p.objects[0].group == p.objects[1].group);
+    assert!(p.group_parents.is_empty());
+}
+
+#[test]
+fn copies_of_nested_groups_are_separate() {
+    let mut h = Harness::new();
+    for x in [-40.0, -20.0, 0.0] {
+        add_rect(&mut h, x, 0.0);
+    }
+    crate::edit::group(&mut h.app.project, &[0, 1], None);
+    crate::edit::group(&mut h.app.project, &[0, 1, 2], None);
+    h.frame(vec![]);
+    h.app.select_only(Some(0));
+    h.app.duplicate_selected();
+    h.frame(vec![]);
+    let p = &h.app.project;
+    assert_eq!(p.objects.len(), 6);
+    let chains: Vec<Vec<u32>> = (0..6).map(|i| crate::edit::group_chain(p, i)).collect();
+    let depth: Vec<usize> = chains.iter().map(Vec::len).collect();
+    let mut sorted = depth.clone();
+    sorted.sort_unstable();
+    assert_eq!(sorted, vec![1, 1, 2, 2, 2, 2]);
+    let mut outer: Vec<u32> = chains.iter().map(|c| c[c.len() - 1]).collect();
+    outer.sort_unstable();
+    outer.dedup();
+    assert_eq!(outer.len(), 2, "the original and the copy");
+}
+
+#[test]
+fn a_font_file_travels_inside_the_project() {
+    let dir = scratch("font");
+    let font = dir.join("My Font.ttf");
+    std::fs::write(
+        &font,
+        include_bytes!("../../core/assets/fonts/DejaVuSans.ttf"),
+    )
+    .unwrap();
+    let mut h = Harness::new();
+    let text = r#"{"type":"text","text":"Hi","x":0,"y":0,"height_mm":12}"#;
+    h.app.project.objects.push(object_from(text, r#"{"type":"fill"}"#));
+    h.app.use_font_file(0, &font);
+    h.frame(vec![]);
+    let Geometry::Text {
+        font_file: Some(name),
+        ..
+    } = h.app.project.objects[0].geometry.clone()
+    else {
+        panic!()
+    };
+    assert!(h.app.assets.contains_key(&name), "{name}");
+    let file = dir.join("p.stitched");
+    h.app.save_to(&file);
+    std::fs::remove_file(&font).unwrap();
+    let c = stitched_up_core::store::open(&std::fs::read(&file).unwrap()).unwrap();
+    assert!(c.assets.contains_key(&name));
+    assert!(stitched_up_core::compile(&c.project).unwrap().stats.stitches > 20);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_reference_turns_by_its_handle_and_crops() {
+    let mut h = Harness::new();
+    h.app.snap = false;
+    add_picture_reference(&mut h, &tiny_png([0, 0, 255]));
+    {
+        let r = &mut h.app.project.references[0];
+        (r.x_mm, r.y_mm, r.scale) = (0.0, 0.0, 1.0); // 40 x 20 mm
+    }
+    h.app.ref_adjust = Some(0);
+    h.frame(vec![]);
+    // The round handle is above the middle of the top edge; take it a quarter turn clockwise.
+    let top = h.at([0.0, -10.0]);
+    h.drag(egui::pos2(top.x, top.y - 24.0), h.at([30.0, 0.0]));
+    let r = &h.app.project.references[0];
+    assert!((r.angle_deg - 90.0).abs() < 1.5, "{r:?}");
+    let (lo, hi) = h.app.ref_box(0).unwrap();
+    assert!((hi[0] - lo[0] - 20.0).abs() < 1.5 && (hi[1] - lo[1] - 40.0).abs() < 1.5);
+    assert!((lo[0] + hi[0]).abs() < 1e-6, "still centered");
+
+    let r = &mut h.app.project.references[0];
+    r.angle_deg = 0.0;
+    r.crop = [0.5, 0.0, 0.0, 0.25];
+    h.frame(vec![]);
+    let (lo, hi) = h.app.ref_box(0).unwrap();
+    assert!((lo[0] - 0.0).abs() < 1e-6 && (hi[0] - 20.0).abs() < 1e-6);
+    assert!((lo[1] + 10.0).abs() < 1e-6 && (hi[1] - 5.0).abs() < 1e-6);
+    // The cropped half isn't drawn.
+    let out = h.runner.frame(&mut h.app, vec![]);
+    let img = h.runner.paint(out);
+    let blue = |p: Pos2| {
+        let c = img.get_pixel(p.x as u32, p.y as u32);
+        c[2] > c[0].saturating_add(30)
+    };
+    assert!(blue(h.at([11.0, -3.0])) && !blue(h.at([-11.0, -3.0])));
+}
+
+#[test]
+fn a_giga_hoop_design_exports_as_two_numbered_files() {
+    let dir = scratch("giga");
+    let mut h = Harness::new();
+    h.app.project.hoop = stitched_up_core::model::HoopSpec::H230x200;
+    add_rect(&mut h, -80.0, 0.0);
+    add_rect(&mut h, 80.0, 0.0);
+    h.app.recompile();
+    h.frame(vec![]);
+    h.app.export_to(&dir.join("big.jef"));
+    for name in ["big_1.jef", "big_2.jef"] {
+        let file = jef::read(&std::fs::read(dir.join(name)).unwrap()).unwrap();
+        assert_eq!(file.hoop(), Some(jef::Hoop::H140x200));
+    }
+    assert!(!dir.join("big.jef").exists());
+}
+
+#[test]
+fn designs_export_by_file_extension() {
+    let dir = scratch("export");
+    let mut h = Harness::new();
+    add_rect(&mut h, 0.0, 0.0);
+    h.app.recompile();
+    h.frame(vec![]);
+    for (name, start) in [("a.dst", "LA:"), ("a.pes", "#PES0001")] {
+        let path = dir.join(name);
+        h.app.export_to(&path);
+        assert!(std::fs::read(&path).unwrap().starts_with(start.as_bytes()));
+    }
+    h.app.export_to(&dir.join("a.jef"));
+    assert!(jef::read(&std::fs::read(dir.join("a.jef")).unwrap()).is_ok());
+    h.app.export_to(&dir.join("a.txt"));
+    assert!(!dir.join("a.txt").exists());
+
+    let chart = dir.join("Mine.csv");
+    std::fs::write(&chart, "1147,Poppy,#ff0000\n").unwrap();
+    h.app.load_chart(&chart);
+    h.frame(vec![]);
+    assert_eq!(h.app.project.thread_chart.as_ref().unwrap().name, "Mine");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn every_stitch_style_shows_in_the_inspector_and_compiles() {
+    let mut h = Harness::new();
+    for (k, stitch) in [
+        r#"{"type":"running","style":"bean"}"#,
+        r#"{"type":"running","style":"chain"}"#,
+        r#"{"type":"running","style":"motif","motif":"leaf"}"#,
+        r#"{"type":"fill","style":"spiral"}"#,
+        r#"{"type":"fill","style":"motif","motif":"star"}"#,
+        r#"{"type":"fill","density_end_mm":1.2,"inset_mm":0.5}"#,
+        r#"{"type":"cross","angle_deg":45,"partial":true}"#,
+        r#"{"type":"applique","tack":"zigzag","offset_mm":0.5}"#,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let shape = format!(r#"{{"type":"rect","x":-5,"y":{k},"width":10,"height":10}}"#);
+        h.app.project.objects = vec![object_from(&shape, stitch)];
+        h.app.recompile();
+        h.app.select_only(Some(0));
+        h.frame(vec![]);
+        h.frame(vec![]);
+        let stats = h.app.preview.stats.as_ref();
+        assert!(stats.is_some_and(|s| s.stitches > 10), "{stitch}");
+        assert!(h.app.preview.error.is_none(), "{stitch}");
+    }
+}
+
+// ---- ready-made shapes, combining, rotating, hiding ----------------------------------
+
+fn add_box(h: &mut Harness, x: f64, y: f64, w: f64, ht: f64) {
+    h.app.add_object(Geometry::Rect {
+        x,
+        y,
+        width: w,
+        height: ht,
+    });
+    h.app.recompile(); // edits made outside a frame aren't noticed
+    h.frame(vec![]);
+}
+
+#[test]
+fn every_ready_made_shape_is_drawn_by_dragging_and_fills_its_box() {
+    for (kind, name) in crate::edit::ShapeKind::ALL {
+        let mut h = Harness::new();
+        h.app.tool = Tool::Shape(kind);
+        let (a, b) = (h.at([-20.0, -15.0]), h.at([20.0, 25.0]));
+        h.drag(a, b);
+        assert_eq!(h.app.project.objects.len(), 1, "{name}");
+        let o = &h.app.project.objects[0];
+        assert_eq!(o.id.as_deref(), Some(name));
+        let (lo, hi) = o.geometry.bounds().unwrap();
+        for (got, want) in [(lo[0], -20.0), (lo[1], -15.0), (hi[0], 20.0), (hi[1], 25.0)] {
+            assert!((got - want).abs() < 0.4, "{name}: {lo:?} {hi:?}");
+        }
+        assert_eq!(h.app.tool, Tool::Select);
+        assert!(h.app.preview.stitch_count() > 100, "{name} sews");
+        assert!(h.app.preview.error.is_none());
+    }
+}
+
+#[test]
+fn joining_a_circle_and_a_rectangle_makes_an_arch() {
+    let mut h = Harness::new();
+    h.app.add_object(Geometry::Ellipse {
+        cx: 0.0,
+        cy: 0.0,
+        rx: 10.0,
+        ry: 10.0,
+    });
+    add_box(&mut h, -10.0, 0.0, 20.0, 20.0);
+    h.app.select_all();
+    h.app.merge_selected(stitched_up_core::Combine::Either);
+    h.frame(vec![]);
+    assert_eq!(h.app.project.objects.len(), 1);
+    let g = &h.app.project.objects[0].geometry;
+    let (lo, hi) = g.bounds().unwrap();
+    assert!((lo[1] + 10.0).abs() < 0.1 && (hi[1] - 20.0).abs() < 0.1);
+    let (pts, closed) = g.to_points();
+    assert!(closed);
+    assert!(crate::edit::point_in_polygon([0.0, -9.0], &pts));
+    assert!(crate::edit::point_in_polygon([9.0, 19.0], &pts));
+    assert!(!crate::edit::point_in_polygon([9.0, -9.0], &pts));
+}
+
+#[test]
+fn cutting_out_and_overlapping_use_the_bottom_shape_and_lines_are_refused() {
+    use stitched_up_core::Combine;
+    let setup = || {
+        let mut h = Harness::new();
+        h.app.color = 5;
+        add_box(&mut h, -10.0, -10.0, 20.0, 20.0);
+        h.app.color = 9;
+        add_box(&mut h, -4.0, -4.0, 8.0, 8.0);
+        h.app.select_all();
+        h
+    };
+    let mut h = setup();
+    h.app.merge_selected(Combine::Without);
+    let o = &h.app.project.objects[0];
+    assert_eq!(o.geometry.rings().len(), 2, "a hole");
+    assert_eq!(o.color.resolve().unwrap(), 5);
+
+    let mut h = setup();
+    h.app.merge_selected(Combine::Both);
+    let (lo, hi) = h.app.project.objects[0].geometry.bounds().unwrap();
+    assert!((hi[0] - lo[0] - 8.0).abs() < 0.01);
+
+    let mut h = setup();
+    h.app.add_object(Geometry::Polyline {
+        points: vec![[0.0, 0.0], [30.0, 0.0], [30.0, 5.0]],
+        closed: false,
+    });
+    h.app.select_all();
+    let before = h.app.project.clone();
+    h.app.merge_selected(Combine::Either);
+    assert_eq!(h.app.project, before);
+    assert!(h.app.message.as_ref().unwrap().1, "says why");
+}
+
+#[test]
+fn one_object_has_a_rotate_handle() {
+    let mut h = Harness::new();
+    add_box(&mut h, -20.0, -5.0, 40.0, 10.0);
+    let from = h.app.rotate_handle_screen(h.app.canvas_rect).unwrap();
+    let to = h.at([30.0, 0.0]);
+    h.drag(from, to);
+    let (lo, hi) = h.app.project.objects[0].geometry.bounds().unwrap();
+    let size = [hi[0] - lo[0], hi[1] - lo[1]];
+    assert!(
+        (size[0] - 10.0).abs() < 1.5 && (size[1] - 40.0).abs() < 1.0,
+        "a quarter turn: {size:?}"
+    );
+}
+
+#[test]
+fn a_star_is_stretched_by_the_corners_outside_it() {
+    let mut h = Harness::new();
+    let star = crate::edit::shape(crate::edit::ShapeKind::Star, [-10.0, -10.0], [10.0, 10.0]);
+    h.app.add_object(star);
+    h.frame(vec![]);
+    let handles = h.app.scale_handles(h.app.canvas_rect);
+    let (_, from, _) = handles[2]; // bottom right
+    let zoom = h.app.view.zoom as f32;
+    h.drag(from, from + eframe::egui::vec2(10.0 * zoom, 20.0 * zoom));
+    let (lo, hi) = h.app.project.objects[0].geometry.bounds().unwrap();
+    for (got, want) in [(lo[0], -10.0), (lo[1], -10.0), (hi[0], 20.0), (hi[1], 30.0)] {
+        assert!((got - want).abs() < 0.3, "{lo:?} {hi:?}");
+    }
+}
+
+#[test]
+fn the_eye_in_the_list_hides_an_object_from_the_canvas_and_the_stitches() {
+    let mut h = Harness::new();
+    add_box(&mut h, -20.0, -20.0, 15.0, 15.0);
+    add_box(&mut h, 5.0, 5.0, 15.0, 15.0);
+    h.frame(vec![]);
+    let all = h.app.preview.stitch_count();
+    let eye = h.app.list_eyes[0].center();
+    h.click(eye);
+    assert!(h.app.project.objects[0].hidden && !h.app.project.objects[1].hidden);
+    assert!(h.app.preview.stitch_count() < all);
+    assert!(
+        h.app.preview.warnings.iter().any(|w| w.contains("hidden")),
+        "{:?}",
+        h.app.preview.warnings
+    );
+    // It can't be clicked on the canvas or selected with everything else.
+    let inside = h.at([-12.0, -12.0]);
+    h.click(inside);
+    assert!(h.app.all_selected().is_empty());
+    h.app.select_all();
+    assert_eq!(h.app.all_selected(), vec![1]);
+    let eye = h.app.list_eyes[0].center();
+    h.click(eye);
+    assert!(!h.app.project.objects[0].hidden);
+    assert_eq!(h.app.preview.stitch_count(), all);
+}
+
+#[test]
+fn the_center_mark_shows_over_a_design() {
+    let mut h = Harness::new();
+    add_box(&mut h, -20.0, -20.0, 40.0, 40.0);
+    h.app.select_only(None);
+    let o = h.at([0.0, 0.0]);
+    let mut look = |on: bool| {
+        h.app.show_center = on;
+        let out = h.runner.frame(&mut h.app, vec![]);
+        let img = h.runner.paint(out);
+        let p = img.get_pixel(o.x as u32 + 11, o.y as u32);
+        [p[0], p[1], p[2]]
+    };
+    let (with, without) = (look(true), look(false));
+    assert_ne!(with, without);
+    assert!(with[2] > 100 && with[1] < 60, "{with:?}");
+}
+
+#[test]
+fn installed_fonts_are_listed_by_their_own_names() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../core/assets");
+    let found = crate::fonts::scan(&[dir]);
+    let names: Vec<&str> = found.iter().map(|f| f.0.as_str()).collect();
+    assert_eq!(found.len(), 10, "{names:?}");
+    assert!(names.iter().any(|n| n.starts_with("Pacifico")), "{names:?}");
 }

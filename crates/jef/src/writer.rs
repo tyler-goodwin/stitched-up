@@ -87,7 +87,7 @@ pub fn write(design: &Design, opts: &WriteOptions) -> Result<Vec<u8>, Error> {
     out.extend_from_slice(&[0, 0]);
     put(&mut out, color_count as i32);
     put(&mut out, (stitches.len() / 2) as i32); // 2-byte records, including END
-    put(&mut out, opts.hoop as i32);
+    put(&mut out, opts.hoop.code());
 
     // Distances from the hoop center to the design's extents (left, top, right, bottom).
     let half_w = (-min_x).max(max_x).max(0);

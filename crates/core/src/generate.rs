@@ -5,7 +5,9 @@
 //! handling happen in [`crate::compile`].
 
 use crate::Error;
-use crate::model::{FillStyle, Geometry, Project, Stagger, StitchSpec, UnderlayKind};
+use crate::model::{
+    FillStyle, Geometry, Motif, Project, RunStyle, Stagger, StitchSpec, TackStyle, UnderlayKind,
+};
 
 pub type Pt = [f64; 2];
 
@@ -14,6 +16,8 @@ pub type Pt = [f64; 2];
 pub struct Block {
     pub color: u8,
     pub runs: Vec<Run>,
+    /// What to do at the machine when this block starts (appliqué stops).
+    pub note: Option<&'static str>,
 }
 
 /// One connected sequence of stitch points.
@@ -24,6 +28,8 @@ pub struct Run {
     pub lock_start: bool,
     /// Last run of an object: it gets a tie-off.
     pub lock_end: bool,
+    /// Index of the object this belongs to.
+    pub object: usize,
 }
 
 struct Ring {
@@ -42,14 +48,43 @@ const ORDER_MARGIN_MM: f64 = 1.0;
 fn sewn_area(o: &crate::model::Object) -> Option<(Pt, Pt)> {
     let (lo, hi) = o.geometry.bounds()?;
     let grow = match o.stitch {
-        StitchSpec::Satin { width_mm, .. } | StitchSpec::Applique { width_mm, .. } => {
-            width_mm / 2.0
-        }
-        StitchSpec::Fill { border_mm, .. } => border_mm / 2.0,
+        StitchSpec::Satin { width_mm, .. } => width_mm / 2.0,
+        StitchSpec::Applique {
+            width_mm,
+            offset_mm,
+            ..
+        } => width_mm / 2.0 + offset_mm.max(0.0),
+        StitchSpec::Fill {
+            border_mm,
+            inset_mm,
+            ..
+        } => (border_mm / 2.0).max(-inset_mm),
+        StitchSpec::Running {
+            style: RunStyle::Motif,
+            motif_mm,
+            ..
+        } => motif_mm / 2.0,
         _ => 0.0,
-    };
+    } + o.pull_mm.unwrap_or(0.0).max(0.0);
     Some(([lo[0] - grow, lo[1] - grow], [hi[0] + grow, hi[1] + grow]))
 }
+
+/// Whether a fill is dense enough all over to hide what is under it.
+fn hides(s: &StitchSpec) -> bool {
+    matches!(
+        *s,
+        StitchSpec::Fill {
+            style,
+            density_mm,
+            density_end_mm,
+            ..
+        } if style != FillStyle::Motif
+            && density_mm.max(density_end_mm.unwrap_or(0.0)) <= COVER_DENSITY_MM
+    )
+}
+
+/// Rows further apart than this let the fabric (or a fill below) show through.
+const COVER_DENSITY_MM: f64 = 0.8;
 
 /// A fill's area, kept to cut it by the fills sewn after it (see `crate::knockout`).
 struct Cover {
@@ -88,7 +123,18 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
             "settings.pull_compensation_mm must be between -3 and 3".into(),
         ));
     }
-    let pull = st.pull_compensation_mm;
+    if let Some(i) = project
+        .objects
+        .iter()
+        .position(|o| o.pull_mm.is_some_and(|v| !v.is_finite() || v.abs() > 3.0))
+    {
+        return invalid(i, "pull_mm must be between -3 and 3");
+    }
+    if !(st.join_gap_mm >= 0.0) || !st.join_gap_mm.is_finite() {
+        return Err(Error::Invalid(
+            "settings.join_gap_mm must be zero (off) or positive".into(),
+        ));
+    }
     if !st.satin_split_mm.is_finite() || st.satin_split_mm < 0.0 {
         return Err(Error::Invalid(
             "settings.satin_split_mm must be zero (off) or positive".into(),
@@ -106,7 +152,7 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
             .iter()
             .enumerate()
             .map(|(i, o)| {
-                if !matches!(o.stitch, StitchSpec::Fill { .. }) {
+                if o.hidden || !matches!(o.stitch, StitchSpec::Fill { .. }) {
                     return None;
                 }
                 let pts: Vec<Vec<Pt>> = rings(i, &o.geometry)
@@ -130,21 +176,47 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
     // Where the needle is after the objects planned so far (only tracked when it is used).
     let mut at: Option<Pt> = None;
     let smart = st.smart_travel;
-    let order: Vec<usize> = if st.group_colors {
-        let items: Vec<crate::order::Item> = project
-            .objects
+    let shown: Vec<usize> = (0..project.objects.len())
+        .filter(|&i| !project.objects[i].hidden)
+        .collect();
+    if shown.len() < project.objects.len() && !shown.is_empty() {
+        notes.push(format!(
+            "{} hidden object(s) will not be sewn",
+            project.objects.len() - shown.len()
+        ));
+    }
+    let mut schedule = (st.group_colors || st.optimize_order).then(|| {
+        let items: Vec<crate::order::Item> = shown
             .iter()
+            .map(|&i| &project.objects[i])
             .map(|o| crate::order::Item {
                 color: o.color.resolve().unwrap_or(0),
                 bbox: sewn_area(o),
             })
             .collect();
-        crate::order::group_colors(&items, ORDER_MARGIN_MM + st.knockout_overlap_mm)
-    } else {
-        (0..project.objects.len()).collect()
-    };
-    for i in order {
+        let outlines = if st.optimize_order {
+            shown
+                .iter()
+                .map(|&i| &project.objects[i])
+                .map(|o| o.geometry.rings().into_iter().flat_map(|r| r.0).collect())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        crate::order::Scheduler::new(
+            items,
+            outlines,
+            ORDER_MARGIN_MM + st.knockout_overlap_mm,
+            st.group_colors,
+        )
+    });
+    let mut listed = shown.iter().copied();
+    while let Some(i) = match &mut schedule {
+        Some(s) => s.next(at).map(|k| shown[k]),
+        None => listed.next(),
+    } {
         let obj = &project.objects[i];
+        let pull = obj.pull_mm.unwrap_or(st.pull_compensation_mm);
         let color = obj
             .color
             .resolve()
@@ -155,7 +227,9 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
         if let Some(Some(me)) = covers.get(i) {
             let later: Vec<&Vec<Vec<Vec<Pt>>>> = covers[i + 1..]
                 .iter()
-                .flatten()
+                .zip(&project.objects[i + 1..])
+                .filter(|(_, o)| hides(&o.stitch))
+                .filter_map(|(c, _)| c.as_ref())
                 .filter(|c| crate::knockout::boxes_overlap(me.bbox, c.bbox))
                 .map(|c| &c.shrunk)
                 .collect();
@@ -180,6 +254,8 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
             width_mm,
             density_mm,
             ref guide_color,
+            tack,
+            offset_mm,
         } = obj.stitch
         {
             if !(width_mm > 0.0) || !(density_mm > 0.0) {
@@ -194,7 +270,13 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
                     .map_err(|e| Error::Invalid(format!("object {i}: {e}")))?,
                 None => color,
             };
-            let cover: Vec<Vec<Pt>> = rings
+            if !offset_mm.is_finite() || offset_mm.abs() > 20.0 {
+                return invalid(i, "appliqué offset_mm must be between -20 and 20");
+            }
+            let moved = (offset_mm != 0.0).then(|| offset_rings(&rings, offset_mm));
+            let cover: Vec<Vec<Pt>> = moved
+                .as_deref()
+                .unwrap_or(&rings)
                 .iter()
                 .flat_map(|r| {
                     let c = Ring {
@@ -207,12 +289,38 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
             // Placement, then tack-down, then the cover. Each is its own block, so the machine
             // stops (a color change) for the fabric to be laid and trimmed.
             let steps = [
-                (guide, outline_runs(&rings, APPLIQUE_PLACEMENT_MM)),
-                (guide, outline_runs(&rings, APPLIQUE_TACK_MM)),
-                (color, order_runs(cover)),
+                (
+                    guide,
+                    outline_runs(&rings, APPLIQUE_PLACEMENT_MM),
+                    "Appliqué: sews the placement line",
+                ),
+                (
+                    guide,
+                    match tack {
+                        TackStyle::Run => outline_runs(&rings, APPLIQUE_TACK_MM),
+                        TackStyle::Zigzag => order_runs(
+                            rings
+                                .iter()
+                                .map(|r| {
+                                    let c = Ring {
+                                        pts: r.pts.clone(),
+                                        closed: true,
+                                    };
+                                    satin(&c, APPLIQUE_ZIGZAG_MM, 2.0 * APPLIQUE_TACK_MM)
+                                })
+                                .collect(),
+                        ),
+                    },
+                    "Appliqué: lay the fabric over the placement line, then sew to tack it down",
+                ),
+                (
+                    color,
+                    order_runs(cover),
+                    "Appliqué: trim the fabric close to the tack-down line, then sew the cover",
+                ),
             ];
-            for (n, (c, runs)) in steps.into_iter().enumerate() {
-                let runs = finish_runs(runs, max_stitch);
+            for (n, (c, runs, note)) in steps.into_iter().enumerate() {
+                let runs = finish_runs(runs, max_stitch, i);
                 if runs.is_empty() {
                     continue;
                 }
@@ -221,21 +329,39 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
                 }
                 match blocks.last_mut() {
                     Some(b) if n == 0 && b.color == c => b.runs.extend(runs),
-                    _ => blocks.push(Block { color: c, runs }),
+                    _ => blocks.push(Block {
+                        color: c,
+                        runs,
+                        note: Some(note),
+                    }),
                 }
             }
             continue;
         }
+        // A fill's border in a thread of its own, sewn after the fill.
+        let mut border: Option<(u8, Vec<Vec<Pt>>)> = None;
         let runs: Vec<Vec<Pt>> = match obj.stitch {
             StitchSpec::Applique { .. } => unreachable!("handled above"),
-            StitchSpec::Cross { size_mm } => {
+            StitchSpec::Cross {
+                size_mm,
+                angle_deg,
+                partial,
+            } => {
                 if !(size_mm >= 0.5) || !size_mm.is_finite() {
                     return invalid(i, "cross stitch size_mm must be at least 0.5");
                 }
                 if rings.iter().any(|r| r.pts.len() < 3) {
                     return invalid(i, "cross stitch needs at least 3 points per outline");
                 }
-                join_runs(order_runs(cross_stitch(target, size_mm)), target, smart)
+                if !angle_deg.is_finite() {
+                    return invalid(i, "cross stitch angle_deg must be a number");
+                }
+                let turn = angle_deg.to_radians();
+                let mut runs = cross_stitch(&rotate_rings(target, -turn), size_mm, partial);
+                for p in runs.iter_mut().flatten() {
+                    *p = rot(*p, turn);
+                }
+                join_runs(order_runs(runs), target, smart)
             }
             StitchSpec::Sequins { diameter_mm } => {
                 if !(diameter_mm >= 1.0) || !diameter_mm.is_finite() {
@@ -249,31 +375,53 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
             StitchSpec::Running {
                 length_mm,
                 centerline,
+                style,
+                motif,
+                motif_mm,
             } => {
+                if !(motif_mm >= 1.0) || !motif_mm.is_finite() {
+                    return invalid(i, "motif_mm must be at least 1");
+                }
+                let sew = |r: &Ring| match style {
+                    RunStyle::Plain => running(r, length_mm),
+                    RunStyle::Bean => crate::patterns::bean(&running(r, length_mm)),
+                    RunStyle::Chain => crate::patterns::chain(&running(r, length_mm)),
+                    RunStyle::Motif => {
+                        let mut pts = r.pts.clone();
+                        if r.closed {
+                            pts.push(pts[0]);
+                        }
+                        crate::patterns::motif_line(&pts, motif, motif_mm)
+                    }
+                };
                 if !(length_mm > 0.0) {
                     return invalid(i, "running length_mm must be positive");
                 }
                 if centerline && matches!(obj.geometry, Geometry::Text { .. }) {
                     // One line down each stroke of every glyph.
                     let contours: Vec<Vec<Pt>> = rings.iter().map(|r| r.pts.clone()).collect();
-                    let lines: Vec<Vec<Pt>> = crate::skeleton::satin_strokes(&contours, 0.4)
+                    let lines: Vec<Vec<Pt>> = crate::skeleton::satin_strokes(&contours, 0.4, 0.0)
                         .into_iter()
                         .filter(|s| s.center.len() >= 2)
                         .map(|s| {
-                            running(
-                                &Ring {
-                                    pts: s.center,
-                                    closed: false,
-                                },
-                                length_mm,
-                            )
+                            sew(&Ring {
+                                pts: s.center,
+                                closed: false,
+                            })
                         })
                         .collect();
                     order_runs(lines)
                 } else {
                 let mut here = at.filter(|_| smart);
                 let mut runs = Vec::new();
-                for r in &rings {
+                // An object's own pull setting grows its closed outlines, so a line around a
+                // compensated fill still meets its edge.
+                let grown = obj
+                    .pull_mm
+                    .filter(|&p| p != 0.0 && rings.iter().all(|r| r.closed && r.pts.len() >= 3))
+                    .map(|p| offset_rings(&rings, p))
+                    .filter(|g| !g.is_empty());
+                for r in grown.as_deref().unwrap_or(&rings) {
                     let r = match here {
                         Some(h) => orient(r, h),
                         None => Ring {
@@ -281,7 +429,7 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
                             closed: r.closed,
                         },
                     };
-                    let run = running(&r, length_mm);
+                    let run = sew(&r);
                     here = run.last().copied().filter(|_| smart);
                     runs.push(run);
                 }
@@ -330,8 +478,17 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
                     // width sets the column width, so `width_mm` isn't used).
                     let contours: Vec<Vec<Pt>> = rings.iter().map(|r| r.pts.clone()).collect();
                     let len = run_len;
-                    let strokes = crate::skeleton::satin_strokes(&contours, density_mm);
+                    let strokes = crate::skeleton::satin_strokes(&contours, density_mm, pull);
                     let mut runs = Vec::new();
+                    // Links run down the middle of the strokes, where columns cover them.
+                    let router = st
+                        .optimize_order
+                        .then(|| crate::skeleton::Router::new(&contours))
+                        .flatten();
+                    let link = |runs: Vec<Vec<Pt>>| match &router {
+                        Some(r) => r.link(runs, LINK_MAX_MM),
+                        None => runs,
+                    };
                     if underlay_on {
                         let under: Vec<Vec<Pt>> = strokes
                             .iter()
@@ -346,10 +503,10 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
                                 )
                             })
                             .collect();
-                        runs.extend(order_runs(under));
+                        runs.extend(link(order_runs(under)));
                     }
                     let columns = strokes.into_iter().map(|s| s.zigzag).collect();
-                    runs.extend(order_runs(columns));
+                    runs.extend(link(order_runs(columns)));
                     runs
                 } else {
                     let mut runs = Vec::new();
@@ -390,10 +547,24 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
                 underlay_mm,
                 border_density_mm,
                 border_underlay,
+                ref border_color,
                 style,
                 angle_end_deg,
                 stagger,
+                density_end_mm,
+                inset_mm,
+                motif,
+                motif_mm,
             } => {
+                if density_end_mm.is_some_and(|v| !(v > 0.0)) {
+                    return invalid(i, "fill density_end_mm must be positive");
+                }
+                if !inset_mm.is_finite() || inset_mm.abs() > 10.0 {
+                    return invalid(i, "fill inset_mm must be between -10 and 10");
+                }
+                if !(motif_mm >= 1.0) || !motif_mm.is_finite() {
+                    return invalid(i, "motif_mm must be at least 1");
+                }
                 if !(density_mm > 0.0) || !(stitch_length_mm > 0.0) || !angle_deg.is_finite() {
                     return invalid(i, "fill density_mm and stitch_length_mm must be positive");
                 }
@@ -422,6 +593,14 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
                             .collect()
                     });
                 let target: &[Ring] = inset.as_deref().unwrap_or(target);
+                let moved = (inset_mm != 0.0).then(|| offset_rings(target, -inset_mm));
+                let target: &[Ring] = moved.as_deref().unwrap_or(target);
+                if target.is_empty() {
+                    notes.push(format!(
+                        "object {}: the fill inset leaves nothing to sew",
+                        i + 1
+                    ));
+                }
                 let mut runs = Vec::new();
                 if underlay {
                     // Sparse layer across the top rows (perpendicular), sewn first.
@@ -435,15 +614,26 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
                 }
                 let top = match style {
                     FillStyle::Contour => contour_runs(target, density_mm, stitch_length_mm),
+                    FillStyle::Spiral => {
+                        let pts: Vec<Vec<Pt>> = target.iter().map(|r| r.pts.clone()).collect();
+                        let levels = crate::knockout::insets(&pts, density_mm);
+                        crate::patterns::spirals(&levels, density_mm)
+                            .into_iter()
+                            .map(|pts| running(&Ring { pts, closed: false }, stitch_length_mm))
+                            .collect()
+                    }
+                    FillStyle::Motif => motif_fill(target, angle_deg, motif, motif_mm),
                     FillStyle::Tatami => {
                         let end = angle_end_deg.unwrap_or(angle_deg);
                         if !end.is_finite() {
                             return invalid(i, "fill angle_end_deg must be a finite number");
                         }
+                        let fade = (density_mm, density_end_mm.unwrap_or(density_mm));
                         let make = |turn: f64| {
                             order_runs(fill_varying(
                                 target,
-                                density_mm,
+                                // Seen from the other side, the fade runs the other way.
+                                if turn == 0.0 { fade } else { (fade.1, fade.0) },
                                 (angle_deg + turn, end + turn),
                                 stitch_length_mm,
                                 pull,
@@ -466,6 +656,16 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
                     }
                 };
                 runs.extend(join_runs(top, target, smart));
+                let own = match border_color {
+                    Some(c) if outline || border_mm > 0.0 => c
+                        .resolve()
+                        .map(Some)
+                        .map_err(|e| Error::Invalid(format!("object {i}: border color: {e}")))?,
+                    _ => None,
+                };
+                let inside = own
+                    .filter(|&c| c != color)
+                    .map(|c| (c, std::mem::take(&mut runs)));
                 if outline {
                     let from = runs.last().and_then(|r| r.last()).copied();
                     runs.extend(outline_laps(&rings, from, OUTLINE_LENGTH_MM));
@@ -499,23 +699,35 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
                         runs.extend(order_runs(columns));
                     }
                 }
-                runs
+                match inside {
+                    Some((c, fill)) => {
+                        border = Some((c, runs));
+                        fill
+                    }
+                    None => runs,
+                }
             }
         };
-        let runs = finish_runs(runs, max_stitch);
-        if let Some(p) = runs.last().and_then(|r| r.pts.last()) {
-            at = Some(*p);
-        }
-        match blocks.last_mut() {
-            Some(b) if b.color == color => b.runs.extend(runs),
-            _ => blocks.push(Block { color, runs }),
+        for (color, runs) in std::iter::once((color, runs)).chain(border) {
+            let runs = finish_runs(runs, max_stitch, i);
+            if let Some(p) = runs.last().and_then(|r| r.pts.last()) {
+                at = Some(*p);
+            }
+            match blocks.last_mut() {
+                Some(b) if b.color == color => b.runs.extend(runs),
+                _ => blocks.push(Block {
+                    color,
+                    runs,
+                    note: None,
+                }),
+            }
         }
     }
     Ok((blocks, notes))
 }
 
 /// Cap stitch length, drop empty runs and mark the object's first and last run for locks.
-fn finish_runs(runs: Vec<Vec<Pt>>, max_stitch: f64) -> Vec<Run> {
+fn finish_runs(runs: Vec<Vec<Pt>>, max_stitch: f64, object: usize) -> Vec<Run> {
     let mut runs: Vec<Run> = runs
         .into_iter()
         .map(|r| subdivide(&r, max_stitch))
@@ -524,6 +736,7 @@ fn finish_runs(runs: Vec<Vec<Pt>>, max_stitch: f64) -> Vec<Run> {
             pts,
             lock_start: false,
             lock_end: false,
+            object,
         })
         .collect();
     if let Some(first) = runs.first_mut() {
@@ -553,9 +766,11 @@ fn outline_runs(rings: &[Ring], length: f64) -> Vec<Vec<Pt>> {
 }
 
 /// X-shaped cross stitches over the cells (`size` mm square, gridded from the shape's top-left)
-/// whose centers are inside the rings. A row of neighbouring cells is sewn as one run: a pass of
-/// `/` strokes out, joined along the cell edges, then a pass of `\` strokes back.
-fn cross_stitch(rings: &[Ring], size: f64) -> Vec<Vec<Pt>> {
+/// inside the rings. A row of neighbouring cells is sewn as one zig-zag of diagonals out and the
+/// opposite diagonals back, so the only straight stitch is the turn at the row's far end. With
+/// `partial`, cells the outline cuts get a half stitch (one diagonal) or quarter stitches
+/// (corner to center) on the covered side; without it a cell is all or nothing by its center.
+fn cross_stitch(rings: &[Ring], size: f64, partial: bool) -> Vec<Vec<Pt>> {
     let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
     for p in rings.iter().flat_map(|r| r.pts.iter()) {
         lo = [lo[0].min(p[0]), lo[1].min(p[1])];
@@ -564,33 +779,57 @@ fn cross_stitch(rings: &[Ring], size: f64) -> Vec<Vec<Pt>> {
     if !(hi[0] > lo[0] && hi[1] > lo[1]) {
         return Vec::new();
     }
-    let cols = ((hi[0] - lo[0]) / size).ceil() as usize;
-    let rows = ((hi[1] - lo[1]) / size).ceil() as usize;
+    // A hair short, so a shape an exact number of cells wide doesn't gain an empty one.
+    let count = |len: f64| (len / size - 1e-6).ceil().max(1.0) as usize;
+    let (cols, rows) = (count(hi[0] - lo[0]), count(hi[1] - lo[1]));
     let mut runs = Vec::new();
     for row in 0..rows {
         let (y0, y1) = (lo[1] + row as f64 * size, lo[1] + (row + 1) as f64 * size);
+        let x = |c: usize| lo[0] + c as f64 * size;
         let mut start: Option<usize> = None;
         for col in 0..=cols {
-            let filled = col < cols
-                && inside_rings(rings, [lo[0] + (col as f64 + 0.5) * size, (y0 + y1) / 2.0]);
+            let center = [x(col) + size / 2.0, (y0 + y1) / 2.0];
+            // Corners in order around the cell; opposite corners are two apart.
+            let corners = [
+                [x(col), y0],
+                [x(col + 1), y0],
+                [x(col + 1), y1],
+                [x(col), y1],
+            ];
+            // Halfway from the center to a corner stands for that quarter.
+            let has = corners.map(|c| {
+                let q = [(c[0] + center[0]) / 2.0, (c[1] + center[1]) / 2.0];
+                col < cols && inside_rings(rings, q)
+            });
+            let filled = if partial {
+                has.iter().all(|&h| h)
+            } else {
+                col < cols && inside_rings(rings, center)
+            };
+            if partial && !filled {
+                let diagonal = (0..2).find(|&k| has[k] && has[k + 2]);
+                if let Some(k) = diagonal {
+                    runs.push(vec![corners[k], corners[k + 2]]);
+                }
+                for k in 0..4 {
+                    if has[k] && diagonal.is_none_or(|d| k % 2 != d) {
+                        runs.push(vec![corners[k], center]);
+                    }
+                }
+            }
             match (filled, start) {
                 (true, None) => start = Some(col),
                 (false, Some(first)) => {
                     start = None;
-                    let x = |c: usize| lo[0] + c as f64 * size;
-                    let mut run = Vec::new();
-                    // Out: bottom-left to top-right, then down the cell's right edge.
-                    for c in first..col {
-                        run.push([x(c), y1]);
-                        run.push([x(c + 1), y0]);
-                        run.push([x(c + 1), y1]);
-                    }
-                    // Back: bottom-right to top-left, then down the cell's left edge.
-                    for c in (first..col).rev() {
-                        run.push([x(c + 1), y1]);
-                        run.push([x(c), y0]);
-                        run.push([x(c), y1]);
-                    }
+                    let y = |c: usize, flip: bool| {
+                        if (c - first).is_multiple_of(2) != flip {
+                            y1
+                        } else {
+                            y0
+                        }
+                    };
+                    let mut run: Vec<Pt> = (first..=col).map(|c| [x(c), y(c, false)]).collect();
+                    run.extend((first..=col).rev().map(|c| [x(c), y(c, true)]));
                     runs.push(run);
                 }
                 _ => {}
@@ -743,6 +982,19 @@ fn rings(index: usize, g: &Geometry) -> Result<Vec<Ring>, Error> {
             }
             if !left.iter().chain(right.iter()).all(|p| finite(p)) {
                 return invalid(index, "two-rail shape has a non-finite coordinate");
+            }
+        }
+        Geometry::Curve { paths } => {
+            if paths.is_empty() || paths.iter().any(|p| p.nodes.len() < 2) {
+                return invalid(index, "a curve needs at least 2 nodes per path");
+            }
+            let mut pts = paths
+                .iter()
+                .flat_map(|p| &p.nodes)
+                .flat_map(|n| [Some(n.at), n.handle_in, n.handle_out])
+                .flatten();
+            if !pts.all(|p| finite(&p)) {
+                return invalid(index, "curve has a non-finite coordinate");
             }
         }
         Geometry::Compound { rings } => {
@@ -958,6 +1210,84 @@ pub(crate) fn subdivide(pts: &[Pt], max: f64) -> Vec<Pt> {
 /// Stitch length of an appliqué's placement line, and of its tack-down line.
 const APPLIQUE_PLACEMENT_MM: f64 = 2.5;
 const APPLIQUE_TACK_MM: f64 = 1.5;
+/// Width of a zig-zag tack-down.
+const APPLIQUE_ZIGZAG_MM: f64 = 2.0;
+
+/// Longest hidden link sewn between two strokes of a letter (mm).
+const LINK_MAX_MM: f64 = 25.0;
+
+/// The area of `rings` grown by `by` mm (shrunk if negative), as closed rings.
+fn offset_rings(rings: &[Ring], by: f64) -> Vec<Ring> {
+    let pts: Vec<Vec<Pt>> = rings.iter().map(|r| r.pts.clone()).collect();
+    let region = crate::knockout::offset(&crate::knockout::region(&pts), by);
+    crate::knockout::rings_of(&region)
+        .into_iter()
+        .map(|pts| Ring { pts, closed: true })
+        .collect()
+}
+
+fn rotate_rings(rings: &[Ring], t: f64) -> Vec<Ring> {
+    rings
+        .iter()
+        .map(|r| Ring {
+            pts: r.pts.iter().map(|&p| rot(p, t)).collect(),
+            closed: r.closed,
+        })
+        .collect()
+}
+
+/// Rows of a repeated pattern across the shape.
+fn motif_fill(rings: &[Ring], angle_deg: f64, motif: Motif, size: f64) -> Vec<Vec<Pt>> {
+    let t = angle_deg.to_radians();
+    let turned = rotate_rings(rings, -t);
+    let (lo, hi) = turned.iter().flat_map(|r| &r.pts).fold(
+        (f64::INFINITY, f64::NEG_INFINITY),
+        |(lo, hi), p| (lo.min(p[1]), hi.max(p[1])),
+    );
+    let mut out: Vec<Vec<Pt>> = Vec::new();
+    if !(hi > lo) {
+        return out;
+    }
+    let rows = ((hi - lo) / size).round().max(1.0) as usize;
+    let step = (hi - lo) / rows as f64;
+    for k in 0..rows {
+        let y = lo + step * (k as f64 + 0.5);
+        let mut row: Vec<Vec<Pt>> = crossings(&turned, y)
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| {
+                crate::patterns::motif_row(c[0], c[1], y, motif, size, |p| inside_rings(&turned, p))
+            })
+            .filter(|r| r.len() >= 2)
+            .collect();
+        if k % 2 == 1 {
+            row.reverse();
+            row.iter_mut().for_each(|r| r.reverse());
+        }
+        out.extend(row);
+    }
+    for p in out.iter_mut().flatten() {
+        *p = rot(*p, t);
+    }
+    out
+}
+
+/// Where the horizontal line at `y` crosses the rings, left to right.
+fn crossings(rings: &[Ring], y: f64) -> Vec<f64> {
+    let mut xs = Vec::new();
+    for r in rings {
+        for i in 0..r.pts.len() {
+            let (p, q) = (r.pts[i], r.pts[(i + 1) % r.pts.len()]);
+            // Half-open rule so a vertex exactly on the line is counted once.
+            if (p[1] <= y && q[1] > y) || (q[1] <= y && p[1] > y) {
+                xs.push(p[0] + (y - p[1]) * (q[0] - p[0]) / (q[1] - p[1]));
+            }
+        }
+    }
+    xs.sort_by(f64::total_cmp);
+    xs
+}
 
 /// Stitch length of the lap that `outline` adds around a fill.
 const OUTLINE_LENGTH_MM: f64 = 2.5;
@@ -1374,7 +1704,14 @@ fn rot(p: Pt, t: f64) -> Pt {
 /// overlapping intervals of neighbouring rows into serpentine runs. Rows that
 /// cannot be chained (concave shapes) start a new run, which becomes a jump.
 fn fill(rings: &[Ring], density: f64, angle_deg: f64, stitch_len: f64) -> Vec<Vec<Pt>> {
-    fill_pulled(rings, density, angle_deg, stitch_len, 0.0, Stagger::Thirds)
+    fill_pulled(
+        rings,
+        (density, density),
+        angle_deg,
+        stitch_len,
+        0.0,
+        Stagger::Thirds,
+    )
 }
 
 /// Widest strip (mm) that gets one angle when rows turn across a shape.
@@ -1385,7 +1722,7 @@ const BAND_MM: f64 = 2.5;
 /// Equal angles are a plain fill.
 fn fill_varying(
     rings: &[Ring],
-    density: f64,
+    density: (f64, f64),
     angles: (f64, f64),
     stitch_len: f64,
     pull: f64,
@@ -1424,6 +1761,11 @@ fn fill_varying(
         if pieces.is_empty() {
             continue;
         }
+        let spacing = |t: f64| density.0 + (density.1 - density.0) * t;
+        let ends = (
+            spacing(b as f64 / bands as f64),
+            spacing((b + 1) as f64 / bands as f64),
+        );
         let t = (b as f64 + 0.5) / bands as f64;
         let angle = angles.0 + (angles.1 - angles.0) * t;
         let strip: Vec<Ring> = pieces
@@ -1434,7 +1776,7 @@ fn fill_varying(
             })
             .collect();
         out.extend(order_runs(fill_pulled(
-            &strip, density, angle, stitch_len, pull, stagger,
+            &strip, ends, angle, stitch_len, pull, stagger,
         )));
     }
     out
@@ -1474,7 +1816,7 @@ fn contour_runs(rings: &[Ring], density: f64, length: f64) -> Vec<Vec<Pt>> {
 /// if negative; rows that would vanish are dropped).
 fn fill_pulled(
     rings: &[Ring],
-    density: f64,
+    density: (f64, f64),
     angle_deg: f64,
     stitch_len: f64,
     pull: f64,
@@ -1491,13 +1833,23 @@ fn fill_pulled(
         ymax = ymax.max(p[1]);
     }
 
+    let spacing = |y: f64| {
+        let t = ((y - ymin) / (ymax - ymin).max(1e-9)).clamp(0.0, 1.0);
+        density.0 + (density.1 - density.0) * t
+    };
     let mut rows: Vec<Row> = Vec::new();
+    let mut next = ymin + density.0 * 0.5;
     loop {
         let k = rows.len();
-        let y = ymin + density * (k as f64 + 0.5);
-        if y >= ymax {
+        let y = if density.0 == density.1 {
+            ymin + density.0 * (k as f64 + 0.5)
+        } else {
+            next
+        };
+        if !(y < ymax) {
             break;
         }
+        next = y + spacing(y);
         let mut xs = Vec::new();
         for poly in &polys {
             for i in 0..poly.len() {
@@ -2422,9 +2774,9 @@ mod tests {
     #[test]
     fn cross_stitch_sews_x_shapes_on_a_grid_inside_the_shape() {
         let runs = runs_of(BOX30, r#"{"type":"cross","size_mm":2}"#);
-        // 15 x 10 cells, four strokes each (two for the X, two connectors): about 600 points.
+        // 15 x 10 cells: one point per cell edge each way, so two rows of 16 per row of cells.
         let points: usize = runs.iter().map(|r| r.len()).sum();
-        assert!((900..=1100).contains(&points), "{points}");
+        assert_eq!(points, 10 * 2 * 16);
         for p in runs.iter().flatten() {
             assert!(p[0] > -0.01 && p[0] < 30.01 && p[1] > -0.01 && p[1] < 20.01);
         }
@@ -2500,14 +2852,153 @@ mod tests {
         let centers = runs_of(text, r#"{"type":"running","centerline":true}"#);
         let n = |r: &[Vec<Pt>]| r.iter().map(|x| x.len()).sum::<usize>();
         assert!(!centers.is_empty() && n(&centers) < n(&outline), "{} vs {}", n(&centers), n(&outline));
-        // The first stitch of the H's left stem runs near its middle, not along its edge.
-        let stem = centers
+        // Halfway up its lower half, the H's left stem (1.6 to 3.2 mm) has a line down its middle.
+        let near = centers
             .iter()
-            .flatten()
-            .filter(|p| p[0] < 2.0)
-            .map(|p| p[0])
+            .flat_map(|r| r.windows(2))
+            .filter(|w| (w[0][1] + 3.0) * (w[1][1] + 3.0) <= 0.0 && w[0][0] < 4.0)
+            .map(|w| (w[0][0] + w[1][0]) / 2.0)
             .collect::<Vec<_>>();
-        assert!(!stem.is_empty());
+        assert!(near.iter().any(|x| (x - 2.4).abs() < 0.4), "{near:?}");
+    }
+
+    fn project(objects: &str, settings: &str) -> Project {
+        Project::from_json(&format!(
+            r#"{{"settings":{{{settings}}},"objects":[{objects}]}}"#
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn partial_cross_stitches_fill_in_the_edges() {
+        let circle = r#"{"type":"ellipse","cx":0,"cy":0,"rx":10,"ry":10}"#;
+        let count = |s: &str| {
+            runs_of(circle, s)
+                .iter()
+                .map(|r| r.len())
+                .sum::<usize>()
+        };
+        assert!(
+            count(r#"{"type":"cross","size_mm":2,"partial":true}"#)
+                > count(r#"{"type":"cross","size_mm":2}"#)
+        );
+        // A turned grid still covers the shape and stays near it.
+        let turned = runs_of(circle, r#"{"type":"cross","size_mm":2,"angle_deg":45}"#);
+        assert!(turned.iter().flatten().all(|p| p[0].hypot(p[1]) < 12.0));
+    }
+
+    #[test]
+    fn every_fill_style_stays_inside_and_out_of_holes() {
+        for style in ["spiral", "motif", "contour", "tatami"] {
+            let runs = runs_of(RING30, &format!(r#"{{"type":"fill","style":"{style}"}}"#));
+            assert!(runs.iter().map(|r| r.len()).sum::<usize>() > 40, "{style}");
+            for p in runs.iter().flatten() {
+                assert!(
+                    (-0.1..=30.1).contains(&p[0]) && (-0.1..=30.1).contains(&p[1]),
+                    "{style} {p:?}"
+                );
+                assert!(
+                    !(p[0] > 10.5 && p[0] < 19.5 && p[1] > 10.5 && p[1] < 19.5),
+                    "{style} {p:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn inset_and_density_gradient_shape_a_fill() {
+        let xs = |s: &str| {
+            let runs = runs_of(BOX30, s);
+            runs.iter()
+                .flatten()
+                .map(|p| p[0])
+                .fold(f64::INFINITY, f64::min)
+        };
+        assert!((xs(r#"{"type":"fill","inset_mm":1}"#) - 1.0).abs() < 0.05);
+        assert!((xs(r#"{"type":"fill","inset_mm":-0.5}"#) + 0.5).abs() < 0.05);
+        let runs = runs_of(
+            BOX30,
+            r#"{"type":"fill","density_mm":0.4,"density_end_mm":1.6}"#,
+        );
+        let mut ys: Vec<f64> = runs.iter().flatten().map(|p| p[1]).collect();
+        ys.sort_by(f64::total_cmp);
+        ys.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+        let (first, last) = (ys[1] - ys[0], ys[ys.len() - 1] - ys[ys.len() - 2]);
+        assert!(first < 0.45 && last > 1.4, "{first} {last}");
+    }
+
+    #[test]
+    fn an_object_can_override_pull_compensation() {
+        let obj = |pull: &str| {
+            format!(
+                r##"{{{pull}"geometry":{BOX30},"stitch":{{"type":"fill"}},"color":"#000000"}}"##
+            )
+        };
+        let left = |o: String| {
+            plan(&project(&o, r#""pull_compensation_mm":0.2"#))
+                .unwrap()
+                .iter()
+                .flat_map(|b| &b.runs)
+                .flat_map(|r| &r.pts)
+                .map(|p| p[0])
+                .fold(f64::INFINITY, f64::min)
+        };
+        assert!((left(obj("")) + 0.2).abs() < 1e-6);
+        assert!((left(obj(r#""pull_mm":0.6,"#)) + 0.6).abs() < 1e-6);
+    }
+
+    #[test]
+    fn ordering_by_travel_shortens_the_way_and_keeps_overlaps() {
+        let rect = |x: f64| {
+            format!(
+                r##"{{"geometry":{{"type":"rect","x":{x},"y":0,"width":5,"height":5}},"stitch":{{"type":"running"}},"color":"#000000"}}"##
+            )
+        };
+        let objects = [rect(0.0), rect(40.0), rect(10.0), rect(30.0), rect(20.0)].join(",");
+        let travel = |on: bool| {
+            let p = project(&objects, &format!(r#""optimize_order":{on}"#));
+            let runs: Vec<Run> = plan(&p).unwrap().into_iter().flat_map(|b| b.runs).collect();
+            runs.windows(2)
+                .map(|w| dist(*w[0].pts.last().unwrap(), w[1].pts[0]))
+                .sum::<f64>()
+        };
+        assert!(travel(true) < travel(false) / 2.0);
+        // Overlapping objects stay in order even when the second is nearer the needle.
+        let p = project(
+            &[rect(20.0), rect(17.0)].join(","),
+            r#""optimize_order":true"#,
+        );
+        assert_eq!(plan(&p).unwrap()[0].runs[0].pts[0][0], 20.0);
+    }
+
+    #[test]
+    fn satin_letters_link_their_strokes() {
+        let text = r##"{"geometry":{"type":"text","text":"HEAR","x":-30,"y":0,"height_mm":14},"stitch":{"type":"satin"},"color":"#000000"}"##;
+        let runs = |on: bool| {
+            let p = project(text, &format!(r#""optimize_order":{on}"#));
+            plan(&p).unwrap().iter().map(|b| b.runs.len()).sum::<usize>()
+        };
+        let (on, off) = (runs(true), runs(false));
+        assert!(on <= 6 && on < off, "{on} vs {off}");
+    }
+
+    #[test]
+    fn applique_cover_can_be_offset_and_tacked_with_a_zigzag() {
+        let p = project(
+            r##"{"geometry":{"type":"rect","x":0,"y":0,"width":20,"height":12},
+                "stitch":{"type":"applique","width_mm":2,"offset_mm":1,"tack":"zigzag"},"color":{"jef":10}}"##,
+            "",
+        );
+        let blocks = plan(&p).unwrap();
+        let min = |b: &Block| {
+            b.runs
+                .iter()
+                .flat_map(|r| &r.pts)
+                .map(|p| p[0])
+                .fold(f64::INFINITY, f64::min)
+        };
+        assert!((min(&blocks[1]) + 1.0).abs() < 0.05);
+        assert!((min(&blocks[2]) + 2.0).abs() < 0.05, "{}", min(&blocks[2]));
     }
 
     #[test]

@@ -315,6 +315,7 @@ mod tests {
     #[test]
     fn renders_the_example_design() {
         let mut app = app_with_example();
+        app.thread_look = false; // exact thread colors
         let img = render(&mut app, 1360, 860);
         assert_eq!(img.dimensions(), (1360, 860));
         // Fabric inside the hoop, and the thread colors of the design on top of it.

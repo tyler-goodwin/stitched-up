@@ -1,21 +1,26 @@
 //! Import vector artwork from SVG into project objects.
 //!
 //! Supported: `<path>` (all commands, including arcs), `<rect>` (with rounded corners),
-//! `<circle>`, `<ellipse>`, `<line>`, `<polyline>`, `<polygon>`, nested `<g>`, `transform`s,
-//! the `viewBox` and physical units, `fill`/`stroke`/`stroke-width` (as attributes or in a
-//! `style`, or a `<style>` sheet with simple selectors), hex/rgb()/named colors, `display:none`,
-//! `fill-rule`, `stroke-dasharray`, and `<use>` of local ids. Curves are flattened to polylines.
-//! A filled shape with several subpaths becomes one compound shape, so holes stay open (the
-//! `nonzero` rule, the SVG default, merges overlapping subpaths first). Fills become fill stitches;
-//! strokes become running stitches, or satin when the stroke is wide; dashed strokes become a
-//! separate stitch line per dash.
+//! `<circle>`, `<ellipse>`, `<line>`, `<polyline>`, `<polygon>`, `<text>`, nested `<g>`,
+//! `transform`s, the `viewBox` and physical units, `fill`/`stroke`/`stroke-width` (as attributes or
+//! in a `style`, or a `<style>` sheet with simple selectors), hex/rgb()/named colors,
+//! `display:none`, `fill-rule`, `stroke-dasharray`, `clip-path`, `mask`, and `<use>` of local ids.
 //!
-//! Not supported (reported as warnings): text, images, gradients (the first stop's color is used),
-//! patterns, clipping, masks, filters, opacity, line joins and caps, and CSS beyond tag, `.class`
-//! and `#id` selectors (comma lists and compounds like `path.a` work).
+//! Curved lines stay curves. A filled shape with several subpaths becomes one shape, so holes stay
+//! open (the `nonzero` rule, the SVG default, merges overlapping subpaths first). Fills become fill
+//! stitches; strokes become running stitches, or satin when the stroke is wide; dashed strokes
+//! become a separate stitch line per dash. Text stays editable text in a bundled font.
+//!
+//! What thread can't do is approximated: see-through colors are faded towards white, a linear
+//! gradient becomes two threads that thin out into each other, and a radial one rings of color.
+//!
+//! Not supported (most are reported as warnings): images, patterns, filters, line joins and caps,
+//! and CSS beyond tag, `.class` and `#id` selectors (comma lists and compounds like `path.a` work).
 
 use crate::error::Error;
-use crate::model::{ColorSpec, Geometry, Object, StitchSpec};
+use crate::knockout::{self, Combine};
+use crate::model::{ColorSpec, CurvePath, Geometry, Node as CurveNode, Object, StitchSpec, cubic};
+use crate::text::{Align, Font};
 use roxmltree::{Document, Node};
 use std::collections::HashMap;
 
@@ -213,18 +218,40 @@ impl Iterator for Numbers<'_> {
 // ---- path flattening ---------------------------------------------------------------------
 
 /// One flattened subpath, in user space after `ctm`, i.e. in mm.
+#[derive(Default)]
 struct Sub {
     pts: Vec<Pt>,
     closed: bool,
+    /// The same line as curve nodes.
+    nodes: Vec<CurveNode>,
+    /// Whether any part of it is curved.
+    curved: bool,
 }
 
-fn cubic(p0: Pt, p1: Pt, p2: Pt, p3: Pt, t: f64) -> Pt {
-    let u = 1.0 - t;
-    let (a, b, c, d) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
-    [
-        a * p0[0] + b * p1[0] + c * p2[0] + d * p3[0],
-        a * p0[1] + b * p1[1] + c * p2[1] + d * p3[1],
-    ]
+impl Sub {
+    fn line_to(&mut self, p: Pt) {
+        self.pts.push(p);
+        self.nodes.push(CurveNode::corner(p));
+    }
+
+    fn curve_to(&mut self, c1: Pt, c2: Pt, end: Pt) {
+        let Some(last) = self.nodes.last_mut() else {
+            return;
+        };
+        last.handle_out = Some(c1);
+        let p = [last.at, c1, c2, end];
+        self.nodes.push(CurveNode {
+            at: end,
+            handle_in: Some(c2),
+            handle_out: None,
+        });
+        self.curved = true;
+        let length = dist(p[0], c1) + dist(c1, c2) + dist(c2, end);
+        let n = ((length / FLATTEN_MM).ceil() as usize).clamp(2, 400);
+        for k in 1..=n {
+            self.pts.push(cubic(p, k as f64 / n as f64));
+        }
+    }
 }
 
 fn dist(a: Pt, b: Pt) -> f64 {
@@ -235,7 +262,7 @@ fn dist(a: Pt, b: Pt) -> f64 {
 /// invariant), so the output is in mm and the segment length is measured in mm.
 fn flatten_path(d: &str, ctm: &Affine, warnings: &mut Vec<String>) -> Vec<Sub> {
     let mut subs: Vec<Sub> = Vec::new();
-    let mut cur_pts: Vec<Pt> = Vec::new();
+    let mut pen = Sub::default();
     let mut nums = Numbers::new(d);
     // Current point, subpath start, last cubic/quad control point (all in user space).
     let (mut cur, mut start) = ([0.0, 0.0], [0.0, 0.0]);
@@ -245,11 +272,9 @@ fn flatten_path(d: &str, ctm: &Affine, warnings: &mut Vec<String>) -> Vec<Sub> {
 
     macro_rules! finish {
         ($closed:expr) => {
-            if !cur_pts.is_empty() {
-                subs.push(Sub {
-                    pts: std::mem::take(&mut cur_pts),
-                    closed: $closed,
-                });
+            if !pen.pts.is_empty() {
+                pen.closed = $closed;
+                subs.push(std::mem::take(&mut pen));
             }
         };
     }
@@ -284,19 +309,16 @@ fn flatten_path(d: &str, ctm: &Affine, warnings: &mut Vec<String>) -> Vec<Sub> {
         };
         match cmd.to_ascii_uppercase() {
             b'Z' => {
-                if !cur_pts.is_empty() {
-                    finish!(true);
-                }
+                // Drawing may continue from the start point without a new moveto.
+                finish!(true);
                 cur = start;
                 last_ctrl = None;
-                // Drawing may continue from the start point without a new moveto.
-                cur_pts.clear();
             }
             b'M' => {
                 let Some(p) = pair(&mut nums) else { break };
                 finish!(false);
                 (cur, start) = (p, p);
-                cur_pts.push(to(p));
+                pen.line_to(to(p));
                 last_ctrl = None;
             }
             b'L' | b'H' | b'V' => {
@@ -310,10 +332,10 @@ fn flatten_path(d: &str, ctm: &Affine, warnings: &mut Vec<String>) -> Vec<Sub> {
                         .map(|y| [cur[0], if rel { cur[1] + y } else { y }]),
                 };
                 let Some(p) = p else { break };
-                if cur_pts.is_empty() {
-                    cur_pts.push(to(cur));
+                if pen.pts.is_empty() {
+                    pen.line_to(to(cur));
                 }
-                cur_pts.push(to(p));
+                pen.line_to(to(p));
                 cur = p;
                 last_ctrl = None;
             }
@@ -378,15 +400,10 @@ fn flatten_path(d: &str, ctm: &Affine, warnings: &mut Vec<String>) -> Vec<Sub> {
                 if is_cubic {
                     last_ctrl = Some((c2, true));
                 }
-                let (p0, p1, p2, p3) = (to(cur), to(c1), to(c2), to(end));
-                let length = dist(p0, p1) + dist(p1, p2) + dist(p2, p3);
-                let n = ((length / FLATTEN_MM).ceil() as usize).clamp(2, 400);
-                if cur_pts.is_empty() {
-                    cur_pts.push(p0);
+                if pen.pts.is_empty() {
+                    pen.line_to(to(cur));
                 }
-                for k in 1..=n {
-                    cur_pts.push(cubic(p0, p1, p2, p3, k as f64 / n as f64));
-                }
+                pen.curve_to(to(c1), to(c2), to(end));
                 cur = end;
             }
             b'A' => {
@@ -398,14 +415,15 @@ fn flatten_path(d: &str, ctm: &Affine, warnings: &mut Vec<String>) -> Vec<Sub> {
                     break;
                 };
                 let Some(e) = pair(&mut nums) else { break };
-                let arc = arc_points(cur, e, rx.abs(), ry.abs(), rot, large, sweep);
-                if cur_pts.is_empty() {
-                    cur_pts.push(to(cur));
+                if pen.pts.is_empty() {
+                    pen.line_to(to(cur));
                 }
-                let scale = ctm.scale().max(1e-9);
-                for (k, p) in arc.iter().enumerate() {
-                    let _ = (k, scale);
-                    cur_pts.push(to(*p));
+                let arcs = arc_curves(cur, e, rx.abs(), ry.abs(), rot, large, sweep);
+                if arcs.is_empty() && cur != e {
+                    pen.line_to(to(e));
+                }
+                for [c1, c2, end] in arcs {
+                    pen.curve_to(to(c1), to(c2), to(end));
                 }
                 cur = e;
                 last_ctrl = None;
@@ -420,10 +438,10 @@ fn flatten_path(d: &str, ctm: &Affine, warnings: &mut Vec<String>) -> Vec<Sub> {
     subs
 }
 
-/// Points along an SVG elliptical arc from `p0` to `p1` (endpoint parameterization, SVG 1.1
-/// appendix F.6.5), excluding `p0` and including `p1`. Samples are dense enough that the chord
-/// is short in user units relative to the radii; callers' CTM scaling then keeps it fine.
-fn arc_points(
+/// An SVG elliptical arc from `p0` to `p1` (endpoint parameterization, SVG 1.1 appendix F.6.5) as
+/// cubic curves, each the two control points and the end. Empty if the arc is really a straight
+/// line.
+fn arc_curves(
     p0: Pt,
     p1: Pt,
     mut rx: f64,
@@ -431,12 +449,9 @@ fn arc_points(
     rot_deg: f64,
     large: bool,
     sweep: bool,
-) -> Vec<Pt> {
-    if p0 == p1 {
+) -> Vec<[Pt; 3]> {
+    if p0 == p1 || rx < 1e-9 || ry < 1e-9 {
         return Vec::new();
-    }
-    if rx < 1e-9 || ry < 1e-9 {
-        return vec![p1];
     }
     let (sin_r, cos_r) = rot_deg.to_radians().sin_cos();
     let (dx, dy) = ((p0[0] - p1[0]) / 2.0, (p0[1] - p1[1]) / 2.0);
@@ -484,18 +499,34 @@ fn arc_points(
     } else if sweep && dtheta < 0.0 {
         dtheta += std::f64::consts::TAU;
     }
-    // About one sample per FLATTEN_MM-ish of arc, assuming a user unit is near a millimetre; the
-    // floor keeps small arcs smooth. (Callers with large scale changes still get >= 12 samples.)
-    let radius = rx.max(ry);
-    let n = ((dtheta.abs() * radius / 0.25).ceil() as usize).clamp(12, 720);
-    let mut out = Vec::with_capacity(n);
-    for k in 1..=n {
-        let t = theta1 + dtheta * k as f64 / n as f64;
-        let (ex, ey) = (rx * t.cos(), ry * t.sin());
-        out.push([cos_r * ex - sin_r * ey + cx, sin_r * ex + cos_r * ey + cy]);
-    }
+    // A quarter turn or less per curve keeps the error under 0.03% of the radius.
+    let n = (dtheta.abs() / std::f64::consts::FRAC_PI_2 - 1e-9)
+        .ceil()
+        .max(1.0);
+    let step = dtheta / n;
+    let k = 4.0 / 3.0 * (step / 4.0).tan();
+    let turn = |x: f64, y: f64| [cos_r * x - sin_r * y, sin_r * x + cos_r * y];
+    // The point at an angle, and how fast it moves there.
+    let at = |t: f64| {
+        let (p, v) = (
+            turn(rx * t.cos(), ry * t.sin()),
+            turn(-rx * t.sin(), ry * t.cos()),
+        );
+        ([p[0] + cx, p[1] + cy], v)
+    };
+    let mut out: Vec<[Pt; 3]> = (0..n as usize)
+        .map(|i| {
+            let (a, va) = at(theta1 + step * i as f64);
+            let (b, vb) = at(theta1 + step * (i + 1) as f64);
+            [
+                [a[0] + va[0] * k, a[1] + va[1] * k],
+                [b[0] - vb[0] * k, b[1] - vb[1] * k],
+                b,
+            ]
+        })
+        .collect();
     if let Some(last) = out.last_mut() {
-        *last = p1; // land exactly on the endpoint
+        last[2] = p1; // land exactly on the endpoint
     }
     out
 }
@@ -505,7 +536,17 @@ fn arc_points(
 #[derive(Clone, Debug)]
 struct Style {
     fill: Option<String>,
+    /// The id of the gradient that fills, if it has several colors (`fill` is then its first).
+    gradient: Option<String>,
     stroke: Option<String>,
+    /// How much of the fill and stroke colors show, and how much of both (`opacity`).
+    fill_alpha: f64,
+    stroke_alpha: f64,
+    opacity: f64,
+    font_size: f64,
+    bold: bool,
+    serif: bool,
+    anchor: Align,
     stroke_width: f64,
     /// `fill-rule`: nonzero (the default) or even-odd.
     nonzero: bool,
@@ -519,13 +560,102 @@ impl Default for Style {
         // SVG defaults: black fill, no stroke, 1 unit wide, nonzero rule, solid.
         Style {
             fill: Some("#000000".into()),
+            gradient: None,
             stroke: None,
+            fill_alpha: 1.0,
+            stroke_alpha: 1.0,
+            opacity: 1.0,
+            font_size: 16.0,
+            bold: false,
+            serif: false,
+            anchor: Align::Left,
             stroke_width: 1.0,
             nonzero: true,
             dash: Vec::new(),
             dash_offset: 0.0,
         }
     }
+}
+
+/// Less of a color than this is as good as none.
+const MIN_ALPHA: f64 = 0.05;
+
+impl Style {
+    /// The thread color of the fill, if there is one to sew. Thread can't be see-through, so a
+    /// faint color becomes a paler one.
+    fn fill_color(&self, backdrop: u8) -> Option<String> {
+        faded(self.fill.as_ref()?, self.fill_alpha * self.opacity, backdrop)
+    }
+
+    fn stroke_color(&self, backdrop: u8) -> Option<String> {
+        faded(self.stroke.as_ref()?, self.stroke_alpha * self.opacity, backdrop)
+    }
+}
+
+/// `color` at `alpha` over a gray of level `backdrop`, or `None` if it would hardly show.
+fn faded(color: &str, alpha: f64, backdrop: u8) -> Option<String> {
+    if alpha < MIN_ALPHA {
+        return None;
+    }
+    let mix = channels(color).map(|v| {
+        (f64::from(v) * alpha + f64::from(backdrop) * (1.0 - alpha)).round() as u8
+    });
+    Some(hex(mix))
+}
+
+/// The channels of a `#rrggbb` string (black if it isn't one).
+fn channels(color: &str) -> [u8; 3] {
+    let v = u32::from_str_radix(color.trim_start_matches('#'), 16).unwrap_or(0);
+    [(v >> 16) as u8, (v >> 8) as u8, v as u8]
+}
+
+fn hex([r, g, b]: [u8; 3]) -> String {
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
+
+/// The alpha written into a color value: `#rgba`, `#rrggbbaa` or `rgba(...)`.
+fn color_alpha(v: &str) -> f64 {
+    let v = v.trim().to_ascii_lowercase();
+    if let Some(h) = v.strip_prefix('#') {
+        let part = |r: std::ops::Range<usize>, max: f64| {
+            h.get(r)
+                .and_then(|d| u8::from_str_radix(d, 16).ok())
+                .map_or(1.0, |a| f64::from(a) / max)
+        };
+        return match h.len() {
+            4 => part(3..4, 15.0),
+            8 => part(6..8, 255.0),
+            _ => 1.0,
+        };
+    }
+    let args = v
+        .strip_prefix("rgba(")
+        .or_else(|| v.strip_prefix("rgb("))
+        .and_then(|s| s.strip_suffix(')'));
+    args.and_then(|a| {
+        a.split([',', ' ', '/'])
+            .filter(|p| !p.is_empty())
+            .nth(3)
+            .map(ratio)
+    })
+    .unwrap_or(1.0)
+}
+
+/// A number from 0 to 1, or a percentage; 1 if it can't be read.
+fn ratio(v: &str) -> f64 {
+    let v = v.trim();
+    let n = match v.strip_suffix('%') {
+        Some(p) => p.trim().parse::<f64>().map(|p| p / 100.0),
+        None => v.parse(),
+    };
+    n.unwrap_or(1.0).clamp(0.0, 1.0)
+}
+
+/// The id in `url(#id)`.
+fn url_id(v: &str) -> Option<&str> {
+    let v = v.trim().strip_prefix("url(")?;
+    let v = &v[..v.find(')').unwrap_or(v.len())];
+    Some(v.trim().trim_matches(['"', '\'']).trim_start_matches('#'))
 }
 
 // ---- CSS ---------------------------------------------------------------------------------
@@ -754,15 +884,19 @@ fn parse_color(v: &str, doc: &Document, warnings: &mut Vec<String>) -> Option<St
     }
     if let Some(hex) = lower.strip_prefix('#') {
         return match hex.len() {
-            6 if hex.chars().all(|c| c.is_ascii_hexdigit()) => Some(lower),
-            3 if hex.chars().all(|c| c.is_ascii_hexdigit()) => {
+            6 | 8 if hex.chars().all(|c| c.is_ascii_hexdigit()) => Some(lower[..7].into()),
+            3 | 4 if hex.chars().all(|c| c.is_ascii_hexdigit()) => {
                 let c: Vec<char> = hex.chars().collect();
                 Some(format!("#{0}{0}{1}{1}{2}{2}", c[0], c[1], c[2]))
             }
             _ => None,
         };
     }
-    if let Some(args) = lower.strip_prefix("rgb(").and_then(|s| s.strip_suffix(')')) {
+    if let Some(args) = lower
+        .strip_prefix("rgb(")
+        .or_else(|| lower.strip_prefix("rgba("))
+        .and_then(|s| s.strip_suffix(')'))
+    {
         let parts: Vec<&str> = args
             .split([',', ' ', '/'])
             .filter(|p| !p.is_empty())
@@ -785,13 +919,8 @@ fn parse_color(v: &str, doc: &Document, warnings: &mut Vec<String>) -> Option<St
         }
         return None;
     }
-    if let Some(rest) = lower.strip_prefix("url(") {
+    if let Some(id) = url_id(v) {
         // A gradient or pattern: use the first stop's color, and say so.
-        let id = rest
-            .trim_end_matches(')')
-            .trim()
-            .trim_matches(['"', '\''])
-            .trim_start_matches('#');
         warnings.push(format!(
             "gradient or pattern '{id}' replaced by a flat color"
         ));
@@ -849,6 +978,39 @@ struct Ctx<'a, 'b> {
     warnings: Vec<String>,
     used_ids: HashMap<String, usize>,
     skipped: HashMap<String, usize>,
+    /// What the shapes being read are for.
+    purpose: Purpose,
+    /// The last group number given out.
+    groups: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    /// To be sewn.
+    Artwork,
+    /// The outline of a clip path: only geometry counts.
+    Clip,
+    /// A mask: light areas let the artwork show.
+    Mask,
+}
+
+impl Ctx<'_, '_> {
+    /// The gray that faint colors fade to: white fabric, or a mask's black.
+    fn backdrop(&self) -> u8 {
+        if self.purpose == Purpose::Mask { 0 } else { 255 }
+    }
+}
+
+fn object(geometry: Geometry, stitch: StitchSpec, color: String) -> Object {
+    Object {
+        id: None,
+        group: None,
+        pull_mm: None,
+        hidden: false,
+        geometry,
+        stitch,
+        color: ColorSpec::Hex(color),
+    }
 }
 
 impl Ctx<'_, '_> {
@@ -884,8 +1046,19 @@ pub fn import_into(
 ) -> Result<(usize, Vec<String>), Error> {
     let (w, h) = jef::Hoop::from(project.hoop).size_mm();
     let fit = Some([w * 0.9, h * 0.9]);
-    let imported = import(svg, &SvgOptions { fit_within: fit })?;
+    let mut imported = import(svg, &SvgOptions { fit_within: fit })?;
     let n = imported.objects.len();
+    // Keep the new groups apart from those already in the project.
+    let taken = project
+        .objects
+        .iter()
+        .filter_map(|o| o.group)
+        .chain(project.group_parents.iter().flat_map(|(a, b)| [*a, *b]))
+        .max()
+        .unwrap_or(0);
+    for g in imported.objects.iter_mut().filter_map(|o| o.group.as_mut()) {
+        *g += taken;
+    }
     project.objects.extend(imported.objects);
     Ok((n, imported.warnings))
 }
@@ -922,6 +1095,8 @@ pub fn import(svg: &str, options: &SvgOptions) -> Result<SvgImport, Error> {
         warnings: Vec::new(),
         used_ids: HashMap::new(),
         skipped: HashMap::new(),
+        purpose: Purpose::Artwork,
+        groups: 0,
     };
     if unmatched > 0 {
         cx.warnings.push(format!(
@@ -1012,11 +1187,49 @@ fn walk(cx: &mut Ctx, node: Node, parent_ctm: &Affine, parent_style: &Style, dep
         None => *parent_ctm,
     };
     let mut style = parent_style.clone();
-    if let Some(v) = cx.prop(&node, "fill") {
-        style.fill = parse_color(&v, cx.doc, &mut cx.warnings);
+    if cx.purpose != Purpose::Clip {
+        if let Some(v) = cx.prop(&node, "fill") {
+            style.gradient = url_id(&v)
+                .filter(|id| gradient_stops(cx, id).len() > 1)
+                .map(str::to_string);
+            style.fill = match &style.gradient {
+                Some(id) => gradient_stops(cx, id).first().map(|s| hex(s.1)),
+                None => parse_color(&v, cx.doc, &mut cx.warnings),
+            };
+            style.fill_alpha = color_alpha(&v);
+        }
+        if let Some(v) = cx.prop(&node, "stroke") {
+            style.stroke = parse_color(&v, cx.doc, &mut cx.warnings);
+            style.stroke_alpha = color_alpha(&v);
+        }
+        if let Some(v) = cx.prop(&node, "fill-opacity") {
+            style.fill_alpha = ratio(&v);
+        }
+        if let Some(v) = cx.prop(&node, "stroke-opacity") {
+            style.stroke_alpha = ratio(&v);
+        }
+        if let Some(v) = cx.prop(&node, "opacity") {
+            style.opacity *= ratio(&v);
+        }
     }
-    if let Some(v) = cx.prop(&node, "stroke") {
-        style.stroke = parse_color(&v, cx.doc, &mut cx.warnings);
+    if let Some(v) = cx.prop(&node, "font-size").and_then(|v| parse_length_user(&v)) {
+        style.font_size = v;
+    }
+    if let Some(v) = cx.prop(&node, "font-weight") {
+        style.bold = v.starts_with("bold") || v.parse::<f64>().is_ok_and(|w| w >= 600.0);
+    }
+    if let Some(v) = cx.prop(&node, "font-family") {
+        let v = v.to_ascii_lowercase().replace("sans-serif", "");
+        style.serif = ["serif", "times", "georgia", "garamond"]
+            .iter()
+            .any(|f| v.contains(f));
+    }
+    if let Some(v) = cx.prop(&node, "text-anchor") {
+        style.anchor = match v.as_str() {
+            "middle" => Align::Center,
+            "end" => Align::Right,
+            _ => Align::Left,
+        };
     }
     if let Some(v) = cx.prop(&node, "stroke-width") {
         style.stroke_width = parse_length_user(&v).unwrap_or(style.stroke_width);
@@ -1030,11 +1243,10 @@ fn walk(cx: &mut Ctx, node: Node, parent_ctm: &Affine, parent_style: &Style, dep
     if let Some(v) = cx.prop(&node, "stroke-dashoffset") {
         style.dash_offset = parse_length_user(&v).unwrap_or(0.0);
     }
-    for unsupported in ["clip-path", "mask", "filter"] {
-        if cx.prop(&node, unsupported).is_some_and(|v| v != "none") {
-            cx.warnings.push(format!("{unsupported} is ignored"));
-        }
+    if cx.prop(&node, "filter").is_some_and(|v| v != "none") {
+        cx.warnings.push("filter is ignored".into());
     }
+    let first = cx.objects.len();
 
     match tag {
         "svg" | "g" | "a" | "switch" => {
@@ -1065,11 +1277,585 @@ fn walk(cx: &mut Ctx, node: Node, parent_ctm: &Affine, parent_style: &Style, dep
         "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" => {
             shape(cx, node, tag, &ctm, &style)
         }
-        "text" | "image" | "foreignObject" | "tspan" => {
+        "text" => text(cx, node, &ctm, &style),
+        "image" | "foreignObject" => {
             *cx.skipped.entry(tag.to_string()).or_default() += 1;
         }
         _ => {}
     }
+
+    for (name, purpose) in [("clip-path", Purpose::Clip), ("mask", Purpose::Mask)] {
+        let Some(v) = cx.prop(&node, name).filter(|v| v != "none") else {
+            continue;
+        };
+        let Some(target) = url_id(&v).and_then(|id| cx.ids.get(id)).copied() else {
+            cx.warnings.push(format!("{name} '{v}' is ignored"));
+            continue;
+        };
+        if let Some(area) = clip_area(cx, target, &ctm, purpose, first, depth) {
+            let objects = cx.objects.split_off(first);
+            cx.objects
+                .extend(objects.into_iter().flat_map(|o| clipped(o, &area)));
+        }
+    }
+}
+
+/// The area (rings, even-odd, mm) that a `<clipPath>` or `<mask>` lets through. `first` is the
+/// index of the first object it applies to. `None` if it can't be worked out.
+fn clip_area(
+    cx: &mut Ctx,
+    node: Node,
+    ctm: &Affine,
+    purpose: Purpose,
+    first: usize,
+    depth: usize,
+) -> Option<Vec<Vec<Pt>>> {
+    let units = match purpose {
+        Purpose::Mask => "maskContentUnits",
+        _ => "clipPathUnits",
+    };
+    let mut base = if node.attribute(units) == Some("objectBoundingBox") {
+        let boxes: Vec<Vec<Pt>> = cx.objects[first..]
+            .iter()
+            .filter_map(|o| o.geometry.bounds())
+            .map(|(lo, hi)| vec![lo, hi])
+            .collect();
+        let (lo, hi) = knockout::bbox(&boxes)?;
+        Affine([hi[0] - lo[0], 0.0, 0.0, hi[1] - lo[1], lo[0], lo[1]])
+    } else {
+        *ctm
+    };
+    if let Some(t) = node.attribute("transform") {
+        base = base.then_after(&parse_transform(t));
+    }
+    // Read its shapes as if they were artwork, then take them away again.
+    let artwork = std::mem::take(&mut cx.objects);
+    let before = std::mem::replace(&mut cx.purpose, purpose);
+    for child in node.children() {
+        walk(cx, child, &base, &Style::default(), depth + 1);
+    }
+    cx.purpose = before;
+    let shapes = std::mem::replace(&mut cx.objects, artwork);
+    let mut area: Vec<Vec<Pt>> = Vec::new();
+    for o in shapes {
+        if !matches!(o.stitch, StitchSpec::Fill { .. }) {
+            continue;
+        }
+        let light = match (&o.color, purpose) {
+            (ColorSpec::Hex(c), Purpose::Mask) => {
+                let [r, g, b] = channels(c).map(f64::from);
+                0.2126 * r + 0.7152 * g + 0.0722 * b > 127.0
+            }
+            _ => true,
+        };
+        let rings: Vec<Vec<Pt>> = o.geometry.rings().into_iter().map(|r| r.0).collect();
+        area = match (light, area.is_empty()) {
+            (true, true) => rings,
+            (true, false) => knockout::combine(&area, &rings, Combine::Either),
+            (false, true) => area,
+            (false, false) => knockout::combine(&area, &rings, Combine::Without),
+        };
+    }
+    Some(area)
+}
+
+/// What is left of an object inside `area` (rings, even-odd).
+fn clipped(o: Object, area: &[Vec<Pt>]) -> Vec<Object> {
+    let whole = o.geometry.rings();
+    if matches!(o.stitch, StitchSpec::Fill { .. }) {
+        let rings: Vec<Vec<Pt>> = whole.into_iter().map(|r| r.0).collect();
+        // Untouched shapes stay as they are, so a rectangle remains a rectangle.
+        let cut = knockout::combine(&rings, area, Combine::Without);
+        if cut.is_empty() {
+            return vec![o];
+        }
+        let left = knockout::combine(&rings, area, Combine::Both);
+        return filled(left)
+            .map(|geometry| Object { geometry, ..o })
+            .into_iter()
+            .collect();
+    }
+    let inside = |p: Pt| {
+        let mut hit = false;
+        for r in area {
+            for (i, &b) in r.iter().enumerate() {
+                let a = r[(i + r.len() - 1) % r.len()];
+                if (a[1] > p[1]) != (b[1] > p[1])
+                    && p[0] < a[0] + (p[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1])
+                {
+                    hit = !hit;
+                }
+            }
+        }
+        hit
+    };
+    let mut out = Vec::new();
+    for (mut pts, closed) in whole {
+        if closed && let Some(&p) = pts.first() {
+            pts.push(p);
+        }
+        let pts = crate::generate::subdivide(&pts, 0.2);
+        if pts.iter().all(|&p| inside(p)) {
+            out.push(o.clone());
+            continue;
+        }
+        for run in pts.split(|&p| !inside(p)).filter(|r| r.len() > 1) {
+            out.push(Object {
+                id: None,
+                geometry: Geometry::Polyline {
+                    points: straightened(run),
+                    closed: false,
+                },
+                ..o.clone()
+            });
+        }
+    }
+    out
+}
+
+/// A line without the points that lie straight between their neighbours.
+fn straightened(pts: &[Pt]) -> Vec<Pt> {
+    let mut out: Vec<Pt> = Vec::new();
+    for &p in pts {
+        while let [.., a, b] = out[..] {
+            let (u, v) = ([b[0] - a[0], b[1] - a[1]], [p[0] - b[0], p[1] - b[1]]);
+            let cross = (u[0] * v[1] - u[1] * v[0]).abs();
+            if cross > 1e-6 * (1.0 + dist(a, b) * dist(b, p)) {
+                break;
+            }
+            out.pop();
+        }
+        out.push(p);
+    }
+    out
+}
+
+/// The shape that fills `rings` even-odd.
+fn filled(mut rings: Vec<Vec<Pt>>) -> Option<Geometry> {
+    match rings.len() {
+        0 => None,
+        1 => Some(Geometry::Polyline {
+            points: rings.remove(0),
+            closed: true,
+        }),
+        _ => Some(Geometry::Compound { rings }),
+    }
+}
+
+// ---- text --------------------------------------------------------------------------------
+
+/// A piece of text with its own position.
+struct TextRun {
+    at: Pt,
+    text: String,
+    style: Style,
+}
+
+/// Height of a capital letter as part of the font size, about the same in common fonts.
+const CAP_HEIGHT: f64 = 0.72;
+
+fn text(cx: &mut Ctx, node: Node, ctm: &Affine, style: &Style) {
+    let mut runs = Vec::new();
+    let start = [
+        first_number(&node, "x").unwrap_or(0.0),
+        first_number(&node, "y").unwrap_or(0.0),
+    ];
+    text_runs(cx, node, style, start, &mut runs);
+    let mut name = node.attribute("id").map(str::to_string);
+    for run in runs {
+        let text = run.text.trim().to_string();
+        let (color, stitch) = match (
+            run.style.fill_color(cx.backdrop()),
+            run.style.stroke_color(cx.backdrop()),
+        ) {
+            (Some(c), _) => (c, crate_default_fill()),
+            (None, Some(c)) => (c, stroke_stitch(0.0)),
+            _ => continue,
+        };
+        if text.is_empty() {
+            continue;
+        }
+        let m = ctm.0;
+        let height = run.style.font_size * CAP_HEIGHT;
+        let font = match (run.style.serif, run.style.bold) {
+            (true, _) => Font::SerifBold,
+            (false, true) => Font::SansBold,
+            (false, false) => Font::Sans,
+        };
+        let make = |at: Pt, height_mm: f64, angle_deg: f64| Geometry::Text {
+            text: text.clone(),
+            x: at[0],
+            y: at[1],
+            height_mm,
+            font,
+            align: run.style.anchor,
+            letter_spacing_mm: 0.0,
+            angle_deg,
+            kerning: true,
+            mirror: false,
+            font_file: None,
+            path: Vec::new(),
+        };
+        // Turned and scaled text stays text; stretched or mirrored text becomes a shape.
+        let scale = ctm.scale();
+        let similar = (m[0] - m[3]).abs() + (m[1] + m[2]).abs() < 1e-3 * scale;
+        let geometry = if similar {
+            make(
+                ctm.apply(run.at),
+                height * scale,
+                m[1].atan2(m[0]).to_degrees(),
+            )
+        } else {
+            let rings = make(run.at, height, 0.0)
+                .rings()
+                .into_iter()
+                .map(|(r, _)| r.into_iter().map(|p| ctm.apply(p)).collect())
+                .collect();
+            match filled(rings) {
+                Some(g) => g,
+                None => continue,
+            }
+        };
+        cx.warnings.push(
+            "text is set in a built-in font; pick your own in the inspector, or convert it to outlines before importing"
+                .into(),
+        );
+        let mut o = object(geometry, stitch, color);
+        o.id = name.take();
+        cx.objects.push(o);
+    }
+}
+
+/// The text in a `<text>` or `<tspan>`. A span that says where it goes starts a new run; any
+/// other continues the run before it (in that run's style).
+fn text_runs(cx: &mut Ctx, node: Node, style: &Style, at: Pt, out: &mut Vec<TextRun>) {
+    let mut new_run = true;
+    let mut pos = at;
+    for child in node.children() {
+        if child.is_text() {
+            let words: Vec<&str> = child.text().unwrap_or("").split_whitespace().collect();
+            let raw = child.text().unwrap_or("");
+            let mut t = words.join(" ");
+            if raw.ends_with(char::is_whitespace) {
+                t.push(' ');
+            }
+            if words.is_empty() && (new_run || out.is_empty()) {
+                continue;
+            }
+            match out.last_mut().filter(|_| !new_run) {
+                Some(run) => {
+                    if raw.starts_with(char::is_whitespace) && !run.text.ends_with(' ') {
+                        run.text.push(' ');
+                    }
+                    run.text.push_str(&t);
+                }
+                None => out.push(TextRun {
+                    at: pos,
+                    text: t,
+                    style: style.clone(),
+                }),
+            }
+            new_run = false;
+        } else if child.has_tag_name("tspan") || child.has_tag_name("a") {
+            let (x, y) = (first_number(&child, "x"), first_number(&child, "y"));
+            let dy = child
+                .attribute("dy")
+                .and_then(|v| match v.trim().strip_suffix("em") {
+                    Some(v) => v.parse::<f64>().ok().map(|v| v * style.font_size),
+                    None => parse_length_user(v),
+                });
+            let mut inner = style.clone();
+            if let Some(v) = cx.prop(&child, "fill") {
+                inner.gradient = None;
+                inner.fill = parse_color(&v, cx.doc, &mut cx.warnings);
+            }
+            if let Some(v) = cx
+                .prop(&child, "font-size")
+                .and_then(|v| parse_length_user(&v))
+            {
+                inner.font_size = v;
+            }
+            if let Some(v) = cx.prop(&child, "font-weight") {
+                inner.bold = v.starts_with("bold") || v.parse::<f64>().is_ok_and(|w| w >= 600.0);
+            }
+            let placed = x.is_some() || y.is_some();
+            if placed {
+                pos = [x.unwrap_or(pos[0]), y.unwrap_or(pos[1])];
+            }
+            pos[1] += if placed { dy.unwrap_or(0.0) } else { 0.0 };
+            if placed || new_run || out.is_empty() {
+                text_runs(cx, child, &inner, pos, out);
+            } else {
+                let mut more = Vec::new();
+                text_runs(cx, child, &inner, pos, &mut more);
+                for m in more {
+                    match out.last_mut() {
+                        Some(run) if m.at == pos => run.text.push_str(&m.text),
+                        _ => out.push(m),
+                    }
+                }
+            }
+            new_run = false;
+        } else if child.is_element() {
+            *cx.skipped
+                .entry(child.tag_name().name().to_string())
+                .or_default() += 1;
+        }
+    }
+}
+
+/// The first number of an attribute that may hold a list.
+fn first_number(node: &Node, name: &str) -> Option<f64> {
+    Numbers::new(node.attribute(name)?).next()
+}
+
+// ---- gradients ---------------------------------------------------------------------------
+
+/// The gradient with this id and those it takes its settings from.
+fn gradient_chain<'a, 'b>(cx: &Ctx<'a, 'b>, id: &str) -> Vec<Node<'a, 'b>> {
+    let mut out: Vec<Node> = Vec::new();
+    let mut next = cx.ids.get(id).copied();
+    while let Some(n) = next {
+        if !matches!(n.tag_name().name(), "linearGradient" | "radialGradient") || out.len() > 8 {
+            break;
+        }
+        out.push(n);
+        next = n
+            .attribute(("http://www.w3.org/1999/xlink", "href"))
+            .or_else(|| n.attribute("href"))
+            .and_then(|h| cx.ids.get(h.trim_start_matches('#')).copied());
+    }
+    out
+}
+
+/// Where a gradient has which color, in order of position.
+fn gradient_stops(cx: &Ctx, id: &str) -> Vec<(f64, [u8; 3])> {
+    let mut out: Vec<(f64, [u8; 3])> = Vec::new();
+    for g in gradient_chain(cx, id) {
+        for s in g.children().filter(|n| n.has_tag_name("stop")) {
+            let at = s.attribute("offset").map_or(0.0, ratio);
+            let at = out.last().map_or(at, |l| at.max(l.0));
+            let color = cx
+                .prop(&s, "stop-color")
+                .unwrap_or_else(|| "#000000".into());
+            let alpha = cx.prop(&s, "stop-opacity").map_or(1.0, |v| ratio(&v));
+            let Some(c) = parse_color(&color, cx.doc, &mut Vec::new()) else {
+                continue;
+            };
+            let alpha = (alpha * color_alpha(&color)).max(MIN_ALPHA);
+            out.push((
+                at,
+                faded(&c, alpha, cx.backdrop()).map_or([255; 3], |c| channels(&c)),
+            ));
+        }
+        if !out.is_empty() {
+            break;
+        }
+    }
+    out
+}
+
+/// Row spacing of a solid fill, and the widest used where a color has faded out. Halfway the two
+/// average 0.8 mm each, which together is solid again.
+const SOLID_MM: f64 = 0.4;
+const FAINT_MM: f64 = 1.2;
+/// Blends narrower than this are sewn as one color.
+const MIN_BLEND_MM: f64 = 3.0;
+
+/// Fill `rings` (mm) with gradient `id`. Along a linear gradient each color's rows thin out while
+/// the next one's close up; a radial one becomes rings of plain color. `user_box` is the shape's
+/// box before `ctm`.
+fn gradient_fill(
+    cx: &Ctx,
+    id: &str,
+    rings: &[Vec<Pt>],
+    user_box: (Pt, Pt),
+    ctm: &Affine,
+    alpha: f64,
+) -> Vec<Object> {
+    let chain = gradient_chain(cx, id);
+    let attr = |name: &str| chain.iter().find_map(|g| g.attribute(name));
+    let number = |name: &str, default: f64| {
+        attr(name).map_or(default, |v| match v.trim().strip_suffix('%') {
+            Some(p) => p.parse().map_or(default, |p: f64| p / 100.0),
+            None => parse_length_user(v).unwrap_or(default),
+        })
+    };
+    let backdrop = cx.backdrop();
+    let stops: Vec<(f64, [u8; 3])> = gradient_stops(cx, id)
+        .into_iter()
+        .map(|(at, c)| (at, faded(&hex(c), alpha, backdrop).map_or(c, |c| channels(&c))))
+        .collect();
+    let Some((&(_, first), &(_, last))) = stops.first().zip(stops.last()) else {
+        return Vec::new();
+    };
+    // From the gradient's own coordinates to mm.
+    let mut m = *ctm;
+    if attr("gradientUnits") != Some("userSpaceOnUse") {
+        let (lo, hi) = user_box;
+        m = m.then_after(&Affine([
+            hi[0] - lo[0],
+            0.0,
+            0.0,
+            hi[1] - lo[1],
+            lo[0],
+            lo[1],
+        ]));
+    }
+    if let Some(t) = attr("gradientTransform") {
+        m = m.then_after(&parse_transform(t));
+    }
+    let Some((lo, hi)) = knockout::bbox(rings) else {
+        return Vec::new();
+    };
+    let mid = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
+    let reach = dist(lo, hi) + 1.0;
+    let mut out = Vec::new();
+    let piece = |clip: &[Vec<Pt>]| knockout::combine(rings, clip, Combine::Both);
+
+    if chain.first().is_some_and(|g| g.has_tag_name("radialGradient")) {
+        let (cx0, cy0, r) = (number("cx", 0.5), number("cy", 0.5), number("r", 0.5));
+        let oval = |t: f64| -> Vec<Pt> {
+            (0..72)
+                .map(|k| {
+                    let a = f64::from(k) / 72.0 * std::f64::consts::TAU;
+                    m.apply([cx0 + r * t * a.cos(), cy0 + r * t * a.sin()])
+                })
+                .collect()
+        };
+        let color_at = |t: f64| {
+            let k = stops.iter().position(|s| s.0 >= t);
+            match k {
+                None => last,
+                Some(0) => first,
+                Some(k) => {
+                    let ((a, ca), (b, cb)) = (stops[k - 1], stops[k]);
+                    blend(ca, cb, (t - a) / (b - a).max(1e-9))
+                }
+            }
+        };
+        let bands = ((r * m.scale() / MIN_BLEND_MM).round() as usize).clamp(2, 8);
+        // Join neighbouring bands that would use the same thread.
+        let mut plan: Vec<(f64, [u8; 3])> = Vec::new();
+        for k in 0..bands {
+            let t = |k: usize| k as f64 / bands as f64;
+            let c = color_at((t(k) + t(k + 1)) / 2.0);
+            match plan.last_mut() {
+                Some(p) if jef::palette::nearest(p.1) == jef::palette::nearest(c) => p.0 = t(k + 1),
+                _ => plan.push((t(k + 1), c)),
+            }
+        }
+        let outermost = plan.len() - 1;
+        for (k, &(to, c)) in plan.iter().enumerate() {
+            let mut clip = Vec::new();
+            if k == outermost {
+                clip.push(quad(mid, [0.0, 1.0], -2.0 * reach, 2.0 * reach, 2.0 * reach));
+            } else {
+                clip.push(oval(to));
+            }
+            if k > 0 {
+                clip.push(oval(plan[k - 1].0));
+            }
+            if let Some(g) = filled(piece(&clip)) {
+                out.push(object(g, crate_default_fill(), hex(c)));
+            }
+        }
+        return out;
+    }
+
+    let (a, b) = (
+        [number("x1", 0.0), number("y1", 0.0)],
+        [number("x2", 1.0), number("y2", 0.0)],
+    );
+    let (p1, p2) = (m.apply(a), m.apply(b));
+    // Lines of equal color run across the gradient, also after a lopsided scale.
+    let across = m.apply([a[0] - (b[1] - a[1]), a[1] + (b[0] - a[0])]);
+    let u = [across[0] - p1[0], across[1] - p1[1]];
+    let len = u[0].hypot(u[1]).max(1e-12);
+    let mut n = [u[1] / len, -u[0] / len];
+    let mut span = (p2[0] - p1[0]) * n[0] + (p2[1] - p1[1]) * n[1];
+    if span < 0.0 {
+        n = [-n[0], -n[1]];
+        span = -span;
+    }
+    if span < 1e-6 {
+        return filled(rings.to_vec())
+            .map(|g| object(g, crate_default_fill(), hex(last)))
+            .into_iter()
+            .collect();
+    }
+    let along = |p: Pt| ((p[0] - p1[0]) * n[0] + (p[1] - p1[1]) * n[1]) / span;
+    // Plain color before the first stop and after the last, a blend between each two.
+    let far = 2.0 * reach / span + along(mid).abs() + 1.0;
+    let mut parts = vec![(-far, stops[0].0, first, first)];
+    parts.extend(stops.windows(2).map(|w| (w[0].0, w[1].0, w[0].1, w[1].1)));
+    parts.push((stops[stops.len() - 1].0, far, last, last));
+    for (from, to, ca, cb) in parts {
+        if (to - from) * span < 0.05 {
+            continue;
+        }
+        let clip = quad(
+            [
+                mid[0] - (along(mid) * span) * n[0],
+                mid[1] - (along(mid) * span) * n[1],
+            ],
+            n,
+            from * span,
+            to * span,
+            2.0 * reach,
+        );
+        let left = piece(&[clip]);
+        let ts = || left.iter().flatten().map(|&p| along(p));
+        let (t0, t1) = (
+            ts().fold(f64::INFINITY, f64::min),
+            ts().fold(f64::NEG_INFINITY, f64::max),
+        );
+        let Some(g) = filled(left.clone()) else {
+            continue;
+        };
+        let plain = jef::palette::nearest(ca) == jef::palette::nearest(cb);
+        if plain || (t1 - t0) * span < MIN_BLEND_MM {
+            let mid = ((t0 + t1) / 2.0 - from) / (to - from);
+            let c = if plain { ca } else { blend(ca, cb, mid) };
+            out.push(object(g, crate_default_fill(), hex(c)));
+            continue;
+        }
+        // How much of the second color there is at the two ends of this piece.
+        let share = |t: f64| ((t - from) / (to - from)).clamp(0.0, 1.0);
+        let spacing = |part: f64| (SOLID_MM / part.max(1e-6)).min(FAINT_MM);
+        for (c, at) in [
+            (ca, [1.0 - share(t0), 1.0 - share(t1)]),
+            (cb, [share(t0), share(t1)]),
+        ] {
+            let mut stitch = crate_default_fill();
+            if let StitchSpec::Fill {
+                density_mm,
+                density_end_mm,
+                angle_deg,
+                ..
+            } = &mut stitch
+            {
+                *density_mm = spacing(at[0]);
+                *density_end_mm = Some(spacing(at[1]));
+                // Rows lie across the gradient, the first at its start.
+                *angle_deg = (-n[0]).atan2(n[1]).to_degrees();
+            }
+            out.push(object(g.clone(), stitch, hex(c)));
+        }
+    }
+    out
+}
+
+fn blend(a: [u8; 3], b: [u8; 3], t: f64) -> [u8; 3] {
+    let mix = |i: usize| (f64::from(a[i]) * (1.0 - t) + f64::from(b[i]) * t).round() as u8;
+    [mix(0), mix(1), mix(2)]
+}
+
+/// A band across direction `n`: from `from` to `to` along it as measured at `o`, and `half` to
+/// each side.
+fn quad(o: Pt, n: Pt, from: f64, to: f64, half: f64) -> Vec<Pt> {
+    let at = |d: f64, s: f64| [o[0] + n[0] * d - n[1] * s, o[1] + n[1] * d + n[0] * s];
+    vec![at(from, -half), at(to, -half), at(to, half), at(from, half)]
 }
 
 /// `stroke-dasharray` as an even number of non-negative lengths (an odd list is repeated), or
@@ -1254,7 +2040,8 @@ fn shape(cx: &mut Ctx, node: Node, tag: &str, ctm: &Affine, style: &Style) {
     });
 
     // Axis-aligned rectangles and circles stay as editable rects/ellipses.
-    if style.fill.is_some() && ctm.is_axis_aligned() && ctm.0[0] > 0.0 && ctm.0[3] > 0.0 {
+    let fill = style.fill_color(cx.backdrop());
+    if fill.is_some() && style.gradient.is_none() && ctm.is_axis_aligned() && ctm.0[0] > 0.0 && ctm.0[3] > 0.0 {
         let simple = match tag {
             "rect" if node.attribute("rx").is_none() && node.attribute("ry").is_none() => {
                 let (x, y, w, h) = (
@@ -1293,13 +2080,9 @@ fn shape(cx: &mut Ctx, node: Node, tag: &str, ctm: &Affine, style: &Style) {
             _ => None,
         };
         if let Some(geometry) = simple {
-            cx.objects.push(Object {
-                id: first_id.take(),
-                group: None,
-                geometry,
-                stitch: crate_default_fill(),
-                color: ColorSpec::Hex(style.fill.clone().unwrap()),
-            });
+            let mut o = object(geometry, crate_default_fill(), fill.unwrap_or_default());
+            o.id = first_id.take();
+            cx.objects.push(o);
             stroke_simple(cx, &node, tag, ctm, style);
             return;
         }
@@ -1317,73 +2100,109 @@ fn shape(cx: &mut Ctx, node: Node, tag: &str, ctm: &Affine, style: &Style) {
     if subs.is_empty() {
         return;
     }
-    if let Some(color) = &style.fill {
+    if let Some(color) = fill {
         // Fill closes every subpath; shapes under 3 points or with no area can't be filled.
-        let mut rings: Vec<Vec<Pt>> = subs
+        let areas: Vec<&Sub> = subs
             .iter()
             .filter(|s| s.pts.len() >= 3 && area(&s.pts).abs() > 0.01)
-            .map(|s| s.pts.clone())
             .collect();
+        let mut rings: Vec<Vec<Pt>> = areas.iter().map(|s| s.pts.clone()).collect();
+        let mut as_drawn = true;
         if style.nonzero && rings.len() > 1 {
             // Overlapping subpaths with the same winding merge; opposite winding cuts holes.
-            rings = crate::knockout::union_nonzero(&rings);
+            let merged = knockout::union_nonzero(&rings);
+            let sizes = |r: &[Vec<Pt>]| {
+                let mut a: Vec<f64> = r.iter().map(|r| area(r).abs()).collect();
+                a.sort_by(f64::total_cmp);
+                a
+            };
+            let (a, b) = (sizes(&rings), sizes(&merged));
+            as_drawn = a.len() == b.len()
+                && a.iter().zip(&b).all(|(a, b)| (a - b).abs() < 0.01 * a + 0.01);
+            rings = merged;
         }
-        let geometry = match rings.len() {
-            0 => None,
-            1 => Some(Geometry::Polyline {
-                points: rings[0].clone(),
-                closed: true,
-            }),
-            _ => Some(Geometry::Compound { rings }),
-        };
-        if let Some(geometry) = geometry {
-            cx.objects.push(Object {
-                id: first_id.take(),
-                group: None,
-                geometry,
-                stitch: crate_default_fill(),
-                color: ColorSpec::Hex(color.clone()),
-            });
-        }
-    }
-    if let Some(color) = &style.stroke {
-        let width_mm = style.stroke_width * ctm.scale();
-        let (dash, offset) = dash_mm(style, ctm);
-        for s in &subs {
-            for (points, closed) in dashed(&s.pts, s.closed, &dash, offset) {
-                cx.objects.push(Object {
-                    id: None,
-                    group: None,
-                    geometry: Geometry::Polyline { points, closed },
-                    stitch: stroke_stitch(width_mm),
-                    color: ColorSpec::Hex(color.clone()),
-                });
+        let gradient = style
+            .gradient
+            .as_ref()
+            .filter(|_| cx.purpose == Purpose::Artwork);
+        let mut made = Vec::new();
+        if let Some(id) = gradient {
+            let user: Vec<Vec<Pt>> = flatten_path(&d, &Affine::IDENTITY, &mut Vec::new())
+                .into_iter()
+                .map(|s| s.pts)
+                .collect();
+            if let Some(user_box) = knockout::bbox(&user) {
+                let alpha = style.fill_alpha * style.opacity;
+                made = gradient_fill(cx, id, &rings, user_box, ctm, alpha);
             }
+            if made.len() > 1 {
+                cx.groups += 1;
+                for o in &mut made {
+                    o.group = Some(cx.groups);
+                }
+            }
+            cx.warnings
+                .push("gradients are approximated with a few threads".into());
+        } else {
+            // Keep curves as curves, unless merging has changed the outlines.
+            let geometry = if as_drawn && areas.iter().any(|s| s.curved) {
+                Some(Geometry::Curve {
+                    paths: areas
+                        .iter()
+                        .map(|s| CurvePath {
+                            nodes: s.nodes.clone(),
+                            closed: true,
+                        })
+                        .collect(),
+                })
+            } else {
+                filled(rings)
+            };
+            made.extend(geometry.map(|g| object(g, crate_default_fill(), color)));
         }
+        if let Some(o) = made.first_mut() {
+            o.id = first_id.take();
+        }
+        cx.objects.extend(made);
     }
+    push_strokes(cx, &subs, ctm, style);
 }
 
 /// The stroke of a rect/circle that was imported as a simple filled shape.
 fn stroke_simple(cx: &mut Ctx, node: &Node, tag: &str, ctm: &Affine, style: &Style) {
-    let Some(color) = &style.stroke else { return };
+    if style.stroke.is_none() {
+        return;
+    }
     let Some(d) = shape_path_data(node, tag) else {
         return;
     };
-    let width_mm = style.stroke_width * ctm.scale();
-    let (dash, offset) = dash_mm(style, ctm);
-    for s in flatten_path(&d, ctm, &mut cx.warnings)
+    let subs: Vec<Sub> = flatten_path(&d, ctm, &mut cx.warnings)
         .into_iter()
         .map(clean)
         .filter(|s| s.pts.len() >= 2)
-    {
+        .collect();
+    push_strokes(cx, &subs, ctm, style);
+}
+
+fn push_strokes(cx: &mut Ctx, subs: &[Sub], ctm: &Affine, style: &Style) {
+    let Some(color) = style.stroke_color(cx.backdrop()) else {
+        return;
+    };
+    let stitch = stroke_stitch(style.stroke_width * ctm.scale());
+    let (dash, offset) = dash_mm(style, ctm);
+    for s in subs {
+        if s.curved && dash.is_empty() {
+            let path = CurvePath {
+                nodes: s.nodes.clone(),
+                closed: s.closed,
+            };
+            let g = Geometry::Curve { paths: vec![path] };
+            cx.objects.push(object(g, stitch.clone(), color.clone()));
+            continue;
+        }
         for (points, closed) in dashed(&s.pts, s.closed, &dash, offset) {
-            cx.objects.push(Object {
-                id: None,
-                group: None,
-                geometry: Geometry::Polyline { points, closed },
-                stitch: stroke_stitch(width_mm),
-                color: ColorSpec::Hex(color.clone()),
-            });
+            let g = Geometry::Polyline { points, closed };
+            cx.objects.push(object(g, stitch.clone(), color.clone()));
         }
     }
 }
@@ -1410,6 +2229,9 @@ fn stroke_stitch(width_mm: f64) -> StitchSpec {
         StitchSpec::Running {
         length_mm: 2.5,
         centerline: false,
+        style: Default::default(),
+        motif: Default::default(),
+        motif_mm: 5.0,
     }
     }
 }
@@ -1425,9 +2247,14 @@ fn crate_default_fill() -> StitchSpec {
         border_mm: 0.0,
         border_density_mm: None,
         border_underlay: false,
+        border_color: None,
         style: Default::default(),
         angle_end_deg: None,
         stagger: Default::default(),
+        density_end_mm: None,
+        inset_mm: 0.0,
+        motif: Default::default(),
+        motif_mm: 5.0,
     }
 }
 
@@ -1438,6 +2265,21 @@ fn clean(mut s: Sub) -> Sub {
         s.pts.pop();
         s.closed = true;
     }
+    // The same for the nodes, keeping the handles of both copies.
+    let mut nodes: Vec<CurveNode> = Vec::with_capacity(s.nodes.len());
+    for n in s.nodes {
+        match nodes.last_mut() {
+            Some(l) if dist(l.at, n.at) < 1e-6 && l.handle_out.is_none() => {
+                l.handle_out = n.handle_out
+            }
+            _ => nodes.push(n),
+        }
+    }
+    if s.closed && nodes.len() > 2 && dist(nodes[0].at, nodes[nodes.len() - 1].at) < 1e-6 {
+        let last = nodes.pop();
+        nodes[0].handle_in = last.and_then(|l| l.handle_in);
+    }
+    s.nodes = nodes;
     s
 }
 
@@ -1459,6 +2301,7 @@ fn map_points(g: &mut Geometry, f: impl Fn(Pt) -> Pt + Copy) {
     match g {
         Geometry::Polyline { points, .. } => points.iter_mut().for_each(|p| *p = f(*p)),
         Geometry::Compound { rings } => rings.iter_mut().flatten().for_each(|p| *p = f(*p)),
+        Geometry::Curve { .. } => g.map_curve_points(f),
         Geometry::Rails { left, right } => {
             left.iter_mut().chain(right.iter_mut()).for_each(|p| *p = f(*p))
         }
@@ -1476,7 +2319,21 @@ fn map_points(g: &mut Geometry, f: impl Fn(Pt) -> Pt + Copy) {
             let e = f([*cx + *rx, *cy + *ry]);
             (*cx, *cy, *rx, *ry) = (c[0], c[1], e[0] - c[0], e[1] - c[1]);
         }
-        Geometry::Text { .. } => {}
+        Geometry::Text {
+            x,
+            y,
+            height_mm,
+            letter_spacing_mm,
+            path,
+            ..
+        } => {
+            let (o, e) = (f([*x, *y]), f([*x + 1.0, *y]));
+            let scale = dist(o, e);
+            [*x, *y] = o;
+            *height_mm *= scale;
+            *letter_spacing_mm *= scale;
+            path.iter_mut().for_each(|p| *p = f(*p));
+        }
     }
 }
 
@@ -1644,9 +2501,11 @@ mod tests {
         let r = import_ok(
             r##"<svg width="100mm" height="100mm" viewBox="0 0 100 100"><path d="M0 50 C0 0 100 0 100 50" fill="none" stroke="black"/></svg>"##,
         );
-        let Geometry::Polyline { points, closed } = &r.objects[0].geometry else {
+        let Geometry::Curve { paths } = &r.objects[0].geometry else {
             panic!()
         };
+        assert_eq!(paths[0].nodes.len(), 2, "kept as one editable curve");
+        let (points, closed) = r.objects[0].geometry.to_points();
         assert!(!closed);
         assert!(points.len() > 20, "{} points", points.len());
         // The curve's apex is at t=0.5: y = 50 - 37.5 = 12.5 (before centering).
@@ -1665,9 +2524,7 @@ mod tests {
         let r = import_ok(
             r##"<svg width="100mm" height="100mm" viewBox="0 0 100 100"><path d="M0 0 A10 10 0 0 1 20 0" fill="none" stroke="black"/></svg>"##,
         );
-        let Geometry::Polyline { points, .. } = &r.objects[0].geometry else {
-            panic!()
-        };
+        let (points, _) = r.objects[0].geometry.to_points();
         let (lo_x, hi_x) = points
             .iter()
             .fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p[0]), b.max(p[0])));
@@ -1684,9 +2541,9 @@ mod tests {
         let center = [(lo_x + hi_x) / 2.0, hi_y];
         for p in points {
             assert!(
-                near(dist(*p, center), 10.0, 0.02),
+                near(dist(p, center), 10.0, 0.02),
                 "{p:?} is {} from the center",
-                dist(*p, center)
+                dist(p, center)
             );
         }
     }
@@ -1697,9 +2554,7 @@ mod tests {
         let r = import_ok(
             r##"<svg width="100mm" height="100mm" viewBox="0 0 100 100"><path d="M10 10a1 1 0 00.5.5L20 20" fill="none" stroke="black"/></svg>"##,
         );
-        let Geometry::Polyline { points, .. } = &r.objects[0].geometry else {
-            panic!()
-        };
+        let (points, _) = r.objects[0].geometry.to_points();
         assert!(points.len() > 3);
     }
 
@@ -1834,11 +2689,12 @@ mod tests {
             <line x1="0" y1="0" x2="30" y2="0" stroke="black"/></svg>"##,
         );
         assert_eq!(r.objects.len(), 4);
-        // The rounded rect is a polygon with many more than 4 points.
-        let Geometry::Polyline { points, .. } = &r.objects[0].geometry else {
+        // The rounded rect is a curve with a node at each end of its four corners.
+        let Geometry::Curve { paths } = &r.objects[0].geometry else {
             panic!("{:?}", r.objects[0].geometry)
         };
-        assert!(points.len() > 20);
+        assert_eq!(paths[0].nodes.len(), 8);
+        assert!(r.objects[0].geometry.to_points().0.len() > 20);
     }
 
     #[test]
@@ -1869,7 +2725,7 @@ mod tests {
         let r = import_ok(
             r##"<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="100mm" height="100mm" viewBox="0 0 100 100">
             <defs><rect id="box" width="10" height="10"/></defs>
-            <use xlink:href="#box" x="5" y="5" fill="red"/><use href="#box" x="30"/><text>hi</text><image width="5" height="5"/></svg>"##,
+            <use xlink:href="#box" x="5" y="5" fill="red"/><use href="#box" x="30"/><image width="5" height="5"/></svg>"##,
         );
         assert_eq!(r.objects.len(), 2);
         let (Geometry::Rect { x: a, y: ay, .. }, Geometry::Rect { x: b, .. }) =
@@ -1878,7 +2734,6 @@ mod tests {
             panic!()
         };
         assert!(near(b - a, 25.0, 1e-9) && near(*ay, a - 0.0 + (*ay - *a), 1e-9));
-        assert!(r.warnings.iter().any(|w| w.contains("text")));
         assert!(r.warnings.iter().any(|w| w.contains("image")));
     }
 
@@ -2050,5 +2905,144 @@ mod tests {
             r##"{HEAD}<rect x="10" y="10" width="20" height="20" fill="none" stroke="#000000" stroke-width="0.5" stroke-dasharray="10 10"/></svg>"##
         ));
         assert_eq!(sq.objects.len(), 4, "80 mm perimeter, 10 on / 10 off");
+    }
+
+    fn size(o: &Object) -> Pt {
+        let (lo, hi) = o.geometry.bounds().unwrap();
+        [hi[0] - lo[0], hi[1] - lo[1]]
+    }
+
+    fn doc(body: &str) -> SvgImport {
+        import_ok(&format!(
+            r#"<svg width="100mm" height="100mm" viewBox="0 0 100 100">{body}</svg>"#
+        ))
+    }
+
+    #[test]
+    fn text_stays_text_and_keeps_its_size_and_place() {
+        let r = doc(
+            r##"<rect width="100" height="100" fill="none" stroke="black"/>
+            <text x="50" y="40" font-size="20" text-anchor="middle" font-weight="bold" fill="red">Hi
+              <tspan>there</tspan><tspan x="20" y="80" font-size="10">Low</tspan></text>"##,
+        );
+        let texts: Vec<_> = r
+            .objects
+            .iter()
+            .filter_map(|o| match &o.geometry {
+                Geometry::Text {
+                    text,
+                    x,
+                    y,
+                    height_mm,
+                    align,
+                    font,
+                    ..
+                } => Some((text.as_str(), *x, *y, *height_mm, *align, *font)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts.len(), 2, "{texts:?}");
+        let (t, x, y, h, align, font) = texts[0];
+        assert_eq!((t, align, font), ("Hi there", Align::Center, Font::SansBold));
+        assert!(near(x, 0.0, 1e-6) && near(y, -10.0, 1e-6), "{x} {y}");
+        assert!(near(h, 14.4, 0.01), "{h}");
+        let (t, x, y, h, ..) = texts[1];
+        assert_eq!(t, "Low");
+        assert!(near(x, -30.0, 1e-6) && near(y, 30.0, 1e-6) && near(h, 7.2, 0.01));
+        assert!(r.warnings.iter().any(|w| w.contains("font")));
+    }
+
+    #[test]
+    fn text_shrinks_with_the_artwork() {
+        let svg = r##"<svg width="200mm" height="200mm" viewBox="0 0 200 200"><rect width="200" height="200"/><text x="0" y="100" font-size="20">A</text></svg>"##;
+        let fit = SvgOptions {
+            fit_within: Some([100.0, 100.0]),
+        };
+        let r = import(svg, &fit).unwrap();
+        let Geometry::Text { height_mm, x, .. } = r.objects[1].geometry else {
+            panic!()
+        };
+        assert!(near(height_mm, 7.2, 0.01) && near(x, -50.0, 0.01));
+    }
+
+    #[test]
+    fn clip_paths_cut_fills_and_lines() {
+        let r = doc(
+            r##"<defs><clipPath id="c"><rect x="10" y="10" width="20" height="20"/></clipPath></defs>
+            <g clip-path="url(#c)"><rect width="100" height="100" fill="red"/>
+            <line x1="0" y1="20" x2="100" y2="20" stroke="blue"/>
+            <rect x="12" y="12" width="5" height="5" fill="green"/>
+            <rect x="50" y="50" width="5" height="5"/></g>"##,
+        );
+        assert_eq!(r.objects.len(), 3, "{:?}", r.objects);
+        let s = size(&r.objects[0]);
+        assert!(near(s[0], 20.0, 0.01) && near(s[1], 20.0, 0.01));
+        assert!(near(size(&r.objects[1])[0], 20.0, 0.5));
+        assert!(matches!(r.objects[2].geometry, Geometry::Rect { .. }));
+    }
+
+    #[test]
+    fn masks_show_what_is_under_white() {
+        let r = doc(
+            r##"<mask id="m"><rect width="100" height="100" fill="white"/>
+            <rect x="20" y="20" width="10" height="10" fill="black"/></mask>
+            <rect width="50" height="50" mask="url(#m)"/>"##,
+        );
+        let rings = r.objects[0].geometry.rings();
+        assert_eq!(rings.len(), 2, "the black square is a hole");
+    }
+
+    #[test]
+    fn opacity_fades_colors_and_hides_the_invisible() {
+        let r = doc(
+            r##"<g opacity="0.5"><rect width="9" height="9" fill="#000000"/></g>
+            <rect width="9" height="9" fill-opacity="0"/>
+            <rect width="9" height="9" fill="rgba(255,0,0,0.5)"/>"##,
+        );
+        assert_eq!(r.objects.len(), 2);
+        assert_eq!(color_of(&r, 0), "#808080");
+        assert_eq!(color_of(&r, 1), "#ff8080");
+    }
+
+    #[test]
+    fn a_linear_gradient_blends_two_threads_across_the_shape() {
+        let r = doc(
+            r##"<linearGradient id="g"><stop offset="0" stop-color="#ff0000"/><stop offset="100%" stop-color="#0000ff"/></linearGradient>
+            <rect width="40" height="20" fill="url(#g)"/>"##,
+        );
+        assert_eq!(r.objects.len(), 2);
+        assert!(r.objects[0].group.is_some() && r.objects[0].group == r.objects[1].group);
+        let p = crate::Project {
+            objects: r.objects,
+            ..crate::Project::from_json(r#"{"version":1,"hoop":"110x110","objects":[]}"#).unwrap()
+        };
+        let blocks = crate::generate::plan(&p).unwrap();
+        // Red is denser at the left, blue at the right.
+        let left = |b: &crate::generate::Block| {
+            let pts: Vec<Pt> = b.runs.iter().flat_map(|r| r.pts.clone()).collect();
+            pts.iter().filter(|p| p[0] < -5.0).count() as f64
+                / pts.iter().filter(|p| p[0] > 5.0).count() as f64
+        };
+        assert!(left(&blocks[0]) > 1.5, "{}", left(&blocks[0]));
+        assert!(left(&blocks[1]) < 0.67, "{}", left(&blocks[1]));
+    }
+
+    #[test]
+    fn a_radial_gradient_becomes_rings_that_cover_the_shape_once() {
+        let r = doc(
+            r##"<radialGradient id="g"><stop offset="0" stop-color="white"/><stop offset="1" stop-color="#0000ff"/></radialGradient>
+            <circle cx="50" cy="50" r="20" fill="url(#g)"/>"##,
+        );
+        assert!(r.objects.len() >= 3, "{}", r.objects.len());
+        let total: f64 = r
+            .objects
+            .iter()
+            .map(|o| {
+                let mut a: Vec<f64> = o.geometry.rings().iter().map(|r| area(&r.0).abs()).collect();
+                a.sort_by(f64::total_cmp);
+                a.pop().unwrap() - a.iter().sum::<f64>()
+            })
+            .sum();
+        assert!(near(total, std::f64::consts::PI * 400.0, 10.0), "{total}");
     }
 }

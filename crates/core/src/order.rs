@@ -34,50 +34,86 @@ fn center(it: &Item) -> Pt {
     })
 }
 
-/// A sewing order (a permutation of `0..items.len()`) with as few color changes as a greedy
-/// pass can manage, never reordering two objects whose areas (plus `margin` mm) could overlap.
-pub fn group_colors(items: &[Item], margin: f64) -> Vec<usize> {
-    let n = items.len();
-    // blocked_by[j]: how many earlier objects must be sewn before j; unlocks[i]: who i unblocks.
-    let mut blocked_by = vec![0usize; n];
-    let mut unlocks: Vec<Vec<usize>> = vec![Vec::new(); n];
-    for j in 0..n {
-        for i in 0..j {
-            if touches(&items[i], &items[j], margin) {
-                blocked_by[j] += 1;
-                unlocks[i].push(j);
+/// Hands out objects to sew one at a time, so the choice of the next can use where the needle
+/// really ended up. Two objects whose areas (plus a margin) could overlap are never reordered.
+pub struct Scheduler {
+    items: Vec<Item>,
+    /// Points on each object's outline, to measure real travel to it; empty uses box centers.
+    outlines: Vec<Vec<Pt>>,
+    blocked_by: Vec<usize>,
+    unlocks: Vec<Vec<usize>>,
+    ready: Vec<usize>,
+    color: Option<u8>,
+    at: Pt,
+}
+
+impl Scheduler {
+    /// `regroup` lets objects of one thread move together past other threads; without it the
+    /// thread sequence stays as listed and only neighbours of the same color are reordered.
+    pub fn new(items: Vec<Item>, outlines: Vec<Vec<Pt>>, margin: f64, regroup: bool) -> Self {
+        let n = items.len();
+        // blocked_by[j]: how many earlier objects must be sewn before j; unlocks[i]: who i unblocks.
+        let mut blocked_by = vec![0usize; n];
+        let mut unlocks: Vec<Vec<usize>> = vec![Vec::new(); n];
+        let mut block = vec![0usize; n];
+        for j in 1..n {
+            block[j] = block[j - 1] + usize::from(items[j].color != items[j - 1].color);
+        }
+        for j in 0..n {
+            for i in 0..j {
+                if (!regroup && block[i] != block[j]) || touches(&items[i], &items[j], margin) {
+                    blocked_by[j] += 1;
+                    unlocks[i].push(j);
+                }
             }
         }
+        let ready = (0..n).filter(|&j| blocked_by[j] == 0).collect();
+        Scheduler {
+            items,
+            outlines,
+            blocked_by,
+            unlocks,
+            ready,
+            color: None,
+            at: [0.0, 0.0],
+        }
     }
-    let mut ready: Vec<usize> = (0..n).filter(|&j| blocked_by[j] == 0).collect();
-    let mut order = Vec::with_capacity(n);
-    let mut color: Option<u8> = None;
-    let mut at: Pt = [0.0, 0.0];
-    while !ready.is_empty() {
+
+    fn cost(&self, j: usize, needle: Pt) -> f64 {
+        match self.outlines.get(j) {
+            Some(pts) => pts
+                .iter()
+                .map(|&p| dist2(p, needle))
+                .min_by(f64::total_cmp)
+                .unwrap_or(f64::INFINITY),
+            None => dist2(center(&self.items[j]), self.at),
+        }
+    }
+
+    /// The next object to sew, with the needle at `needle`.
+    pub fn next(&mut self, needle: Option<Pt>) -> Option<usize> {
+        let needle = needle.unwrap_or([0.0, 0.0]);
+        let items = &self.items;
+        let ready = &self.ready;
         // Stay on the current thread if anything ready uses it; otherwise switch to the thread
         // with the most ready objects (the earliest-listed one on a tie).
-        let pick_color = match color.filter(|c| ready.iter().any(|&j| items[j].color == *c)) {
+        let pick_color = match self
+            .color
+            .filter(|c| ready.iter().any(|&j| items[j].color == *c))
+        {
             Some(c) => c,
             None => {
-                let mut best: Option<(usize, usize, u8)> = None; // (count, -first index, color)
-                for &j in &ready {
-                    let c = items[j].color;
-                    let count = ready.iter().filter(|&&k| items[k].color == c).count();
-                    let first = ready
-                        .iter()
-                        .copied()
-                        .filter(|&k| items[k].color == c)
-                        .min()
-                        .unwrap();
-                    let better = match best {
-                        None => true,
-                        Some((bc, bf, _)) => count > bc || (count == bc && first < bf),
-                    };
-                    if better {
-                        best = Some((count, first, c));
-                    }
-                }
-                best.unwrap().2
+                let score = |c: u8| {
+                    let same = ready.iter().filter(|&&k| items[k].color == c);
+                    (
+                        same.clone().count(),
+                        std::cmp::Reverse(same.min().copied().unwrap_or(usize::MAX)),
+                    )
+                };
+                ready
+                    .iter()
+                    .map(|&j| items[j].color)
+                    .max_by_key(|&c| score(c))?
             }
         };
         // Among those, the one nearest to where the needle is now (the earliest on a tie).
@@ -85,26 +121,28 @@ pub fn group_colors(items: &[Item], margin: f64) -> Vec<usize> {
             .iter()
             .enumerate()
             .filter(|(_, j)| items[**j].color == pick_color)
-            .min_by(|a, b| {
-                let da = dist2(center(&items[*a.1]), at);
-                let db = dist2(center(&items[*b.1]), at);
-                da.total_cmp(&db).then(a.1.cmp(b.1))
-            })
-            .map(|(p, _)| p)
-            .unwrap();
-        let j = ready.swap_remove(pos);
-        color = Some(pick_color);
-        at = center(&items[j]);
-        order.push(j);
-        for &k in &unlocks[j] {
-            blocked_by[k] -= 1;
-            if blocked_by[k] == 0 {
-                ready.push(k);
+            .map(|(p, &j)| (p, j, self.cost(j, needle)))
+            .min_by(|a, b| a.2.total_cmp(&b.2).then(a.1.cmp(&b.1)))?
+            .0;
+        let j = self.ready.swap_remove(pos);
+        self.color = Some(pick_color);
+        self.at = center(&self.items[j]);
+        for k in std::mem::take(&mut self.unlocks[j]) {
+            self.blocked_by[k] -= 1;
+            if self.blocked_by[k] == 0 {
+                self.ready.push(k);
             }
         }
+        Some(j)
     }
-    debug_assert_eq!(order.len(), n);
-    order
+}
+
+/// A sewing order (a permutation of `0..items.len()`) with as few color changes as a greedy
+/// pass can manage, never reordering two objects whose areas (plus `margin` mm) could overlap.
+#[cfg(test)]
+pub fn group_colors(items: &[Item], margin: f64) -> Vec<usize> {
+    let mut s = Scheduler::new(items.to_vec(), Vec::new(), margin, true);
+    std::iter::from_fn(|| s.next(None)).collect()
 }
 
 fn dist2(a: Pt, b: Pt) -> f64 {

@@ -6,7 +6,7 @@ Guidance for AI coding agents working in this repo.
 
 `stitched-up` is a design tool for Janome embroidery machines: a graphics editor (colors,
 stitch types, text, SVG import, reference pictures) that compiles a JSON project file into a
-`.jef` file. It is a
+`.jef` file (or `.dst`/`.pes`). It is a
 Rust library, a CLI, and a native desktop editor built with egui/eframe. Tauri was ruled out
 by the owner.
 
@@ -17,20 +17,25 @@ crates/jef/    JEF reader/writer + Janome palette. No stitch logic, no serde.
 crates/core/   JSON model, single-file zip container (`store.rs`), picture-to-fills digitizing (`digitize.rs`), stitch generation, compile to jef::Design, SVG preview, text layout
                (`text.rs`, bundled DejaVu fonts in `assets/fonts/`), satin lettering
                (`skeleton.rs`: rasterize, thin, trace strokes, columns across them), thread-saving cuts of
-               fills under later fills (`knockout.rs`, uses the `i_overlay` crate).
-crates/cli/    `stitched-up build|inspect`.
+               fills under later fills (`knockout.rs`, uses the `i_overlay` crate), bean/chain/motif/
+               spiral stitches (`patterns.rs`), sewing order (`order.rs`), SVG import (`svg.rs`),
+               DST and PES writers (`formats.rs`, `pec_threads.rs`), the Giga Hoop's
+               two-file split (`giga.rs`), other brands' thread charts
+               (`threads.rs`).
+crates/cli/    `stitched-up build|threads|inspect|import-svg`.
 crates/app/    egui desktop editor (`stitched-up-app`). Modules: app (state, files, undo, frame
-               loop), canvas (drawing + mouse tools), panels (menus, inspector), edit (hit
+               loop), canvas (drawing + mouse tools), fonts (fonts installed on this computer), panels (menus, inspector), edit (hit
                testing, object defaults; pure), view (world<->screen math; pure), persist
                (recent files + autosave in the config dir; tests must point it at a scratch
-               dir, never the real one), refs (locked JEF/picture reference layers, drag-and-drop), tests.
+               dir, never the real one), refs (locked JEF/picture reference layers, drag-and-drop),
+               compiler (builds the preview, on a worker thread when slow), tests.
 docs/          project-format.md (every JSON field and default; update it with model.rs) and the README screenshot.
 examples/      Sample projects (hello.json is also used by a core test).
 tools/         Python script that cross-checks output with pyembroidery.
 ```
 
 Pipeline: `project JSON -> model::Project -> generate::plan (mm, float) ->
-compile (0.1 mm ints, jumps, color changes) -> jef::Design -> jef::write`.
+compile (0.1 mm ints, jumps, color changes) -> jef::Design -> jef::write` (or `formats.rs`).
 
 ## Commands
 
@@ -57,7 +62,7 @@ cargo run -p stitched-up-app -- examples/hello.json --select 1 --view stitches -
 ```
 
 Then open the PNG with the Read tool. `--select N` and `--view design|stitches|both` set state
-first. Write PNGs to the scratchpad, not the repo. If the user has the app running, Windows will
+first, and `--stitch N` opens the stitch player paused at stitch N. Write PNGs to the scratchpad, not the repo. If the user has the app running, Windows will
 refuse to overwrite its exe: build into another directory with `CARGO_TARGET_DIR=...`.
 
 To check *behavior*, use the headless tests in `crates/app/src/tests.rs` (they drive real frames
@@ -69,6 +74,8 @@ To verify against an independent implementation (needs `pip install pyembroidery
 ```
 python tools/verify_with_pyembroidery.py out.jef out.png
 ```
+
+It reads `.dst` and `.pes` too.
 
 Tests passing proves self-consistency only. Whether a file sews correctly on a real
 machine has not been checked; do not claim it has.
@@ -93,8 +100,17 @@ machine has not been checked; do not claim it has.
 - Palette is 1-based (1..=78); index 0 means a machine stop and is only read, never written.
 - Geometry has `to_points()` (one outline; for text, its bounding box, used for selection and
   hit-testing) and `rings()` (every contour; for text, one per glyph contour, filled even-odd).
-  Stitch generation uses `rings()`.
+  Stitch generation uses `rings()`. `Curve` is flattened by both; its nodes are the design.
+- Groups nest: `Object::group` is the innermost, `Project::group_parents` maps a group to the one
+  around it. Use the helpers in `edit.rs` (`group_chain`, `group_unit`, `expand_groups`).
+- Font files live in the container's `assets/` and are registered with `text::register_font`
+  under their asset name, which is what `font_file` then holds.
 - A Jump to the current position would read back as a Trim, so the writer drops it.
+- Hidden objects (`Object::hidden`) are skipped everywhere: drawing, hit testing, snapping, planning.
+- `text::layout` keeps recent layouts; anything that changes what a font name means must call
+  `forget_layouts`.
+- The editor is a windowed program on Windows (`windows_subsystem`), so `println!` reaches pipes and
+  files but not a console. Its icon is `crates/app/assets/`, put in the exe by `build.rs`.
 - After every jump the compiler emits an anchor stitch at the landing point.
 
 ## The desktop editor
@@ -102,7 +118,8 @@ machine has not been checked; do not claim it has.
 - **Rendering.** World coordinates are mm, +y down, the same as the project, so the canvas does
   no axis flips (`view::View` maps world to pixels). Two layers: shapes are drawn straight from
   the project; stitches come from `Compiled` via `preview::paths`, cached in `App::preview` and
-  recomputed only when the project changes. Per frame the stitch layer is culled by bounding box
+  recomputed only when the project changes (in the background once a compile takes over 12 ms;
+  headless runs and tests always compile inline). Per frame the stitch layer is culled by bounding box
   and mapped to screen space. egui is immediate-mode, so keep per-frame work proportional to what
   is visible.
 - **Change detection and undo.** `App::frame_ui` clones the project at the start of a frame and

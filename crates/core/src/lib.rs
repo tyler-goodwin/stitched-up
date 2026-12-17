@@ -13,15 +13,21 @@
 pub mod compile;
 pub mod digitize;
 mod error;
+pub mod formats;
 pub mod generate;
+pub mod giga;
 mod knockout;
+pub use knockout::{Combine, combine as combine_areas};
 pub mod model;
 mod order;
+mod patterns;
+mod pec_threads;
 pub mod preview;
 mod skeleton;
 pub mod store;
 pub mod svg;
 pub mod text;
+pub mod threads;
 
 pub use compile::{Compiled, Stats, compile};
 pub use error::Error;

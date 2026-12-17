@@ -3,7 +3,6 @@
 //! dropping them on the window, and are stored in the project's container.
 
 use crate::app::{App, DrawPath};
-use crate::canvas::thread_color;
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, TextureHandle, TextureOptions, Ui, pos2};
 use std::collections::HashMap;
 use std::path::Path;
@@ -65,19 +64,7 @@ fn decode_jef(bytes: &[u8]) -> Option<JefRef> {
     let paths = stitched_up_core::preview::paths(&jef.design)
         .into_iter()
         .map(|p| {
-            let pts: Vec<Pos2> = p.points.iter().map(|q| pos2(q[0] as f32, q[1] as f32)).collect();
-            let (mut lo, mut hi) = (pts[0], pts[0]);
-            for q in &pts {
-                lo = lo.min(*q);
-                hi = hi.max(*q);
-            }
-            let index = jef.design.threads.get(p.thread).copied().unwrap_or(1);
-            DrawPath {
-                color: thread_color(index),
-                pts,
-                lo,
-                hi,
-            }
+            crate::compiler::draw_path(&jef.design, p)
         })
         .collect::<Vec<DrawPath>>();
     let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
@@ -111,6 +98,23 @@ fn decode_image(bytes: &[u8]) -> Option<(egui::ColorImage, [usize; 2])> {
     ))
 }
 
+/// Where a point of the reference's own coordinates lands on the hoop (mm).
+fn place(r: &Reference, p: [f64; 2]) -> [f64; 2] {
+    let (s, c) = r.angle_deg.to_radians().sin_cos();
+    let (x, y) = (p[0] * r.scale, p[1] * r.scale);
+    [r.x_mm + x * c - y * s, r.y_mm + x * s + y * c]
+}
+
+/// The crop fractions made safe: each within the picture, leaving something to show.
+fn crop_of(r: &Reference) -> [f64; 4] {
+    let c = r
+        .crop
+        .map(|v| if v.is_finite() { v.clamp(0.0, 0.95) } else { 0.0 });
+    let fit = |a: f64, b: f64| if a + b > 0.95 { 0.95 / (a + b) } else { 1.0 };
+    let (kx, ky) = (fit(c[0], c[2]), fit(c[1], c[3]));
+    [c[0] * kx, c[1] * ky, c[2] * kx, c[3] * ky]
+}
+
 /// How close (in screen pixels) to a corner a press must be to scale a reference.
 pub const REF_HANDLE_PX: f32 = 9.0;
 
@@ -121,8 +125,12 @@ impl App {
         match r.kind {
             ReferenceKind::Image => {
                 let img = self.ref_cache.images.get(&r.asset)?;
-                let (w, h) = (img.size[0] as f64 / 2.0, img.size[1] as f64 / 2.0);
-                Some(([-w, -h], [w, h]))
+                let (w, h) = (img.size[0] as f64, img.size[1] as f64);
+                let [l, t, r, b] = crop_of(r);
+                Some((
+                    [(l - 0.5) * w, (t - 0.5) * h],
+                    [(0.5 - r) * w, (0.5 - b) * h],
+                ))
             }
             ReferenceKind::Jef => {
                 let jef = self.ref_cache.jefs.get(&r.asset)?.as_ref()?;
@@ -131,68 +139,114 @@ impl App {
         }
     }
 
-    /// Where reference layer `i` sits on the hoop, in mm.
-    pub fn ref_box(&self, i: usize) -> Option<([f64; 2], [f64; 2])> {
+    /// The corners of reference layer `i` on the hoop (mm), clockwise from its own top left.
+    pub fn ref_corners(&self, i: usize) -> Option<[[f64; 2]; 4]> {
         let r = self.project.references.get(i)?;
         let (lo, hi) = self.local_box(r)?;
-        let at = |p: [f64; 2]| [r.x_mm + p[0] * r.scale, r.y_mm + p[1] * r.scale];
-        Some((at(lo), at(hi)))
+        Some([lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]].map(|p| place(r, p)))
+    }
+
+    /// The bounding box of reference layer `i` on the hoop, in mm.
+    #[cfg(test)]
+    pub fn ref_box(&self, i: usize) -> Option<([f64; 2], [f64; 2])> {
+        let c = self.ref_corners(i)?;
+        Some(c.iter().fold(([f64::MAX; 2], [f64::MIN; 2]), |(lo, hi), p| {
+            (
+                [lo[0].min(p[0]), lo[1].min(p[1])],
+                [hi[0].max(p[0]), hi[1].max(p[1])],
+            )
+        }))
+    }
+
+    /// Change reference `i` with `f`, then shift it so its middle stays where it was.
+    fn about_middle(&mut self, i: usize, f: impl FnOnce(&mut Reference)) {
+        let Some(c) = self.ref_corners(i) else { return };
+        let before = [(c[0][0] + c[2][0]) / 2.0, (c[0][1] + c[2][1]) / 2.0];
+        f(&mut self.project.references[i]);
+        let Some(c) = self.ref_corners(i) else { return };
+        let r = &mut self.project.references[i];
+        r.x_mm += before[0] - (c[0][0] + c[2][0]) / 2.0;
+        r.y_mm += before[1] - (c[0][1] + c[2][1]) / 2.0;
     }
 
     /// Set reference `i`'s scale, keeping the middle of its box where it is.
     pub fn scale_reference(&mut self, i: usize, scale: f64) {
-        let Some((lo, hi)) = self.ref_box(i) else {
-            return;
-        };
-        let local = self.local_box(&self.project.references[i]);
-        let (Some((llo, lhi)), Some(r)) = (local, self.project.references.get_mut(i)) else {
-            return;
-        };
-        let center = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
-        let lc = [(llo[0] + lhi[0]) / 2.0, (llo[1] + lhi[1]) / 2.0];
-        r.scale = scale;
-        r.x_mm = center[0] - lc[0] * scale;
-        r.y_mm = center[1] - lc[1] * scale;
+        self.about_middle(i, |r| r.scale = scale);
+    }
+
+    /// Set reference `i`'s angle, keeping the middle of its box where it is.
+    pub fn rotate_reference(&mut self, i: usize, deg: f64) {
+        self.about_middle(i, |r| r.angle_deg = (deg + 180.0).rem_euclid(360.0) - 180.0);
+    }
+
+    /// Where the rotate handle of the reference being adjusted is on screen.
+    fn ref_rotate_handle(&self, rect: Rect) -> Option<Pos2> {
+        let c = self.ref_corners(self.ref_adjust?)?;
+        let s = c.map(|p| self.view.to_screen(rect, p));
+        let top = s[0] + (s[1] - s[0]) / 2.0;
+        let up = (s[0] - s[3]).normalized();
+        Some(top + up * 24.0)
     }
 
     /// What a press at screen point `s` does to the reference being adjusted: grab a corner to
-    /// scale it or its inside to move it. `None` if the press misses it.
+    /// scale it, the handle above it to turn it, or its inside to move it. `None` if the press
+    /// misses it.
     pub fn ref_grab(&self, rect: Rect, s: Pos2) -> Option<crate::app::Drag> {
         use crate::app::Drag;
         let idx = self.ref_adjust?;
-        let (lo, hi) = self.ref_box(idx)?;
+        let c = self.ref_corners(idx)?;
         let r = &self.project.references[idx];
-        let center = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
-        for corner in [[lo[0], lo[1]], [hi[0], lo[1]], [hi[0], hi[1]], [lo[0], hi[1]]] {
+        let center = [(c[0][0] + c[2][0]) / 2.0, (c[0][1] + c[2][1]) / 2.0];
+        let w = self.view.to_world(rect, s);
+        for corner in c {
             if self.view.to_screen(rect, corner).distance(s) <= REF_HANDLE_PX {
                 return Some(Drag::RefScale {
                     idx,
                     center,
-                    grab_dist: ((corner[0] - center[0]).powi(2) + (corner[1] - center[1]).powi(2))
-                        .sqrt()
+                    grab_dist: (corner[0] - center[0])
+                        .hypot(corner[1] - center[1])
                         .max(1e-6),
                     start_scale: r.scale,
                 });
             }
         }
-        let w = self.view.to_world(rect, s);
-        (w[0] >= lo[0] && w[0] <= hi[0] && w[1] >= lo[1] && w[1] <= hi[1]).then_some(
-            Drag::RefMove {
+        if self.ref_rotate_handle(rect)?.distance(s) <= REF_HANDLE_PX {
+            return Some(Drag::RefRotate {
                 idx,
+                center,
                 grab: w,
-                start: [r.x_mm, r.y_mm],
-            },
-        )
+                start: r.angle_deg,
+            });
+        }
+        crate::edit::point_in_polygon(w, &c).then_some(Drag::RefMove {
+            idx,
+            grab: w,
+            start: [r.x_mm, r.y_mm],
+        })
     }
 
-    /// Follow the pointer (world mm) during a reference move or scale.
-    pub fn drag_reference(&mut self, drag: crate::app::Drag, to: [f64; 2]) {
+    /// Follow the pointer (world mm) while a reference is moved, scaled or turned. `step` rounds
+    /// the angle; `snap` adjusts where the middle of a moved reference lands.
+    pub fn drag_reference(
+        &mut self,
+        drag: crate::app::Drag,
+        to: [f64; 2],
+        step: Option<f64>,
+        snap: &dyn Fn([f64; 2]) -> [f64; 2],
+    ) {
         use crate::app::Drag;
         match drag {
             Drag::RefMove { idx, grab, start } => {
                 if let Some(r) = self.project.references.get_mut(idx) {
                     r.x_mm = start[0] + to[0] - grab[0];
                     r.y_mm = start[1] + to[1] - grab[1];
+                }
+                if let Some(c) = self.ref_corners(idx) {
+                    let mid = [(c[0][0] + c[2][0]) / 2.0, (c[0][1] + c[2][1]) / 2.0];
+                    let s = snap(mid);
+                    let r = &mut self.project.references[idx];
+                    r.x_mm += s[0] - mid[0];
+                    r.y_mm += s[1] - mid[1];
                 }
             }
             Drag::RefScale {
@@ -201,24 +255,38 @@ impl App {
                 grab_dist,
                 start_scale,
             } => {
-                let d = ((to[0] - center[0]).powi(2) + (to[1] - center[1]).powi(2)).sqrt();
+                let d = (to[0] - center[0]).hypot(to[1] - center[1]);
                 let scale = (start_scale * d / grab_dist).max(start_scale * 0.01);
                 self.scale_reference(idx, scale);
+            }
+            Drag::RefRotate {
+                idx,
+                center,
+                grab,
+                start,
+            } => {
+                let deg = start + crate::edit::rotation_angle(center, grab, to, None);
+                let deg = step.map_or(deg, |s| (deg / s).round() * s);
+                self.rotate_reference(idx, deg);
             }
             _ => {}
         }
     }
 
-    /// The box and corner handles of the reference being adjusted.
+    /// The box and handles of the reference being adjusted.
     pub fn paint_ref_adjust(&self, painter: &egui::Painter, rect: Rect) {
-        let Some((lo, hi)) = self.ref_adjust.and_then(|i| self.ref_box(i)) else {
+        let Some(c) = self.ref_adjust.and_then(|i| self.ref_corners(i)) else {
             return;
         };
-        let v = self.view;
-        let b = Rect::from_two_pos(v.to_screen(rect, lo), v.to_screen(rect, hi));
         let accent = Color32::from_rgb(230, 120, 30);
-        painter.rect_stroke(b, 0.0, Stroke::new(1.5, accent), egui::StrokeKind::Middle);
-        for c in [b.left_top(), b.right_top(), b.right_bottom(), b.left_bottom()] {
+        let stroke = Stroke::new(1.5, accent);
+        let c = c.map(|p| self.view.to_screen(rect, p));
+        painter.add(egui::Shape::closed_line(c.to_vec(), stroke));
+        if let Some(h) = self.ref_rotate_handle(rect) {
+            painter.line_segment([c[0] + (c[1] - c[0]) / 2.0, h], stroke);
+            painter.circle_filled(h, 5.0, accent);
+        }
+        for c in c {
             painter.rect_filled(Rect::from_center_size(c, egui::vec2(9.0, 9.0)), 1.0, accent);
         }
     }
@@ -273,6 +341,8 @@ impl App {
             scale,
             opacity: 0.5,
             visible: true,
+            angle_deg: 0.0,
+            crop: [0.0; 4],
         });
         self.say(
             "Added a reference layer behind the design (it is saved in a .stitched file)",
@@ -319,41 +389,47 @@ impl App {
     pub fn paint_references(&self, painter: &egui::Painter, rect: Rect) {
         let v = self.view;
         let (vlo, vhi) = v.visible(rect);
-        for r in self.project.references.iter().filter(|r| r.visible) {
+        for (i, r) in self.project.references.iter().enumerate() {
+            if !r.visible {
+                continue;
+            }
             let alpha = (r.opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
             match r.kind {
                 ReferenceKind::Image => {
                     let Some(img) = self.ref_cache.images.get(&r.asset) else {
                         continue;
                     };
-                    let (w, h) = (
-                        img.size[0] as f64 * r.scale,
-                        img.size[1] as f64 * r.scale,
-                    );
-                    let screen = Rect::from_two_pos(
-                        v.to_screen(rect, [r.x_mm - w / 2.0, r.y_mm - h / 2.0]),
-                        v.to_screen(rect, [r.x_mm + w / 2.0, r.y_mm + h / 2.0]),
-                    );
-                    painter.image(
-                        img.texture.id(),
-                        screen,
-                        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                        Color32::from_white_alpha(alpha),
-                    );
+                    let Some(corners) = self.ref_corners(i) else {
+                        continue;
+                    };
+                    let c = crop_of(r).map(|v| v as f32);
+                    let uv = [
+                        pos2(c[0], c[1]),
+                        pos2(1.0 - c[2], c[1]),
+                        pos2(1.0 - c[2], 1.0 - c[3]),
+                        pos2(c[0], 1.0 - c[3]),
+                    ];
+                    let mut mesh = egui::Mesh::with_texture(img.texture.id());
+                    for (p, uv) in corners.into_iter().zip(uv) {
+                        mesh.vertices.push(egui::epaint::Vertex {
+                            pos: v.to_screen(rect, p),
+                            uv,
+                            color: Color32::from_white_alpha(alpha),
+                        });
+                    }
+                    mesh.add_triangle(0, 1, 2);
+                    mesh.add_triangle(0, 2, 3);
+                    painter.add(egui::Shape::mesh(mesh));
                 }
                 ReferenceKind::Jef => {
                     let Some(Some(jef)) = self.ref_cache.jefs.get(&r.asset) else {
                         continue;
                     };
-                    let place = |p: Pos2| {
-                        [
-                            r.x_mm + f64::from(p.x) * r.scale,
-                            r.y_mm + f64::from(p.y) * r.scale,
-                        ]
-                    };
+                    let place = |p: Pos2| place(r, [f64::from(p.x), f64::from(p.y)]);
                     for path in &jef.paths {
                         let (lo, hi) = (place(path.lo), place(path.hi));
-                        if hi[0] < vlo[0] || lo[0] > vhi[0] || hi[1] < vlo[1] || lo[1] > vhi[1] {
+                        let off = hi[0] < vlo[0] || lo[0] > vhi[0] || hi[1] < vlo[1] || lo[1] > vhi[1];
+                        if off && r.angle_deg == 0.0 {
                             continue;
                         }
                         let pts: Vec<Pos2> =
@@ -409,16 +485,34 @@ impl App {
             self.say("The picture's file is missing or unreadable", true);
             return;
         };
-        let objects = stitched_up_core::digitize::digitize(
+        // Work on the part left by the crop, upright; the result is turned afterwards.
+        let [l, t, rr, b] = crop_of(r);
+        let (w, h) = (pixels.width() as f64, pixels.height() as f64);
+        let (x0, y0) = ((l * w).round() as u32, (t * h).round() as u32);
+        let cw = (((1.0 - rr) * w).round() as u32).saturating_sub(x0).max(1);
+        let ch = (((1.0 - b) * h).round() as u32).saturating_sub(y0).max(1);
+        let pixels = image::imageops::crop_imm(&pixels, x0, y0, cw, ch).to_image();
+        let middle = [
+            r.x_mm + (x0 as f64 + cw as f64 / 2.0 - w / 2.0) * r.scale,
+            r.y_mm + (y0 as f64 + ch as f64 / 2.0 - h / 2.0) * r.scale,
+        ];
+        let mut objects = stitched_up_core::digitize::digitize(
             &stitched_up_core::digitize::Picture {
                 rgba: pixels.as_raw(),
                 width: pixels.width() as usize,
                 height: pixels.height() as usize,
             },
             r.scale,
-            [r.x_mm, r.y_mm],
+            middle,
             &self.digitize,
         );
+        if r.angle_deg != 0.0 {
+            for o in &mut objects {
+                if let Some(g) = o.geometry.rotated(r.angle_deg, [r.x_mm, r.y_mm]) {
+                    o.geometry = g;
+                }
+            }
+        }
         if objects.is_empty() {
             self.say("Nothing to stitch was found in the picture", true);
             return;
@@ -449,6 +543,7 @@ impl App {
                 let mut remove = None;
                 let mut digitize = None;
                 let mut adjust = self.ref_adjust;
+                let mut turn = None;
                 for (n, r) in self.project.references.iter_mut().enumerate() {
                     ui.push_id(n, |ui| {
                         ui.horizontal(|ui| {
@@ -461,7 +556,7 @@ impl App {
                             if ui
                                 .selectable_label(on, "Adjust")
                                 .on_hover_text(
-                                    "Drag it on the canvas to move it, or a corner to size it (Esc ends)",
+                                    "Drag it on the canvas to move it, a corner to size it, or the round handle to turn it (Esc ends)",
                                 )
                                 .clicked()
                             {
@@ -489,6 +584,44 @@ impl App {
                                 egui::DragValue::new(&mut r.y_mm).speed(0.2).suffix(" mm"),
                             );
                             ui.end_row();
+                            ui.label("Angle");
+                            let mut deg = r.angle_deg;
+                            if ui
+                                .add(
+                                    egui::DragValue::new(&mut deg)
+                                        .speed(0.5)
+                                        .range(-180.0..=180.0)
+                                        .suffix(" deg"),
+                                )
+                                .changed()
+                            {
+                                turn = Some((n, deg));
+                            }
+                            ui.end_row();
+                            if r.kind == ReferenceKind::Image {
+                                for (label, a, b) in
+                                    [("Crop left/right", 0, 2), ("Crop top/bottom", 1, 3)]
+                                {
+                                    ui.label(label);
+                                    ui.horizontal(|ui| {
+                                        for k in [a, b] {
+                                            let mut pct = r.crop[k] * 100.0;
+                                            if ui
+                                                .add(
+                                                    egui::DragValue::new(&mut pct)
+                                                        .speed(0.5)
+                                                        .range(0.0..=90.0)
+                                                        .suffix("%"),
+                                                )
+                                                .changed()
+                                            {
+                                                r.crop[k] = pct / 100.0;
+                                            }
+                                        }
+                                    });
+                                    ui.end_row();
+                                }
+                            }
                             match (r.kind, self.ref_cache.images.get(&r.asset)) {
                                 (ReferenceKind::Image, Some(img)) => {
                                     // Width in mm; the height follows the picture's shape.
@@ -539,6 +672,8 @@ impl App {
                             });
                             ui.horizontal(|ui| {
                                 ui.checkbox(&mut self.digitize.skip_background, "Skip background");
+                                ui.checkbox(&mut self.digitize.lines, "Trace lines")
+                                    .on_hover_text("Sew thin drawn lines as running or satin stitch instead of fills");
                                 ui.label("min");
                                 ui.add(
                                     egui::DragValue::new(&mut self.digitize.min_area_mm2)
@@ -552,6 +687,9 @@ impl App {
                     });
                 }
                 self.ref_adjust = adjust;
+                if let Some((n, deg)) = turn {
+                    self.rotate_reference(n, deg);
+                }
                 if digitize.is_some() {
                     // Done at the start of the next frame, so it is one undo step.
                     self.pending_digitize = digitize;

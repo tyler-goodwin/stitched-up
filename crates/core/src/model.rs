@@ -25,6 +25,12 @@ pub struct Project {
     /// single-file container (see [`crate::store`]), not in this JSON.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub references: Vec<Reference>,
+    /// Which group each nested group sits in (child to parent). Groups not listed are outermost.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub group_parents: std::collections::BTreeMap<u32, u32>,
+    /// Another brand's threads, to list which ones to use instead of the Janome ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_chart: Option<crate::threads::Chart>,
     /// Sewn in this order.
     pub objects: Vec<Object>,
 }
@@ -51,6 +57,13 @@ pub struct Reference {
     pub opacity: f64,
     #[serde(default = "yes")]
     pub visible: bool,
+    /// Clockwise rotation about its position.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub angle_deg: f64,
+    /// For a picture: how much is cut off each side (left, top, right, bottom), as fractions
+    /// of its width and height.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub crop: [f64; 4],
 }
 
 fn one() -> f64 {
@@ -144,6 +157,20 @@ pub enum HoopSpec {
     H126x110,
     #[serde(rename = "200x200")]
     H200x200,
+    #[serde(rename = "140x140")]
+    H140x140,
+    #[serde(rename = "230x200")]
+    H230x200,
+    #[serde(rename = "200x280")]
+    H200x280,
+    #[serde(rename = "200x360")]
+    H200x360,
+    #[serde(rename = "230x300")]
+    H230x300,
+    #[serde(rename = "280x280")]
+    H280x280,
+    #[serde(rename = "280x460")]
+    H280x460,
 }
 
 impl From<HoopSpec> for jef::Hoop {
@@ -154,7 +181,37 @@ impl From<HoopSpec> for jef::Hoop {
             HoopSpec::H140x200 => jef::Hoop::H140x200,
             HoopSpec::H126x110 => jef::Hoop::H126x110,
             HoopSpec::H200x200 => jef::Hoop::H200x200,
+            HoopSpec::H140x140 => jef::Hoop::H140x140,
+            HoopSpec::H230x200 => jef::Hoop::H230x200,
+            HoopSpec::H200x280 => jef::Hoop::H200x280,
+            HoopSpec::H200x360 => jef::Hoop::H200x360,
+            HoopSpec::H230x300 => jef::Hoop::H230x300,
+            HoopSpec::H280x280 => jef::Hoop::H280x280,
+            HoopSpec::H280x460 => jef::Hoop::H280x460,
         }
+    }
+}
+
+impl HoopSpec {
+    /// Every hoop, smallest first.
+    pub const ALL: [HoopSpec; 12] = [
+        HoopSpec::H50x50,
+        HoopSpec::H110x110,
+        HoopSpec::H126x110,
+        HoopSpec::H140x140,
+        HoopSpec::H140x200,
+        HoopSpec::H200x200,
+        HoopSpec::H230x200,
+        HoopSpec::H200x280,
+        HoopSpec::H230x300,
+        HoopSpec::H200x360,
+        HoopSpec::H280x280,
+        HoopSpec::H280x460,
+    ];
+
+    /// Name and size, such as `Hoop A/F (126x110 mm)`.
+    pub fn label(self) -> String {
+        jef::Hoop::from(self).label()
     }
 }
 
@@ -201,6 +258,12 @@ pub struct Settings {
     /// pieces of a fill, start each outline, satin column and fill nearest to the needle, and
     /// start fills from whichever side is nearer.
     pub smart_travel: bool,
+    /// Sew objects in the order that needs the least travel between them, never reordering two
+    /// that could overlap. Also lets satin lettering connect its strokes.
+    pub optimize_order: bool,
+    /// Sew straight across gaps up to this long between pieces of the same thread instead of
+    /// jumping. The connecting stitch shows on the fabric. 0 means always jump.
+    pub join_gap_mm: f64,
 }
 
 impl Default for Settings {
@@ -221,6 +284,8 @@ impl Default for Settings {
             satin_split_mm: 0.0,
             auto_underlay_mm: 0.0,
             smart_travel: false,
+            optimize_order: false,
+            join_gap_mm: 0.0,
         }
     }
 }
@@ -234,6 +299,12 @@ pub struct Object {
     /// not affect stitching or sewing order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<u32>,
+    /// Pull compensation for this object instead of `settings.pull_compensation_mm`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull_mm: Option<f64>,
+    /// Hidden objects are neither drawn nor sewn.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub hidden: bool,
     pub geometry: Geometry,
     pub stitch: StitchSpec,
     pub color: ColorSpec,
@@ -298,6 +369,11 @@ pub enum Geometry {
     Compound {
         rings: Vec<Vec<[f64; 2]>>,
     },
+    /// Lines made of Bezier curves. Several closed paths fill together with the even-odd rule,
+    /// like `compound`.
+    Curve {
+        paths: Vec<CurvePath>,
+    },
     /// Two open edges. Satin zig-zags straight from one to the other (a two-rail satin, whose
     /// column can change width and bend freely). Fill and running stitch treat it as the closed
     /// outline `left` then `right` reversed.
@@ -307,7 +383,210 @@ pub enum Geometry {
     },
 }
 
+/// One line of a `curve` shape: a run of nodes joined by cubic Bezier segments.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CurvePath {
+    pub nodes: Vec<Node>,
+    #[serde(default)]
+    pub closed: bool,
+}
+
+/// A point of a curve. The handles are absolute positions (not offsets); a segment whose two
+/// facing handles are both missing is straight.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Node {
+    pub at: [f64; 2],
+    /// Pulls the segment that arrives here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handle_in: Option<[f64; 2]>,
+    /// Pulls the segment that leaves here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handle_out: Option<[f64; 2]>,
+}
+
+/// Curves are drawn and sewn as straight pieces of about this length (mm).
+const CURVE_STEP_MM: f64 = 0.35;
+
+/// The point at `t` (0 to 1) on a cubic Bezier.
+pub fn cubic(p: [[f64; 2]; 4], t: f64) -> [f64; 2] {
+    let u = 1.0 - t;
+    let k = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+    let axis = |i: usize| (0..4).map(|j| k[j] * p[j][i]).sum();
+    [axis(0), axis(1)]
+}
+
+impl Node {
+    pub fn corner(at: [f64; 2]) -> Node {
+        Node {
+            at,
+            handle_in: None,
+            handle_out: None,
+        }
+    }
+
+    fn map(&self, f: impl Fn([f64; 2]) -> [f64; 2]) -> Node {
+        Node {
+            at: f(self.at),
+            handle_in: self.handle_in.map(&f),
+            handle_out: self.handle_out.map(&f),
+        }
+    }
+}
+
+impl CurvePath {
+    /// How many segments there are, counting the closing one.
+    pub fn segments(&self) -> usize {
+        match (self.nodes.len(), self.closed) {
+            (0 | 1, _) => 0,
+            (n, true) => n,
+            (n, false) => n - 1,
+        }
+    }
+
+    /// The four control points of segment `i`, or just its ends if it is straight.
+    pub fn segment(&self, i: usize) -> ([[f64; 2]; 4], bool) {
+        let (a, b) = (self.nodes[i], self.nodes[(i + 1) % self.nodes.len()]);
+        let straight = a.handle_out.is_none() && b.handle_in.is_none();
+        (
+            [
+                a.at,
+                a.handle_out.unwrap_or(a.at),
+                b.handle_in.unwrap_or(b.at),
+                b.at,
+            ],
+            straight,
+        )
+    }
+
+    /// Points along the path (the closing point is not repeated), each with the segment it is on
+    /// and how far along that segment.
+    pub fn flatten_with(&self) -> Vec<([f64; 2], usize, f64)> {
+        let Some(first) = self.nodes.first() else {
+            return Vec::new();
+        };
+        let mut out = vec![(first.at, 0, 0.0)];
+        for i in 0..self.segments() {
+            let (p, straight) = self.segment(i);
+            let n = if straight {
+                1
+            } else {
+                let len: f64 = p
+                    .windows(2)
+                    .map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))
+                    .sum();
+                ((len / CURVE_STEP_MM).ceil() as usize).clamp(2, 400)
+            };
+            out.extend((1..=n).map(|k| {
+                let t = k as f64 / n as f64;
+                (if k == n { p[3] } else { cubic(p, t) }, i, t)
+            }));
+        }
+        if self.closed && out.len() > 1 {
+            out.pop();
+        }
+        out
+    }
+
+    pub fn flatten(&self) -> Vec<[f64; 2]> {
+        self.flatten_with().into_iter().map(|p| p.0).collect()
+    }
+
+    /// A smooth curve through `points` (each handle runs parallel to the line between the
+    /// point's neighbours).
+    pub fn smooth(points: &[[f64; 2]], closed: bool) -> CurvePath {
+        let n = points.len();
+        let nodes = (0..n)
+            .map(|i| {
+                let p = points[i];
+                let before = (i > 0 || closed).then(|| points[(i + n - 1) % n]);
+                let after = (i + 1 < n || closed).then(|| points[(i + 1) % n]);
+                let (Some(a), Some(b)) = (before, after) else {
+                    return Node::corner(p);
+                };
+                let d = [b[0] - a[0], b[1] - a[1]];
+                let len = d[0].hypot(d[1]);
+                if len < 1e-9 || n < 3 {
+                    return Node::corner(p);
+                }
+                let reach = |q: [f64; 2]| (q[0] - p[0]).hypot(q[1] - p[1]) / 3.0 / len;
+                let (ra, rb) = (reach(a), reach(b));
+                Node {
+                    at: p,
+                    handle_in: Some([p[0] - d[0] * ra, p[1] - d[1] * ra]),
+                    handle_out: Some([p[0] + d[0] * rb, p[1] + d[1] * rb]),
+                }
+            })
+            .collect();
+        CurvePath { nodes, closed }
+    }
+}
+
 impl Geometry {
+    /// This shape as editable curves: exact for rectangles and ellipses, smoothed through the
+    /// points for polylines. `None` for text and two-rail shapes.
+    pub fn to_curve(&self) -> Option<Geometry> {
+        let paths = match self {
+            Geometry::Curve { .. } => return Some(self.clone()),
+            Geometry::Polyline { points, closed } => vec![CurvePath::smooth(points, *closed)],
+            Geometry::Compound { rings } => {
+                rings.iter().map(|r| CurvePath::smooth(r, true)).collect()
+            }
+            Geometry::Rect { .. } => vec![CurvePath {
+                nodes: self.to_points().0.into_iter().map(Node::corner).collect(),
+                closed: true,
+            }],
+            &Geometry::Ellipse { cx, cy, rx, ry } => {
+                // The usual four-arc approximation of a circle.
+                const K: f64 = 0.552_284_749_8;
+                let node = |ux: f64, uy: f64| {
+                    let at = [cx + rx * ux, cy + ry * uy];
+                    let t = [-uy * rx * K, ux * ry * K];
+                    Node {
+                        at,
+                        handle_in: Some([at[0] - t[0], at[1] - t[1]]),
+                        handle_out: Some([at[0] + t[0], at[1] + t[1]]),
+                    }
+                };
+                vec![CurvePath {
+                    nodes: vec![
+                        node(1.0, 0.0),
+                        node(0.0, 1.0),
+                        node(-1.0, 0.0),
+                        node(0.0, -1.0),
+                    ],
+                    closed: true,
+                }]
+            }
+            Geometry::Text { .. } | Geometry::Rails { .. } => return None,
+        };
+        Some(Geometry::Curve { paths })
+    }
+
+    /// `f` applied to every point of a curve shape; other shapes are returned unchanged.
+    fn map_curve(&self, f: impl Fn([f64; 2]) -> [f64; 2] + Copy) -> Geometry {
+        match self {
+            Geometry::Curve { paths } => Geometry::Curve {
+                paths: paths
+                    .iter()
+                    .map(|p| CurvePath {
+                        nodes: p.nodes.iter().map(|n| n.map(f)).collect(),
+                        closed: p.closed,
+                    })
+                    .collect(),
+            },
+            other => other.clone(),
+        }
+    }
+
+    /// Move every point of a curve shape through `f` (does nothing to other shapes).
+    pub fn map_curve_points(&mut self, f: impl Fn([f64; 2]) -> [f64; 2] + Copy) {
+        if matches!(self, Geometry::Curve { .. }) {
+            *self = self.map_curve(f);
+        }
+    }
+
     /// Every outline of the shape: one for simple shapes, one per glyph contour for text
     /// (holes included, so fill them with the even-odd rule).
     pub fn rings(&self) -> Vec<(Vec<[f64; 2]>, bool)> {
@@ -349,6 +628,7 @@ impl Geometry {
                 contours.into_iter().map(|c| (c, true)).collect()
             }
             Geometry::Compound { rings } => rings.iter().map(|r| (r.clone(), true)).collect(),
+            Geometry::Curve { paths } => paths.iter().map(|p| (p.flatten(), p.closed)).collect(),
             Geometry::Rails { left, right } => {
                 let mut outline = left.clone();
                 outline.extend(right.iter().rev());
@@ -390,10 +670,12 @@ impl Geometry {
                     .collect();
                 (pts, true)
             }
+            // A single line is its own outline.
+            Geometry::Curve { paths } if paths.len() == 1 => (paths[0].flatten(), paths[0].closed),
             // The outline of the area between the rails.
             Geometry::Rails { .. } => self.rings().remove(0),
             // The ink bounding box: enough for hit-testing and selection.
-            Geometry::Text { .. } | Geometry::Compound { .. } => {
+            Geometry::Text { .. } | Geometry::Compound { .. } | Geometry::Curve { .. } => {
                 let rings = self.rings();
                 let mut pts = rings.iter().flat_map(|(r, _)| r.iter());
                 let Some(first) = pts.next() else {
@@ -410,8 +692,8 @@ impl Geometry {
     }
 
     /// The shape rotated by `deg` about `pivot`. Positive is clockwise on screen (+y is down).
-    /// Rectangles and ellipses stay themselves for multiples of 90 degrees and become closed
-    /// polylines at other angles. Text keeps its glyphs and turns (its anchor moves and its
+    /// Rectangles and ellipses stay themselves for multiples of 90 degrees; at other angles they
+    /// become a closed polyline and a curve. Text keeps its glyphs and turns (its anchor moves and its
     /// `angle_deg` grows).
     pub fn rotated(&self, deg: f64, pivot: [f64; 2]) -> Option<Geometry> {
         let quarters = (deg / 90.0).round();
@@ -430,6 +712,7 @@ impl Geometry {
         };
         let odd = square && (quarters as i64).rem_euclid(2) == 1;
         match self {
+            Geometry::Curve { .. } => Some(self.map_curve(rot)),
             Geometry::Compound { rings } => Some(Geometry::Compound {
                 rings: rings
                     .iter()
@@ -486,7 +769,8 @@ impl Geometry {
                 let (rx, ry) = if odd { (ry, rx) } else { (rx, ry) };
                 Some(Geometry::Ellipse { cx, cy, rx, ry })
             }
-            Geometry::Rect { .. } | Geometry::Ellipse { .. } => {
+            Geometry::Ellipse { .. } => self.to_curve().map(|c| c.map_curve(rot)),
+            Geometry::Rect { .. } => {
                 let (pts, closed) = self.to_points();
                 Some(Geometry::Polyline {
                     points: pts.into_iter().map(rot).collect(),
@@ -509,6 +793,7 @@ impl Geometry {
             }
         };
         match self {
+            Geometry::Curve { .. } => Some(self.map_curve(pt)),
             Geometry::Text { path, .. } if path.len() >= 2 => None,
             Geometry::Text {
                 x,
@@ -602,6 +887,7 @@ impl Geometry {
                     p[1] += dy;
                 }
             }
+            Geometry::Curve { .. } => self.map_curve_points(|p| [p[0] + dx, p[1] + dy]),
             Geometry::Compound { rings } => {
                 for p in rings.iter_mut().flatten() {
                     p[0] += dx;
@@ -642,6 +928,14 @@ pub enum StitchSpec {
         /// works for small text. Ignored for other shapes.
         #[serde(default, skip_serializing_if = "is_default")]
         centerline: bool,
+        #[serde(default, skip_serializing_if = "is_default")]
+        style: RunStyle,
+        /// The pattern repeated along the line with `style: motif`.
+        #[serde(default, skip_serializing_if = "is_default")]
+        motif: Motif,
+        /// Size of one motif.
+        #[serde(default = "default_motif_size")]
+        motif_mm: f64,
     },
     /// A zig-zag column of `width_mm` centered on the path.
     Satin {
@@ -692,6 +986,9 @@ pub enum StitchSpec {
         /// satin border.
         #[serde(default, skip_serializing_if = "is_default")]
         border_underlay: bool,
+        /// Thread for the border (satin or running lap); `None` uses the object's color.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        border_color: Option<ColorSpec>,
         /// How the interior is laid out.
         #[serde(default, skip_serializing_if = "is_default")]
         style: FillStyle,
@@ -702,12 +999,31 @@ pub enum StitchSpec {
         /// Where the needle drops land from row to row, which sets the texture of the fill.
         #[serde(default, skip_serializing_if = "is_default")]
         stagger: Stagger,
+        /// With `style: tatami`, the row spacing changes gradually from `density_mm` to this
+        /// across the shape (at right angles to the rows).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        density_end_mm: Option<f64>,
+        /// Pull the edge of the fill in by this much (negative lets it run past the outline).
+        #[serde(default, skip_serializing_if = "is_default")]
+        inset_mm: f64,
+        /// The pattern stamped over the shape with `style: motif`.
+        #[serde(default, skip_serializing_if = "is_default")]
+        motif: Motif,
+        /// Size of one motif.
+        #[serde(default = "default_motif_size")]
+        motif_mm: f64,
     },
     /// Rows of X-shaped cross stitches on a grid of `size_mm` cells, over the shape's interior
     /// (cells whose center is inside; even-odd, so holes stay empty).
     Cross {
         #[serde(default = "default_cross_size")]
         size_mm: f64,
+        /// Turn the grid by this much.
+        #[serde(default, skip_serializing_if = "is_default")]
+        angle_deg: f64,
+        /// Sew half and quarter stitches in cells the outline only partly covers.
+        #[serde(default, skip_serializing_if = "is_default")]
+        partial: bool,
     },
     /// Needle penetrations on a staggered grid inside the shape, one per sequin, for a sequin
     /// attachment. JEF has no sequin commands, so only the placement points are written; they
@@ -727,9 +1043,18 @@ pub enum StitchSpec {
         /// Thread for the placement and tack-down lines; `None` uses the object's color.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         guide_color: Option<ColorSpec>,
+        /// How the fabric is held down before the cover.
+        #[serde(default, skip_serializing_if = "is_default")]
+        tack: TackStyle,
+        /// Move the cover outward from the outline by this much (inward if negative).
+        #[serde(default, skip_serializing_if = "is_default")]
+        offset_mm: f64,
     },
 }
 
+fn default_motif_size() -> f64 {
+    5.0
+}
 fn default_cross_size() -> f64 {
     2.0
 }
@@ -739,6 +1064,44 @@ fn default_sequin_diameter() -> f64 {
 
 fn is_default<T: Default + PartialEq>(v: &T) -> bool {
     *v == T::default()
+}
+
+/// How a running line is sewn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunStyle {
+    /// One stitch after another.
+    #[default]
+    Plain,
+    /// Every stitch sewn three times (forward, back, forward) for a bold line.
+    Bean,
+    /// Overlapping loops, like hand-sewn chain stitch.
+    Chain,
+    /// A small pattern repeated along the line.
+    Motif,
+}
+
+/// A small pattern for motif lines and motif fills.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Motif {
+    #[default]
+    Diamond,
+    Wave,
+    Zigzag,
+    Leaf,
+    Star,
+}
+
+/// How an appliqué's fabric is tacked down.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TackStyle {
+    /// A dense running line.
+    #[default]
+    Run,
+    /// An open zig-zag over the fabric's edge.
+    Zigzag,
 }
 
 /// What a satin column is underlaid with.
@@ -766,6 +1129,11 @@ pub enum FillStyle {
     /// Concentric loops following the outline inward, linked into one spiral-like path.
     /// `angle_deg`, `angle_end_deg`, `stagger` and pull compensation don't apply.
     Contour,
+    /// One continuous line winding inward, `density_mm` apart, with no seams between loops.
+    /// Shapes that split into several pockets get one spiral per pocket.
+    Spiral,
+    /// The `motif` pattern stamped in rows at `angle_deg`.
+    Motif,
 }
 
 /// How needle drops in neighbouring rows of a tatami fill are offset from each other.

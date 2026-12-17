@@ -6,17 +6,23 @@ use eframe::egui::{
     self, Align2, Color32, FontId, PointerButton, Pos2, Rect, Sense, Shape, Stroke, StrokeKind,
     Vec2, pos2, vec2,
 };
-use stitched_up_core::model::{Geometry, Guide, GuideAxis, StitchSpec};
+use stitched_up_core::model::{Geometry, Guide, GuideAxis, HoopSpec, StitchSpec};
 
 const OUTSIDE: Color32 = Color32::from_rgb(0xcf, 0xcc, 0xc4);
 const FABRIC: Color32 = Color32::from_rgb(0xf4, 0xf1, 0xea);
+/// The center mark: a color few threads have, so it stands out on most designs.
+const CENTER: Color32 = Color32::from_rgb(0xd0, 0x10, 0x90);
 const ACCENT: Color32 = Color32::from_rgb(0x1e, 0x8c, 0xff);
+/// Threads thinner than this on screen are drawn without shading across them.
+const THIN_PX: f32 = 2.5;
 /// How close (in screen pixels) a click must be to a thin shape to select it.
 const PICK_PX: f64 = 6.0;
 /// How close (in screen pixels) the pointer must be to grab a selection handle.
 const HANDLE_PX: f32 = 8.0;
-/// How far above a multi-selection's box the rotate handle sits.
-const ROTATE_PX: f32 = 26.0;
+/// How far above the selection's box the rotate handle sits.
+const ROTATE_PX: f32 = 32.0;
+/// How far outside a polyline or curve its corner handles sit, each way.
+const SCALE_PX: f32 = 11.0;
 
 pub fn thread_color(index: u8) -> Color32 {
     let rgb = jef::palette::color(index).map_or(0, |c| c.rgb);
@@ -55,6 +61,97 @@ pub fn ruler_hit(rect: Rect, p: Pos2) -> Option<RulerHit> {
         (false, true) => Some(RulerHit::Left),
         _ => None,
     }
+}
+
+/// What a cached stitch drawing was made for.
+#[derive(Clone, Copy, PartialEq)]
+struct StitchKey {
+    generation: u64,
+    zoom: f64,
+    origin: Pos2,
+    rect: Rect,
+    upto: Option<usize>,
+    shaded: bool,
+}
+
+/// The stitch layer as drawn last, reused while nothing about it changes.
+#[derive(Default)]
+pub struct StitchCache {
+    key: Option<StitchKey>,
+    mesh: std::sync::Arc<egui::Mesh>,
+}
+
+/// `c` mixed toward black (`t` < 0) or white (`t` > 0).
+fn shade(c: Color32, t: f32) -> Color32 {
+    let to = if t < 0.0 { 0.0 } else { 255.0 };
+    let mix = |v: u8| (v as f32 + (to - v as f32) * t.abs()) as u8;
+    Color32::from_rgb(mix(c.r()), mix(c.g()), mix(c.b()))
+}
+
+/// One stitch as a strip from `a` to `b`: flat, or lit across its width like a round thread,
+/// brighter or darker by the direction it runs (which is what gives fills their sheen).
+/// `depth` (0 to 1) is how strong the shading is.
+fn push_stitch(
+    mesh: &mut egui::Mesh,
+    a: Pos2,
+    b: Pos2,
+    half: f32,
+    color: Color32,
+    shaded: bool,
+    depth: f32,
+) {
+    let d = b - a;
+    let len = d.length();
+    if len < 1e-3 {
+        return;
+    }
+    let dir = d / len;
+    let n = vec2(-dir.y, dir.x);
+    // A little longer than the stitch, so corners don't show gaps.
+    let (a, b) = (a - dir * half * 0.6, b + dir * half * 0.6);
+    let mut strip = |u0: f32, c0: Color32, u1: f32, c1: Color32| {
+        let i = mesh.vertices.len() as u32;
+        mesh.colored_vertex(a + n * u0 * half, c0);
+        mesh.colored_vertex(b + n * u0 * half, c0);
+        mesh.colored_vertex(b + n * u1 * half, c1);
+        mesh.colored_vertex(a + n * u1 * half, c1);
+        mesh.add_triangle(i, i + 1, i + 2);
+        mesh.add_triangle(i, i + 2, i + 3);
+    };
+    if !shaded {
+        strip(-1.0, color, 1.0, color);
+        return;
+    }
+    // Too thin to see light and shadow across it: one strip in the average of the two.
+    if half < THIN_PX / 2.0 {
+        let sheen = 0.16 * (dir.x * 0.8 - dir.y * 0.6).abs();
+        let c = shade(color, (sheen - 0.32) / 2.0 * depth);
+        strip(-1.0, c, 1.0, c);
+        return;
+    }
+    // Light from the top left, whichever way the stitch was sewn.
+    let toward = (n.x * -0.6 + n.y * -0.8).signum();
+    let sheen = 0.16 * (dir.x * 0.8 - dir.y * 0.6).abs();
+    let mid = 0.35 * toward;
+    let (top, edge) = (
+        shade(color, (0.10 + sheen) * depth),
+        shade(color, -0.42 * depth),
+    );
+    strip(-1.0, edge, mid, top);
+    strip(mid, top, 1.0, edge);
+}
+
+/// `pts` without those less than about a pixel from the one before, which can't be seen but cost
+/// as much to draw as any other.
+fn thin_out(pts: impl ExactSizeIterator<Item = Pos2>) -> Vec<Pos2> {
+    let last = pts.len().saturating_sub(1);
+    let mut out: Vec<Pos2> = Vec::new();
+    for (k, p) in pts.enumerate() {
+        if k == last || out.last().is_none_or(|q| q.distance_sq(p) >= 0.8) {
+            out.push(p);
+        }
+    }
+    out
 }
 
 fn world_at_view(view: crate::view::View, rect: Rect, p: Pos2) -> [f64; 2] {
@@ -116,6 +213,18 @@ impl App {
             let grabbed = (self.tool == Tool::Select)
                 .then(|| self.handle_at(rect, origin))
                 .flatten();
+            // Polylines and curves are stretched by corners drawn a little outside them.
+            let scale_grab = grabbed
+                .is_none()
+                .then(|| {
+                    self.scale_handles(rect)
+                        .into_iter()
+                        .find(|(_, at, _)| at.distance(origin) <= HANDLE_PX)
+                })
+                .flatten();
+            let grabbed = grabbed.or(scale_grab.map(|s| s.0));
+            self.grab_offset = scale_grab
+                .map_or([0.0; 2], |(_, _, corner)| [corner[0] - w[0], corner[1] - w[1]]);
             let rotate_grab = (self.tool == Tool::Select && grabbed.is_none())
                 .then(|| self.rotate_handle_screen(rect))
                 .flatten()
@@ -161,7 +270,7 @@ impl App {
                 }
                 Tool::Select if grabbed.is_some() => {
                     let handle = grabbed.unwrap();
-                    if self.extra.is_empty() {
+                    if self.extra.is_empty() && scale_grab.is_none() {
                         let original = self.selected_geometry().cloned();
                         self.handle_drag = original.map(|g| (handle, g));
                     } else {
@@ -191,17 +300,21 @@ impl App {
                         additive: shift,
                     },
                 },
-                Tool::Rect | Tool::Ellipse => Drag::Create {
+                Tool::Rect | Tool::Ellipse | Tool::Shape(_) => Drag::Create {
                     start: self.snapped(w, alt),
                 },
-                Tool::Polyline | Tool::Text => Drag::None,
+                Tool::Polyline | Tool::Curve | Tool::Text => Drag::None,
             };
             let exclude = match self.drag {
                 Drag::Move | Drag::Handle => self.all_selected(),
                 _ => Vec::new(),
             };
             self.snap_targets = match self.drag {
-                Drag::Move | Drag::Handle | Drag::Create { .. } | Drag::Measure { .. } => {
+                Drag::Move
+                | Drag::Handle
+                | Drag::Create { .. }
+                | Drag::RefMove { .. }
+                | Drag::Measure { .. } => {
                     edit::snap_targets(&self.project, &exclude)
                 }
                 _ => Vec::new(),
@@ -228,9 +341,12 @@ impl App {
         if response.dragged_by(PointerButton::Primary) {
             match self.drag {
                 Drag::Pan => self.view.pan_px(response.drag_delta()),
-                d @ (Drag::RefMove { .. } | Drag::RefScale { .. }) => {
+                d @ (Drag::RefMove { .. } | Drag::RefScale { .. } | Drag::RefRotate { .. }) => {
                     if let Some(p) = response.interact_pointer_pos() {
-                        self.drag_reference(d, world_at_view(self.view, rect, p));
+                        let step = ui.input(|i| i.modifiers.shift).then_some(15.0);
+                        let to = world_at_view(self.view, rect, p);
+                        // Like any other drag, a moved reference snaps its middle.
+                        self.drag_reference(d, to, step, &snap_to);
                     }
                 }
                 Drag::Guide { idx } => {
@@ -273,7 +389,9 @@ impl App {
                     if let (Some((handle, originals)), Some(p)) =
                         (self.group_resize.clone(), response.interact_pointer_pos())
                     {
-                        let to = snap_to(world_at_view(self.view, rect, p));
+                        let w = world_at_view(self.view, rect, p);
+                        let off = self.grab_offset;
+                        let to = snap_to([w[0] + off[0], w[1] + off[1]]);
                         for (i, g) in edit::resize_group(&originals, handle, to) {
                             self.project.objects[i].geometry = g;
                         }
@@ -378,9 +496,19 @@ impl App {
                         (hit, true) => {
                             let _ = hit;
                         }
-                        (hit, false) => self.select_only(hit),
+                        (hit, false) => {
+                            // A click outside the group being worked in leaves it.
+                            if let Some(g) = self.entered_group
+                                && !hit.is_some_and(|i| {
+                                    edit::group_chain(&self.project, i).contains(&g)
+                                })
+                            {
+                                self.entered_group = None;
+                            }
+                            self.select_only(hit)
+                        }
                     },
-                    Tool::Polyline => {
+                    Tool::Polyline | Tool::Curve => {
                         let p = self.snapped(w, alt_now);
                         self.pending.push(p)
                     }
@@ -391,10 +519,15 @@ impl App {
         }
         if response.double_clicked_by(PointerButton::Primary) {
             match self.tool {
-                Tool::Polyline => self.finish_polyline(),
+                Tool::Polyline | Tool::Curve => self.finish_polyline(),
                 Tool::Select => {
                     if let Some(p) = response.interact_pointer_pos() {
-                        self.insert_point_at(world_at(self, p), tol);
+                        let w = world_at(self, p);
+                        let entered = edit::hit(&self.project, w, tol)
+                            .is_some_and(|i| self.enter_group(i));
+                        if !entered {
+                            self.insert_point_at(w, tol);
+                        }
                     }
                 }
                 _ => {}
@@ -416,7 +549,7 @@ impl App {
             .iter()
             .enumerate()
             .filter(|(_, o)| {
-                o.geometry.bounds().is_some_and(|(l, h)| {
+                !o.hidden && o.geometry.bounds().is_some_and(|(l, h)| {
                     if contain {
                         l[0] >= lo[0] && h[0] <= hi[0] && l[1] >= lo[1] && h[1] <= hi[1]
                     } else {
@@ -502,11 +635,54 @@ impl App {
         Some(edit::box_geometry(lo, hi))
     }
 
-    /// Screen position of the rotate handle of a multi-selection (above its box).
-    fn rotate_handle_screen(&self, rect: Rect) -> Option<Pos2> {
-        let (lo, hi) = self.group_box_geometry()?.bounds()?;
+    /// Bounding box of everything selected.
+    fn selection_bounds(&self) -> Option<edit::Bounds> {
+        let all = self.all_selected();
+        let geoms: Vec<&Geometry> = all
+            .iter()
+            .map(|&i| &self.project.objects[i].geometry)
+            .collect();
+        edit::group_box(&geoms)
+    }
+
+    /// Screen position of the selection's rotate handle (above its box).
+    pub fn rotate_handle_screen(&self, rect: Rect) -> Option<Pos2> {
+        if self.tool != Tool::Select {
+            return None;
+        }
+        let (lo, hi) = self.selection_bounds()?;
         let top = self.view.to_screen(rect, [(lo[0] + hi[0]) / 2.0, lo[1]]);
         Some(Pos2::new(top.x, top.y - ROTATE_PX))
+    }
+
+    /// Corner handles that stretch a selected polyline or curve, whose own handles only move
+    /// points: each with its screen position (outside the box, clear of the points) and the
+    /// corner it stands for.
+    pub fn scale_handles(&self, rect: Rect) -> Vec<(edit::Handle, Pos2, [f64; 2])> {
+        if self.tool != Tool::Select
+            || !self.extra.is_empty()
+            || !matches!(
+                self.selected_geometry(),
+                Some(Geometry::Polyline { .. } | Geometry::Curve { .. })
+            )
+        {
+            return Vec::new();
+        }
+        let Some((lo, hi)) = self.selection_bounds() else {
+            return Vec::new();
+        };
+        [(-1i8, -1i8), (1, -1), (1, 1), (-1, 1)]
+            .into_iter()
+            .map(|(sx, sy)| {
+                let corner = [
+                    if sx < 0 { lo[0] } else { hi[0] },
+                    if sy < 0 { lo[1] } else { hi[1] },
+                ];
+                let out = vec2(f32::from(sx), f32::from(sy)) * SCALE_PX;
+                let at = self.view.to_screen(rect, corner) + out;
+                (edit::Handle::Edge { sx, sy }, at, corner)
+            })
+            .collect()
     }
 
     fn selected_geometry(&self) -> Option<&Geometry> {
@@ -532,7 +708,30 @@ impl App {
 
     /// Ctrl-click on a polyline vertex deletes it (a line keeps at least two points).
     fn remove_point_at(&mut self, rect: Rect, s: Pos2) -> bool {
-        let Some(edit::Handle::Point(i)) = self.handle_at(rect, s) else {
+        let handle = self.handle_at(rect, s);
+        if let Some(Geometry::Curve { paths }) = self
+            .selected
+            .and_then(|k| self.project.objects.get_mut(k))
+            .map(|o| &mut o.geometry)
+        {
+            match handle {
+                Some(edit::Handle::Point(i)) => edit::remove_node(paths, i),
+                // Ctrl-click on a handle takes it away, making that side straight.
+                Some(edit::Handle::In(i)) => {
+                    if let Some(n) = paths.iter_mut().flat_map(|p| &mut p.nodes).nth(i) {
+                        n.handle_in = None;
+                    }
+                }
+                Some(edit::Handle::Out(i)) => {
+                    if let Some(n) = paths.iter_mut().flat_map(|p| &mut p.nodes).nth(i) {
+                        n.handle_out = None;
+                    }
+                }
+                _ => return false,
+            }
+            return true;
+        }
+        let Some(edit::Handle::Point(i)) = handle else {
             return false;
         };
         if let Some(Geometry::Polyline { points, .. }) = self
@@ -548,6 +747,14 @@ impl App {
 
     /// Double-clicking on the selected polyline adds a vertex there.
     fn insert_point_at(&mut self, w: [f64; 2], tol: f64) {
+        if let Some(Geometry::Curve { paths }) = self
+            .selected
+            .and_then(|k| self.project.objects.get_mut(k))
+            .map(|o| &mut o.geometry)
+        {
+            edit::insert_node(paths, w, tol);
+            return;
+        }
         if let Some(Geometry::Polyline { points, closed }) = self
             .selected
             .and_then(|k| self.project.objects.get_mut(k))
@@ -574,21 +781,36 @@ impl App {
         if w < 1.0 || h < 1.0 {
             return; // a stray click, not a shape
         }
-        match self.tool {
-            Tool::Rect => self.add_object(Geometry::Rect {
-                x: x0,
-                y: y0,
-                width: w,
-                height: h,
-            }),
-            Tool::Ellipse => self.add_object(Geometry::Ellipse {
-                cx: x0 + w / 2.0,
-                cy: y0 + h / 2.0,
+        let tool = self.tool; // adding the object goes back to the select tool
+        if let Some(g) = self.drawn_shape([x0, y0], [x1, y1]) {
+            self.add_object(g);
+            if let Tool::Shape(kind) = tool
+                && let Some(o) = self.project.objects.last_mut()
+            {
+                o.id = Some(kind.name().into());
+            }
+        }
+    }
+
+    /// The shape the current tool makes of a drag from `a` to `b`.
+    fn drawn_shape(&self, a: [f64; 2], b: [f64; 2]) -> Option<Geometry> {
+        let lo = [a[0].min(b[0]), a[1].min(b[1])];
+        let hi = [a[0].max(b[0]), a[1].max(b[1])];
+        let (w, h) = (hi[0] - lo[0], hi[1] - lo[1]);
+        if w < 0.01 || h < 0.01 {
+            return None;
+        }
+        Some(match self.tool {
+            Tool::Rect => edit::box_geometry(lo, hi),
+            Tool::Ellipse => Geometry::Ellipse {
+                cx: lo[0] + w / 2.0,
+                cy: lo[1] + h / 2.0,
                 rx: w / 2.0,
                 ry: h / 2.0,
-            }),
-            _ => {}
-        }
+            },
+            Tool::Shape(kind) => edit::shape(kind, lo, hi),
+            _ => return None,
+        })
     }
 
     // ---- painting --------------------------------------------------------------------
@@ -609,10 +831,15 @@ impl App {
             Stroke::new(1.5, Color32::from_gray(110)),
             StrokeKind::Middle,
         );
-        let o = v.to_screen(rect, [0.0, 0.0]);
-        let axis = Stroke::new(1.0, Color32::from_rgba_unmultiplied(0, 0, 0, 70));
-        painter.line_segment([o - Vec2::new(8.0, 0.0), o + Vec2::new(8.0, 0.0)], axis);
-        painter.line_segment([o - Vec2::new(0.0, 8.0), o + Vec2::new(0.0, 8.0)], axis);
+        if self.project.hoop == HoopSpec::H230x200 {
+            self.paint_giga_fields(painter, rect, hoop);
+        }
+        if self.show_center {
+            let o = v.to_screen(rect, [0.0, 0.0]);
+            let axis = Stroke::new(1.5, with_alpha(CENTER, 150));
+            painter.line_segment([pos2(hoop.left(), o.y), pos2(hoop.right(), o.y)], axis);
+            painter.line_segment([pos2(o.x, hoop.top()), pos2(o.x, hoop.bottom())], axis);
+        }
 
         self.paint_references(painter, rect);
         if self.mode != ViewMode::Stitches {
@@ -620,6 +847,9 @@ impl App {
         }
         if self.mode != ViewMode::Design {
             self.paint_stitches(painter, rect);
+        }
+        if self.show_center {
+            self.paint_center(painter, v.to_screen(rect, [0.0, 0.0]));
         }
         self.paint_guides(painter, rect);
         self.paint_selection(painter, rect);
@@ -645,6 +875,50 @@ impl App {
                 FontId::proportional(14.0),
                 Color32::from_gray(110),
             );
+        }
+    }
+
+    /// The Giga Hoop's two sewing fields: the strip they share, and which file sews which side.
+    fn paint_giga_fields(&self, painter: &egui::Painter, rect: Rect, hoop: Rect) {
+        let x = |mm: f64| self.view.to_screen(rect, [mm, 0.0]).x;
+        let shared = stitched_up_core::giga::SHARED_MM;
+        let (a, b) = (x(-shared), x(shared));
+        painter.rect_filled(
+            Rect::from_min_max(pos2(a, hoop.top()), pos2(b, hoop.bottom())),
+            0.0,
+            with_alpha(ACCENT, 18),
+        );
+        for x in [a, b] {
+            painter.extend(Shape::dashed_line(
+                &[pos2(x, hoop.top()), pos2(x, hoop.bottom())],
+                Stroke::new(1.0, with_alpha(ACCENT, 150)),
+                6.0,
+                4.0,
+            ));
+        }
+        for (x, text) in [
+            ((hoop.left() + a) / 2.0, "Part 2 (hoop turned)"),
+            ((a + b) / 2.0, "Both reach"),
+            ((hoop.right() + b) / 2.0, "Part 1"),
+        ] {
+            painter.text(
+                pos2(x, hoop.bottom() - 6.0),
+                Align2::CENTER_BOTTOM,
+                text,
+                FontId::proportional(12.0),
+                Color32::from_gray(110),
+            );
+        }
+    }
+
+    /// The mark at the hoop's center, over the design so it can always be found.
+    fn paint_center(&self, painter: &egui::Painter, o: Pos2) {
+        for (width, color) in [(4.0, with_alpha(Color32::WHITE, 200)), (2.0, CENTER)] {
+            let stroke = Stroke::new(width, color);
+            painter.circle_stroke(o, 7.0, stroke);
+            for d in [vec2(1.0, 0.0), vec2(0.0, 1.0)] {
+                painter.line_segment([o - d * 14.0, o + d * 14.0], stroke);
+            }
         }
     }
 
@@ -690,6 +964,9 @@ impl App {
     fn paint_shapes(&self, painter: &egui::Painter, rect: Rect) {
         let alpha = if self.mode == ViewMode::Both { 90 } else { 255 };
         for (oi, obj) in self.project.objects.iter().enumerate() {
+            if obj.hidden {
+                continue;
+            }
             let color = with_alpha(thread_color(obj.color.resolve().unwrap_or(1)), alpha);
             if let Some(Some(tris)) = self.preview.fills.get(oi) {
                 let fill = with_alpha(color, alpha / 2);
@@ -707,10 +984,24 @@ impl App {
                 obj.geometry,
                 Geometry::Rect { .. } | Geometry::Ellipse { .. }
             );
+            let edge = match &obj.stitch {
+                StitchSpec::Fill {
+                    border_mm,
+                    border_color,
+                    outline,
+                    ..
+                } if *border_mm > 0.0 || *outline => {
+                    let own = border_color.as_ref().and_then(|c| c.resolve().ok());
+                    Stroke::new(
+                        ((*border_mm * self.view.zoom) as f32).max(1.5),
+                        own.map_or(color, |c| with_alpha(thread_color(c), alpha)),
+                    )
+                }
+                _ => Stroke::new(1.5, color),
+            };
             // Text has one ring per glyph contour; everything else has a single ring.
             for (pts, closed) in obj.geometry.rings() {
-                let mut pts: Vec<Pos2> =
-                    pts.iter().map(|&p| self.view.to_screen(rect, p)).collect();
+                let mut pts = thin_out(pts.iter().map(|&p| self.view.to_screen(rect, p)));
                 if pts.len() < 2 {
                     continue;
                 }
@@ -719,7 +1010,7 @@ impl App {
                         painter.add(Shape::convex_polygon(
                             pts,
                             with_alpha(color, alpha / 2),
-                            Stroke::new(1.5, color),
+                            edge,
                         ));
                     }
                     StitchSpec::Satin { width_mm, .. } => {
@@ -733,32 +1024,98 @@ impl App {
                         if closed {
                             pts.push(pts[0]);
                         }
-                        painter.add(Shape::line(pts, Stroke::new(1.5, color)));
+                        painter.add(Shape::line(pts, edge));
                     }
                 }
             }
         }
     }
 
+    /// Draw the stitches (up to the player's position, if it is open). The triangles are kept
+    /// between frames and only rebuilt when the stitches, the view or the player change.
     fn paint_stitches(&self, painter: &egui::Painter, rect: Rect) {
+        let key = StitchKey {
+            generation: self.preview.generation,
+            zoom: self.view.zoom,
+            origin: self.view.to_screen(rect, [0.0, 0.0]),
+            rect,
+            upto: self.player.as_ref().map(|p| p.at as usize),
+            shaded: self.thread_look,
+        };
+        let mut cache = self.stitch_cache.borrow_mut();
+        if cache.key != Some(key) {
+            cache.mesh = std::sync::Arc::new(self.stitch_mesh(rect, key.upto, key.shaded));
+            cache.key = Some(key);
+        }
+        painter.add(Shape::Mesh(cache.mesh.clone()));
+        drop(cache);
+        if let Some(n) = key.upto
+            && let Some(p) = self.needle_at(n)
+        {
+            let p = self.view.to_screen(rect, p);
+            painter.circle_stroke(p, 6.0, Stroke::new(2.0, Color32::WHITE));
+            painter.circle_stroke(p, 5.0, Stroke::new(2.0, ACCENT));
+        }
+    }
+
+    /// Where the needle is after `n` stitches (world mm).
+    pub fn needle_at(&self, n: usize) -> Option<[f64; 2]> {
+        let mut left = n.max(1);
+        for path in &self.preview.paths {
+            if left <= path.pts.len() {
+                let p = path.pts[left - 1];
+                return Some([p.x as f64, p.y as f64]);
+            }
+            left -= path.pts.len();
+        }
+        let p = self.preview.paths.last()?.pts.last()?;
+        Some([p.x as f64, p.y as f64])
+    }
+
+    fn stitch_mesh(&self, rect: Rect, upto: Option<usize>, shaded: bool) -> egui::Mesh {
         let v = self.view;
         let (lo, hi) = v.visible(rect);
-        let width = (0.3 * v.zoom).clamp(0.8, 3.0) as f32;
+        let (lo, hi) = (
+            pos2(lo[0] as f32, lo[1] as f32),
+            pos2(hi[0] as f32, hi[1] as f32),
+        );
+        let px = v.zoom as f32;
+        let origin = v.to_screen(rect, [0.0, 0.0]);
+        // Thread is about 0.4 mm thick; flat lines are drawn thinner so spacing shows.
+        let half = if shaded {
+            (0.4 * px).max(1.0) / 2.0
+        } else {
+            (0.3 * px).clamp(0.8, 3.0) / 2.0
+        };
+        // Zoomed out, a thread is about a pixel wide and full shading would just darken it.
+        let depth = (px / 14.0).clamp(0.2, 1.0);
+        let mut mesh = egui::Mesh::default();
+        let mut left = upto.unwrap_or(usize::MAX);
         for path in &self.preview.paths {
-            if path.hi.x < lo[0] as f32
-                || path.lo.x > hi[0] as f32
-                || path.hi.y < lo[1] as f32
-                || path.lo.y > hi[1] as f32
-            {
+            if left == 0 {
+                break;
+            }
+            let shown = path.pts.len().min(left);
+            left -= shown;
+            if path.hi.x < lo.x || path.lo.x > hi.x || path.hi.y < lo.y || path.lo.y > hi.y {
                 continue;
             }
-            let pts = path
-                .pts
-                .iter()
-                .map(|p| v.to_screen(rect, [p.x as f64, p.y as f64]))
-                .collect();
-            painter.add(Shape::line(pts, Stroke::new(width, path.color)));
+            for w in path.pts[..shown].windows(2) {
+                if w[0].x.max(w[1].x) < lo.x
+                    || w[0].x.min(w[1].x) > hi.x
+                    || w[0].y.max(w[1].y) < lo.y
+                    || w[0].y.min(w[1].y) > hi.y
+                {
+                    continue;
+                }
+                let (a, b) = (
+                    origin + w[0].to_vec2() * px,
+                    origin + w[1].to_vec2() * px,
+                );
+                push_stitch(&mut mesh, a, b, half, path.color, shaded, depth);
+            }
         }
+        mesh
     }
 
     fn paint_selection(&self, painter: &egui::Painter, rect: Rect) {
@@ -784,24 +1141,28 @@ impl App {
                 painter.rect_filled(r, 1.0, Color32::WHITE);
                 painter.rect_stroke(r, 1.0, Stroke::new(1.5, ACCENT), StrokeKind::Middle);
             }
-            if let (Some(h), Some((lo, hi))) = (self.rotate_handle_screen(rect), b.bounds()) {
-                let top = self.view.to_screen(rect, [(lo[0] + hi[0]) / 2.0, lo[1]]);
-                painter.line_segment(
-                    [Pos2::new(top.x, top.y - 5.0), h],
-                    Stroke::new(1.0, ACCENT),
+        }
+        if let Some(h) = self.rotate_handle_screen(rect) {
+            painter.line_segment(
+                [Pos2::new(h.x, h.y + ROTATE_PX - 5.0), h],
+                Stroke::new(1.0, ACCENT),
+            );
+            painter.circle_filled(h, 5.0, Color32::WHITE);
+            painter.circle_stroke(h, 5.0, Stroke::new(1.5, ACCENT));
+            if self.group_rotate.is_some() {
+                painter.text(
+                    h + Vec2::new(10.0, -4.0),
+                    egui::Align2::LEFT_BOTTOM,
+                    format!("{:.0}\u{b0}", self.rotate_deg),
+                    egui::FontId::proportional(13.0),
+                    ACCENT,
                 );
-                painter.circle_filled(h, 5.0, Color32::WHITE);
-                painter.circle_stroke(h, 5.0, Stroke::new(1.5, ACCENT));
-                if self.group_rotate.is_some() {
-                    painter.text(
-                        h + Vec2::new(10.0, -4.0),
-                        egui::Align2::LEFT_BOTTOM,
-                        format!("{:.0}\u{b0}", self.rotate_deg),
-                        egui::FontId::proportional(13.0),
-                        ACCENT,
-                    );
-                }
             }
+        }
+        for (_, p, _) in self.scale_handles(rect) {
+            let r = Rect::from_center_size(p, Vec2::splat(8.0));
+            painter.rect_filled(r, 1.0, ACCENT);
+            painter.rect_stroke(r, 1.0, Stroke::new(1.0, Color32::WHITE), StrokeKind::Outside);
         }
     }
 
@@ -814,12 +1175,41 @@ impl App {
             return;
         }
         let bbox = Rect::from_points(&pts).expand(5.0);
-        if closed {
-            pts.push(pts[0]);
+        let line = Stroke::new(2.0, with_alpha(ACCENT, 200));
+        if let Geometry::Curve { paths } = &obj.geometry {
+            for p in paths {
+                let mut pts: Vec<Pos2> = p
+                    .flatten()
+                    .iter()
+                    .map(|&q| self.view.to_screen(rect, q))
+                    .collect();
+                if p.closed && !pts.is_empty() {
+                    pts.push(pts[0]);
+                }
+                painter.add(Shape::line(pts, line));
+                for n in p.nodes.iter().filter(|_| handles) {
+                    for h in [n.handle_in, n.handle_out].into_iter().flatten() {
+                        painter.line_segment(
+                            [self.view.to_screen(rect, n.at), self.view.to_screen(rect, h)],
+                            Stroke::new(1.0, ACCENT),
+                        );
+                    }
+                }
+            }
+        } else {
+            if closed {
+                pts.push(pts[0]);
+            }
+            painter.add(Shape::line(pts, line));
         }
-        painter.add(Shape::line(pts, Stroke::new(2.0, with_alpha(ACCENT, 200))));
         painter.rect_stroke(bbox, 2.0, Stroke::new(1.0, ACCENT), StrokeKind::Outside);
-        for (_, p) in edit::handles(&obj.geometry).into_iter().filter(|_| handles) {
+        for (h, p) in edit::handles(&obj.geometry).into_iter().filter(|_| handles) {
+            if matches!(h, edit::Handle::In(_) | edit::Handle::Out(_)) {
+                let p = self.view.to_screen(rect, p);
+                painter.circle_filled(p, 3.5, Color32::WHITE);
+                painter.circle_stroke(p, 3.5, Stroke::new(1.5, ACCENT));
+                continue;
+            }
             let r = Rect::from_center_size(self.view.to_screen(rect, p), Vec2::splat(8.0));
             painter.rect_filled(r, 1.0, Color32::WHITE);
             painter.rect_stroke(r, 1.0, Stroke::new(1.5, ACCENT), StrokeKind::Middle);
@@ -976,24 +1366,31 @@ impl App {
                 painter.rect_filled(r, 0.0, with_alpha(ACCENT, 28));
                 painter.rect_stroke(r, 0.0, Stroke::new(1.0, ACCENT), StrokeKind::Middle);
             }
-            (Tool::Rect | Tool::Ellipse, Drag::Create { start }, Some(end)) => {
+            (Tool::Rect | Tool::Ellipse | Tool::Shape(_), Drag::Create { start }, Some(end)) => {
                 let end = self.snapped(end, self.alt_held);
-                let r = Rect::from_two_pos(
-                    self.view.to_screen(rect, start),
-                    self.view.to_screen(rect, end),
-                );
-                if self.tool == Tool::Rect {
-                    painter.rect_stroke(r, 0.0, stroke, StrokeKind::Middle);
-                } else {
-                    let (rx, ry) = (r.width() / 2.0, r.height() / 2.0);
-                    let pts = (0..=64)
-                        .map(|k| {
-                            let t = std::f32::consts::TAU * k as f32 / 64.0;
-                            r.center() + Vec2::new(rx * t.cos(), ry * t.sin())
-                        })
-                        .collect();
+                let Some(g) = self.drawn_shape(start, end) else {
+                    return;
+                };
+                for (pts, _) in g.rings() {
+                    let mut pts: Vec<Pos2> =
+                        pts.iter().map(|&p| self.view.to_screen(rect, p)).collect();
+                    pts.push(pts[0]);
                     painter.add(Shape::line(pts, stroke));
                 }
+            }
+            (Tool::Curve, _, cursor) if !self.pending.is_empty() => {
+                for &p in &self.pending {
+                    painter.circle_filled(self.view.to_screen(rect, p), 3.0, ACCENT);
+                }
+                let mut pts = self.pending.clone();
+                pts.extend(cursor);
+                let path = stitched_up_core::model::CurvePath::smooth(&pts, false);
+                let pts = path
+                    .flatten()
+                    .iter()
+                    .map(|&p| self.view.to_screen(rect, p))
+                    .collect();
+                painter.add(Shape::line(pts, stroke));
             }
             (Tool::Polyline, _, cursor) if !self.pending.is_empty() => {
                 let mut pts: Vec<Pos2> = self

@@ -4,8 +4,9 @@ use crate::edit;
 use crate::view::View;
 use eframe::egui::{self, Color32, Key, KeyboardShortcut, Modifiers, Pos2};
 use std::path::{Path, PathBuf};
+use stitched_up_core::formats::Format;
 use stitched_up_core::model::{CURRENT_VERSION, Geometry, HoopSpec, Project, Settings, StitchSpec};
-use stitched_up_core::{Compiled, Error, Stats, compile, preview};
+use stitched_up_core::{Compiled, Stats};
 
 /// State of an in-progress move of the selection; see `App::move_drag`.
 #[derive(Clone, Debug)]
@@ -30,7 +31,11 @@ pub enum Tool {
     Select,
     Rect,
     Ellipse,
+    /// Drag out the box of a ready-made shape.
+    Shape(edit::ShapeKind),
     Polyline,
+    /// Like `Polyline`, but a smooth curve is drawn through the points.
+    Curve,
     Text,
     /// Drag between two points to read their distance.
     Measure,
@@ -61,7 +66,7 @@ pub enum Drag {
     Move,
     /// Dragging a handle of the selected object; see `App::handle_drag`.
     Handle,
-    /// Dragging the rotate handle of a multi-selection; see `App::group_rotate`.
+    /// Dragging the rotate handle of the selection; see `App::group_rotate`.
     Rotate,
     Create {
         start: [f64; 2],
@@ -84,6 +89,13 @@ pub enum Drag {
         idx: usize,
         grab: [f64; 2],
         start: [f64; 2],
+    },
+    /// Turning reference layer `idx` about `center`, grabbed at `grab` with its angle at `start`.
+    RefRotate {
+        idx: usize,
+        center: [f64; 2],
+        grab: [f64; 2],
+        start: f64,
     },
     /// Scaling reference layer `idx` about `center` by a corner: `grab_dist` is the corner's
     /// starting distance from the center and `start_scale` the scale then.
@@ -109,6 +121,8 @@ pub struct DrawPath {
     pub pts: Vec<Pos2>,
     pub lo: Pos2,
     pub hi: Pos2,
+    /// Index of the path's thread block.
+    pub block: usize,
 }
 
 /// The compiled result of the current project, cached until the project changes.
@@ -123,6 +137,24 @@ pub struct Preview {
     /// Triangles (world mm) for each filled object that egui can't fill itself (concave shapes,
     /// holes, text); `None` for other objects. Indexed like `project.objects`.
     pub fills: Vec<Option<Vec<[[f64; 2]; 3]>>>,
+    /// Goes up every time `paths` is replaced, so cached drawings know they are stale.
+    pub generation: u64,
+}
+
+impl Preview {
+    /// Needle drops in the drawn paths, which is what the stitch player counts.
+    pub fn stitch_count(&self) -> usize {
+        self.paths.iter().map(|p| p.pts.len()).sum()
+    }
+}
+
+/// The stitch player: shows the design as it is sewn, up to stitch `at`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Player {
+    pub at: f64,
+    pub playing: bool,
+    /// Stitches per second.
+    pub speed: f64,
 }
 
 #[derive(Default)]
@@ -135,6 +167,8 @@ pub struct Args {
     /// Objects to select at startup (`--select 0,2`); the last is the primary one.
     pub select: Vec<usize>,
     pub mode: Option<ViewMode>,
+    /// Open the stitch player paused at this stitch.
+    pub stitch: Option<usize>,
 }
 
 pub struct App {
@@ -151,6 +185,9 @@ pub struct App {
     suppress_history: bool,
     /// The primary selected object (shown in the inspector and given handles).
     pub selected: Option<usize>,
+    /// The group being worked inside (double-click a group to enter it): clicks then select its
+    /// members rather than the whole group.
+    pub entered_group: Option<u32>,
     /// Text in the hex color box.
     pub hex_input: String,
     /// Degrees in the inspector's Rotate box.
@@ -165,6 +202,10 @@ pub struct App {
     pub tool: Tool,
     pub mode: ViewMode,
     pub show_grid: bool,
+    /// The mark at the hoop's center, and lines through it.
+    pub show_center: bool,
+    /// Fonts found on this computer.
+    pub fonts: crate::fonts::Installed,
     /// Rulers along the top and left of the canvas (guides are dragged out of them).
     pub show_rulers: bool,
     /// The last measurement made with the measure tool: its two end points, in mm.
@@ -185,7 +226,10 @@ pub struct App {
         crate::edit::Handle,
         Vec<(usize, stitched_up_core::model::Geometry)>,
     )>,
-    /// A multi-selection being rotated: the pivot (center of its box), the world point where
+    /// How far the corner being dragged is from the pointer (the corner handles of polylines and
+    /// curves sit a little outside the shape).
+    pub grab_offset: [f64; 2],
+    /// A selection being rotated: the pivot (center of its box), the world point where
     /// the drag grabbed the handle, and each object's original shape.
     pub group_rotate: Option<GroupRotate>,
     /// The angle of the rotation in progress, for the on-canvas readout.
@@ -219,6 +263,8 @@ pub struct App {
     pub list_drag: Option<usize>,
     /// Where each row of the object list was drawn last frame (for drag targets and tests).
     pub list_rows: Vec<eframe::egui::Rect>,
+    /// Where each row's hide button was drawn last frame (for tests).
+    pub list_eyes: Vec<eframe::egui::Rect>,
     /// An autosave left behind by a session that didn't exit cleanly, awaiting a decision.
     pub recover: Option<(stitched_up_core::store::Container, Option<PathBuf>)>,
     /// Seconds between autosaves of a modified project.
@@ -236,6 +282,15 @@ pub struct App {
     /// Palette index used for newly created shapes.
     pub color: u8,
     pub preview: Preview,
+    pub compiler: crate::compiler::Compiler,
+    /// Compile slow designs on a worker thread. Off when rendering headlessly, which needs the
+    /// result within the frame.
+    pub background_compile: bool,
+    /// The stitch player, while it is open.
+    pub player: Option<Player>,
+    /// Draw stitches as shaded thread instead of flat lines.
+    pub thread_look: bool,
+    pub stitch_cache: std::cell::RefCell<crate::canvas::StitchCache>,
     pub message: Option<(String, bool)>,
     /// Set while the "save changes?" dialog is open.
     pub confirm: Option<Pending>,
@@ -243,21 +298,6 @@ pub struct App {
     allow_close: bool,
     quit: bool,
     last_title: String,
-}
-
-/// Triangles for the on-canvas fill of an object, if it needs them (see `Preview::fills`).
-fn shape_fill(obj: &stitched_up_core::model::Object) -> Option<Vec<[[f64; 2]; 3]>> {
-    use stitched_up_core::model::{Geometry, StitchSpec};
-    if !matches!(obj.stitch, StitchSpec::Fill { .. })
-        || matches!(
-            obj.geometry,
-            Geometry::Rect { .. } | Geometry::Ellipse { .. }
-        )
-    {
-        return None;
-    }
-    let rings: Vec<Vec<[f64; 2]>> = obj.geometry.rings().into_iter().map(|(p, _)| p).collect();
-    Some(crate::tess::triangulate(&rings))
 }
 
 pub fn blank_project() -> Project {
@@ -272,10 +312,13 @@ pub fn blank_project() -> Project {
             satin_split_mm: 7.0,
             auto_underlay_mm: 3.5,
             smart_travel: true,
+            optimize_order: true,
             ..Settings::default()
         },
         guides: Vec::new(),
         references: Vec::new(),
+        group_parents: Default::default(),
+        thread_chart: None,
         objects: Vec::new(),
     }
 }
@@ -283,6 +326,7 @@ pub fn blank_project() -> Project {
 impl App {
     pub fn new(_cc: &eframe::CreationContext<'_>, args: Args) -> App {
         let mut app = App::from_args(args);
+        app.background_compile = true;
         if let Some(dir) = crate::persist::config_dir() {
             app.enable_persistence(crate::persist::Store::new(dir));
         }
@@ -373,6 +417,7 @@ impl App {
             in_gesture: false,
             suppress_history: false,
             selected: None,
+            entered_group: None,
             hex_input: String::new(),
             rotate_by: 15.0,
             extra: Default::default(),
@@ -381,6 +426,8 @@ impl App {
             tool: Tool::Select,
             mode: args.mode.unwrap_or(ViewMode::Both),
             show_grid: true,
+            show_center: true,
+            fonts: Default::default(),
             show_rulers: true,
             measure: None,
             snap_targets: Vec::new(),
@@ -396,6 +443,7 @@ impl App {
             ref_adjust: None,
             digitize: Default::default(),
             pending_digitize: None,
+            grab_offset: [0.0; 2],
             group_rotate: None,
             rotate_deg: 0.0,
             move_drag: None,
@@ -406,6 +454,7 @@ impl App {
             pending_svg: None,
             list_drag: None,
             list_rows: Vec::new(),
+            list_eyes: Vec::new(),
             recover: None,
             autosave_interval: 20.0,
             last_autosave: 0.0,
@@ -416,6 +465,11 @@ impl App {
             canvas_rect: egui::Rect::NOTHING,
             color: 10, // Red
             preview: Preview::default(),
+            compiler: Default::default(),
+            background_compile: false,
+            player: None,
+            thread_look: true,
+            stitch_cache: Default::default(),
             message: None,
             confirm: None,
             allow_close: false,
@@ -425,6 +479,11 @@ impl App {
         if let Some(file) = &args.file {
             app.open_path(file);
         }
+        app.player = args.stitch.map(|at| Player {
+            at: at as f64,
+            playing: false,
+            speed: 400.0,
+        });
         let n = app.project.objects.len();
         let mut picks: Vec<usize> = args.select.iter().copied().filter(|&i| i < n).collect();
         app.selected = picks.pop();
@@ -436,6 +495,7 @@ impl App {
 
     fn replace_project(&mut self, project: Project) {
         self.project = project;
+        self.entered_group = None;
         self.select_only(None);
         self.pending.clear();
         self.suppress_history = true;
@@ -488,7 +548,7 @@ impl App {
     }
 
     /// Called when the project differs from the start of the frame.
-    fn on_changed(&mut self, before: Project) {
+    fn on_changed(&mut self, before: Project, ctx: &egui::Context) {
         if self.suppress_history {
             self.suppress_history = false;
         } else {
@@ -504,69 +564,68 @@ impl App {
             self.autosave_due = true;
         }
         self.clamp_selection();
-        self.recompile();
+        self.compile_changed(ctx);
     }
 
     // ---- compile ---------------------------------------------------------------------
 
+    /// Compile now and wait for the result.
     pub fn recompile(&mut self) {
-        let fills: Vec<_> = self.project.objects.iter().map(shape_fill).collect();
-        match compile(&self.project) {
-            Ok(c) => {
-                let paths = preview::paths(&c.design)
-                    .into_iter()
-                    .map(|p| {
-                        let rgb = c
-                            .design
-                            .threads
-                            .get(p.thread)
-                            .and_then(|&t| jef::palette::color(t))
-                            .map_or(0, |c| c.rgb);
-                        let pts: Vec<Pos2> = p
-                            .points
-                            .iter()
-                            .map(|q| Pos2::new(q[0] as f32, q[1] as f32))
-                            .collect();
-                        let (mut lo, mut hi) = (pts[0], pts[0]);
-                        for q in &pts {
-                            lo = lo.min(*q);
-                            hi = hi.max(*q);
-                        }
-                        DrawPath {
-                            color: Color32::from_rgb(
-                                (rgb >> 16) as u8,
-                                (rgb >> 8) as u8,
-                                rgb as u8,
-                            ),
-                            pts,
-                            lo,
-                            hi,
-                        }
-                    })
-                    .collect();
+        self.compiler.forget();
+        let out = crate::compiler::build(&self.project);
+        self.compiler.finished();
+        self.take_compiled(out);
+    }
+
+    fn take_compiled(&mut self, out: crate::compiler::Output) {
+        match out.result {
+            Ok(Some((c, paths))) => {
                 self.preview = Preview {
                     paths,
                     stats: Some(c.stats.clone()),
                     warnings: c.warnings.clone(),
                     error: None,
                     compiled: Some(c),
-                    fills,
-                };
+                    fills: out.fills,
+                    generation: self.preview.generation + 1,
+                }
             }
-            Err(Error::Empty) => {
+            Ok(None) => {
                 self.preview = Preview {
-                    fills,
+                    fills: out.fills,
+                    generation: self.preview.generation + 1,
                     ..Preview::default()
                 }
             }
             Err(e) => {
                 // Keep showing the last good stitches while the user fixes the problem.
-                self.preview.error = Some(e.to_string());
+                self.preview.error = Some(e);
                 self.preview.stats = None;
                 self.preview.warnings.clear();
                 self.preview.compiled = None;
-                self.preview.fills = fills;
+                self.preview.fills = out.fills;
             }
+        }
+        let total = self.preview.stitch_count();
+        if let Some(p) = &mut self.player {
+            p.at = p.at.min(total as f64);
+        }
+    }
+
+    /// Compile a change: at once for a design that compiles quickly, otherwise on the worker
+    /// thread, keeping the old stitches on screen until the new ones arrive.
+    fn compile_changed(&mut self, ctx: &egui::Context) {
+        if self.background_compile && self.compiler.last_ms() > crate::compiler::SLOW_MS {
+            self.compiler.request(&self.project, ctx);
+        } else {
+            self.recompile();
+        }
+    }
+
+    /// Pick up stitches finished by the worker since the last frame.
+    fn poll_compiler(&mut self) {
+        if let Some(out) = self.compiler.poll() {
+            self.take_compiled(out);
         }
     }
 
@@ -726,6 +785,10 @@ impl App {
             .references
             .iter()
             .map(|r| r.asset.as_str())
+            .chain(self.project.objects.iter().filter_map(|o| match &o.geometry {
+                Geometry::Text { font_file, .. } => font_file.as_deref(),
+                _ => None,
+            }))
             .collect();
         stitched_up_core::store::write(&stitched_up_core::store::Container {
             project: self.project.clone(),
@@ -749,6 +812,7 @@ impl App {
         if renamed {
             path.set_extension("stitched");
         }
+        self.embed_fonts();
         let result = self.project_bytes().and_then(|bytes| {
             stitched_up_core::store::save_atomic(&path, &bytes).map_err(|e| e.to_string())
         });
@@ -769,14 +833,18 @@ impl App {
         }
     }
 
-    pub fn export_jef(&mut self) {
-        let Some(compiled) = &self.preview.compiled else {
+    pub fn export_design(&mut self) {
+        // The stitches on screen may still be catching up with the last edit.
+        if self.compiler.busy() {
+            self.recompile();
+        }
+        if self.preview.compiled.is_none() {
             self.say(
                 "Nothing to export: the design is empty or has errors.",
                 true,
             );
             return;
-        };
+        }
         let stem = self
             .path
             .as_ref()
@@ -784,19 +852,79 @@ impl App {
             .map(|s| s.to_string_lossy().into_owned())
             .or_else(|| (!self.project.name.is_empty()).then(|| self.project.name.clone()))
             .unwrap_or_else(|| "design".into());
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter("Janome JEF", &["jef"])
-            .set_file_name(format!("{stem}.jef"))
-            .save_file()
-        else {
+        let mut dialog = rfd::FileDialog::new().set_file_name(format!("{stem}.jef"));
+        for f in Format::ALL {
+            dialog = dialog.add_filter(f.label(), &[f.extension()]);
+        }
+        if let Some(path) = dialog.save_file() {
+            self.export_to(&path);
+        }
+    }
+
+    /// Write the stitches to `path`, in the format its extension names.
+    pub fn export_to(&mut self, path: &Path) {
+        let Some(compiled) = &self.preview.compiled else {
             return;
         };
+        let Some(format) = Format::of(path) else {
+            self.say("Export to a .jef, .dst or .pes file name", true);
+            return;
+        };
+        if format == Format::Jef && self.project.hoop == HoopSpec::H230x200 {
+            self.export_giga(path);
+            return;
+        }
         let result = compiled
-            .to_jef(None)
+            .to_bytes(format, &self.project.name)
             .map_err(|e| e.to_string())
-            .and_then(|bytes| std::fs::write(&path, bytes).map_err(|e| e.to_string()));
+            .and_then(|bytes| std::fs::write(path, bytes).map_err(|e| e.to_string()));
         match result {
-            Ok(()) => self.say(format!("Exported {}", path.display()), false),
+            Ok(()) => {
+                let note = match format {
+                    Format::Dst => " (DST has no colors: set them at the machine)",
+                    _ => "",
+                };
+                self.say(format!("Exported {}{note}", path.display()), false)
+            }
+            Err(e) => self.say(format!("Export failed: {e}"), true),
+        }
+    }
+
+    /// Write a Giga Hoop design as the two files the machine sews one after the other.
+    fn export_giga(&mut self, path: &Path) {
+        use stitched_up_core::giga;
+        type Written = (Vec<String>, Vec<u8>, Vec<String>);
+        let write = |project: &Project| -> Result<Written, String> {
+            let (parts, notes) = giga::split(project).map_err(|e| e.to_string())?;
+            let (mut names, mut numbers) = (Vec::new(), Vec::new());
+            for part in &parts {
+                let to = giga::part_path(path, part.number);
+                let bytes = part.compiled.to_jef(None).map_err(|e| e.to_string())?;
+                std::fs::write(&to, bytes).map_err(|e| format!("{}: {e}", to.display()))?;
+                names.push(to.file_name().unwrap_or_default().to_string_lossy().into());
+                numbers.push(part.number);
+            }
+            Ok((names, numbers, notes))
+        };
+        match write(&self.project) {
+            Ok((names, numbers, notes)) => {
+                let mut text = match (names.as_slice(), numbers.as_slice()) {
+                    ([one, two], _) => format!(
+                        "Exported {one} and {two}. Sew {one} first, turn the hoop around, then sew {two}"
+                    ),
+                    ([one], [2]) => format!(
+                        "Exported only {one}: everything is in the left half, so turn the hoop around before sewing"
+                    ),
+                    _ => format!(
+                        "Exported only {}: everything is in the right half",
+                        names.join(", ")
+                    ),
+                };
+                for n in &notes {
+                    text.push_str(&format!(". Note: {n}"));
+                }
+                self.say(text, false);
+            }
             Err(e) => self.say(format!("Export failed: {e}"), true),
         }
     }
@@ -824,7 +952,7 @@ impl App {
             self.request(Pending::Open);
         }
         if export {
-            self.export_jef();
+            self.export_design();
         }
         if new {
             self.request(Pending::New);
@@ -850,6 +978,9 @@ impl App {
             self.ungroup_selected();
         } else if group {
             self.group_selected();
+        }
+        if ctx.input_mut(|i| i.consume_shortcut(&cmd(Key::H))) {
+            self.toggle_hidden();
         }
         let (copy, cut, paste, select_all, rotate) = ctx.input_mut(|i| {
             let has = |i: &egui::InputState, f: fn(&egui::Event) -> bool| i.events.iter().any(f);
@@ -891,6 +1022,7 @@ impl App {
                 (Key::R, Tool::Rect),
                 (Key::E, Tool::Ellipse),
                 (Key::P, Tool::Polyline),
+                (Key::C, Tool::Curve),
                 (Key::T, Tool::Text),
                 (Key::M, Tool::Measure),
             ]
@@ -917,12 +1049,18 @@ impl App {
             self.delete_selected();
         }
         if escape {
+            if self.tool == Tool::Select && self.ref_adjust.is_none() {
+                self.leave_group();
+            }
             self.ref_adjust = None;
             self.pending.clear();
             self.tool = Tool::Select;
         }
         if enter {
             self.finish_polyline();
+        }
+        if ctx.input(|i| i.key_pressed(Key::Space)) && self.player.is_some() {
+            self.toggle_playing();
         }
         if home {
             self.need_fit = true;
@@ -963,7 +1101,7 @@ impl App {
     /// Shift/Ctrl-click: add `i` to the selection, or remove it if already there.
     pub fn toggle_selected(&mut self, i: usize) {
         // A grouped object brings its whole group in or out.
-        let members = edit::expand_groups(&self.project, &[i]);
+        let members = edit::expand_groups(&self.project, &[i], self.entered_group);
         let mut all = self.all_selected();
         if all.contains(&i) {
             all.retain(|k| !members.contains(k));
@@ -977,15 +1115,36 @@ impl App {
     pub fn select_set(&mut self, mut indices: Vec<usize>) {
         let n = self.project.objects.len();
         indices.retain(|&i| i < n);
-        let mut indices = edit::expand_groups(&self.project, &indices);
+        let mut indices = edit::expand_groups(&self.project, &indices, self.entered_group);
         self.selected = indices.pop();
         self.extra = indices.into_iter().collect();
     }
 
     pub fn select_all(&mut self) {
-        let n = self.project.objects.len();
-        self.selected = n.checked_sub(1);
-        self.extra = (0..n.saturating_sub(1)).collect();
+        let mut shown: Vec<usize> = (0..self.project.objects.len())
+            .filter(|&i| !self.project.objects[i].hidden)
+            .collect();
+        self.selected = shown.pop();
+        self.extra = shown.into_iter().collect();
+    }
+
+    /// Hide the selected objects, or show them if they are all hidden. Hidden objects are not
+    /// drawn and not sewn.
+    pub fn toggle_hidden(&mut self) {
+        let all = self.all_selected();
+        let hide = all.iter().any(|&i| !self.project.objects[i].hidden);
+        for i in all {
+            self.project.objects[i].hidden = hide;
+        }
+    }
+
+    /// Combine the selected shapes into one (see `edit::merge`).
+    pub fn merge_selected(&mut self, how: stitched_up_core::Combine) {
+        let all = self.all_selected();
+        match edit::merge(&mut self.project, &all, how) {
+            Ok(i) => self.select_only(Some(i)),
+            Err(e) => self.say(e, true),
+        }
     }
 
     pub fn delete_selected(&mut self) {
@@ -1002,10 +1161,7 @@ impl App {
         if all.len() < 2 {
             return;
         }
-        let id = edit::fresh_group(&self.project);
-        for i in all {
-            self.project.objects[i].group = Some(id);
-        }
+        edit::group(&mut self.project, &all, self.entered_group);
     }
 
     /// Turn two selected open polylines into one two-rail satin shape (the first is the left
@@ -1057,9 +1213,8 @@ impl App {
 
     /// Dissolve the groups of the selected objects (the objects stay as they are).
     pub fn ungroup_selected(&mut self) {
-        for i in self.all_selected() {
-            self.project.objects[i].group = None;
-        }
+        let all = self.all_selected();
+        edit::ungroup(&mut self.project, &all, self.entered_group);
     }
 
     pub fn duplicate_selected(&mut self) {
@@ -1070,7 +1225,7 @@ impl App {
                 let mut copy = self.project.objects[i].clone();
                 copy.geometry.translate(5.0, 5.0);
                 copy.id = None;
-                copy.group = None;
+                copy.group = self.entered_group;
                 self.project.objects.insert(i + 1, copy);
                 self.select_only(Some(i + 1));
             }
@@ -1160,19 +1315,41 @@ impl App {
         let first = self.project.objects.len();
         // Copies of a group form a new group of their own, not part of the original.
         let mut renamed: Vec<(u32, u32)> = Vec::new();
+        let parents = self.project.group_parents.clone();
         for mut o in objects {
             o.geometry.translate(offset, offset);
             o.id = None;
-            if let Some(g) = o.group {
-                let new = match renamed.iter().find(|(old, _)| *old == g) {
-                    Some(&(_, new)) => new,
-                    None => {
-                        let new = edit::fresh_group(&self.project);
-                        renamed.push((g, new));
-                        new
+            // Walk out through the nested groups, copying each one once.
+            let mut old = o.group;
+            let mut child: Option<u32> = None;
+            while let Some(g) = old {
+                if self.entered_group == Some(g) {
+                    // Pasting while inside a group adds to that group.
+                    match child {
+                        Some(c) => {
+                            self.project.group_parents.insert(c, g);
+                        }
+                        None => o.group = Some(g),
                     }
-                };
-                o.group = Some(new);
+                    break;
+                }
+                let seen = renamed.iter().find(|(old, _)| *old == g).map(|r| r.1);
+                let new = seen.unwrap_or_else(|| {
+                    let taken = renamed.iter().map(|r| r.1).max().unwrap_or(0);
+                    edit::fresh_group(&self.project).max(taken + 1)
+                });
+                match child {
+                    Some(c) => {
+                        self.project.group_parents.insert(c, new);
+                    }
+                    None => o.group = Some(new),
+                }
+                if seen.is_some() {
+                    break;
+                }
+                renamed.push((g, new));
+                child = Some(new);
+                old = parents.get(&g).copied();
             }
             self.project.objects.push(o);
         }
@@ -1219,10 +1396,151 @@ impl App {
         });
     }
 
+    /// Work inside the group of object `i`, one level in from where we are. Returns whether there
+    /// was a group to enter.
+    pub fn enter_group(&mut self, i: usize) -> bool {
+        let Some(g) = edit::group_unit(&self.project, i, self.entered_group) else {
+            return false;
+        };
+        self.entered_group = Some(g);
+        self.select_only(Some(i));
+        true
+    }
+
+    /// Step back out of the group being worked in, selecting it.
+    pub fn leave_group(&mut self) {
+        let Some(g) = self.entered_group else { return };
+        self.entered_group = self.project.group_parents.get(&g).copied();
+        let member = (0..self.project.objects.len())
+            .find(|&i| edit::group_chain(&self.project, i).contains(&g));
+        self.select_only(member);
+    }
+
+    /// Turn the selected shapes into curves with draggable handles, or curves into polylines.
+    pub fn convert_selected(&mut self, to_curve: bool) {
+        let mut skipped = 0;
+        for i in self.all_selected() {
+            let g = &self.project.objects[i].geometry;
+            let new = if to_curve {
+                g.to_curve()
+            } else {
+                let mut rings = g.rings();
+                match rings.len() {
+                    0 => None,
+                    1 => {
+                        let (points, closed) = rings.remove(0);
+                        Some(Geometry::Polyline { points, closed })
+                    }
+                    _ => Some(Geometry::Compound {
+                        rings: rings.into_iter().map(|r| r.0).collect(),
+                    }),
+                }
+            };
+            match new {
+                Some(g) => self.project.objects[i].geometry = g,
+                None => skipped += 1,
+            }
+        }
+        if skipped > 0 {
+            self.say("Text and two-rail shapes can't become curves", true);
+        }
+    }
+
+    /// Use a font file for the selected text. The font is copied into the project.
+    pub fn use_font_file(&mut self, i: usize, path: &Path) {
+        match self.embed_font(path) {
+            Ok(name) => {
+                if let Some(Geometry::Text { font_file, .. }) =
+                    self.project.objects.get_mut(i).map(|o| &mut o.geometry)
+                {
+                    *font_file = Some(name);
+                }
+            }
+            Err(e) => self.say(e, true),
+        }
+    }
+
+    fn embed_font(&mut self, path: &Path) -> Result<String, String> {
+        let bytes =
+            std::fs::read(path).map_err(|e| format!("Could not read {}: {e}", path.display()))?;
+        let ext = path
+            .extension()
+            .map_or_else(|| "ttf".into(), |e| e.to_string_lossy().into_owned());
+        let name = stitched_up_core::store::asset_name(&bytes, &ext);
+        stitched_up_core::text::register_font(&name, &bytes);
+        stitched_up_core::text::check_font_file(&name)?;
+        self.assets.insert(name.clone(), bytes);
+        Ok(name)
+    }
+
+    /// Copy fonts that text still refers to by path into the project, so it opens elsewhere.
+    fn embed_fonts(&mut self) {
+        for i in 0..self.project.objects.len() {
+            let Geometry::Text {
+                font_file: Some(f), ..
+            } = &self.project.objects[i].geometry
+            else {
+                continue;
+            };
+            let path = PathBuf::from(f);
+            if self.assets.contains_key(f) {
+                continue;
+            }
+            // A font that can't be read stays a path; compiling reports it.
+            if let Ok(name) = self.embed_font(&path)
+                && let Geometry::Text { font_file, .. } = &mut self.project.objects[i].geometry
+            {
+                *font_file = Some(name);
+                self.suppress_history = true;
+            }
+        }
+    }
+
+    /// Open the stitch player at the start, or close it.
+    pub fn toggle_player(&mut self) {
+        self.player = match self.player {
+            Some(_) => None,
+            None => Some(Player {
+                at: 0.0,
+                playing: true,
+                speed: 400.0,
+            }),
+        };
+    }
+
+    /// Play or pause, starting over from the end.
+    pub fn toggle_playing(&mut self) {
+        let total = self.preview.stitch_count() as f64;
+        if let Some(p) = &mut self.player {
+            p.playing = !p.playing;
+            if p.playing && p.at >= total {
+                p.at = 0.0;
+            }
+        }
+    }
+
+    fn advance_player(&mut self, ctx: &egui::Context) {
+        let total = self.preview.stitch_count() as f64;
+        if let Some(p) = &mut self.player
+            && p.playing
+        {
+            let dt = ctx.input(|i| i.stable_dt).min(0.1) as f64;
+            p.at = (p.at + p.speed * dt).min(total);
+            if p.at >= total {
+                p.playing = false;
+            } else {
+                ctx.request_repaint();
+            }
+        }
+    }
+
     pub fn finish_polyline(&mut self) {
         let mut pts = std::mem::take(&mut self.pending);
         pts.dedup_by(|a, b| (a[0] - b[0]).hypot(a[1] - b[1]) < 0.05);
-        if self.tool == Tool::Polyline && pts.len() >= 2 {
+        if self.tool == Tool::Curve && pts.len() >= 2 {
+            let path = stitched_up_core::model::CurvePath::smooth(&pts, false);
+            self.add_object(Geometry::Curve { paths: vec![path] });
+        } else if self.tool == Tool::Polyline && pts.len() >= 2 {
             self.add_object(stitched_up_core::model::Geometry::Polyline {
                 points: pts,
                 closed: false,
@@ -1258,6 +1576,8 @@ impl App {
         if !ctx.input(|i| i.pointer.any_down()) {
             self.in_gesture = false;
         }
+        self.poll_compiler();
+        self.advance_player(&ctx);
         let before = self.project.clone();
         if let Some(path) = self.pending_svg.take() {
             self.import_svg_path(&path);
@@ -1280,6 +1600,7 @@ impl App {
         self.shortcuts(&ctx);
         self.menu_bar(ui);
         self.status_bar(ui);
+        self.player_bar(ui);
         self.left_panel(ui);
         self.right_panel(ui);
         egui::CentralPanel::default()
@@ -1293,7 +1614,7 @@ impl App {
         }
 
         if self.project != before {
-            self.on_changed(before);
+            self.on_changed(before, &ctx);
         }
         let now = ctx.input(|i| i.time);
         self.autosave(now);

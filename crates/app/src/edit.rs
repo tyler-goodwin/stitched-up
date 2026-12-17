@@ -1,6 +1,9 @@
 //! Editing helpers that don't depend on the UI: hit testing and object creation.
 
-use stitched_up_core::model::{ColorSpec, Geometry, Guide, GuideAxis, Object, Project, StitchSpec};
+use stitched_up_core::{Combine, combine_areas};
+use stitched_up_core::model::{
+    ColorSpec, CurvePath, Geometry, Guide, GuideAxis, Node, Object, Project, StitchSpec,
+};
 
 /// Even-odd point-in-polygon test.
 pub fn point_in_polygon(p: [f64; 2], poly: &[[f64; 2]]) -> bool {
@@ -47,21 +50,81 @@ pub fn point_in_rings(p: [f64; 2], rings: &[Vec<[f64; 2]>]) -> bool {
     rings.iter().filter(|r| point_in_polygon(p, r)).count() % 2 == 1
 }
 
-/// `indices` plus every object that shares a group with one of them (sorted, no duplicates).
-pub fn expand_groups(project: &Project, indices: &[usize]) -> Vec<usize> {
-    let groups: Vec<u32> = indices
-        .iter()
-        .filter_map(|&i| project.objects.get(i)?.group)
-        .collect();
-    let mut out: Vec<usize> = project
-        .objects
-        .iter()
-        .enumerate()
-        .filter(|(i, o)| indices.contains(i) || o.group.is_some_and(|g| groups.contains(&g)))
-        .map(|(i, _)| i)
-        .collect();
-    out.dedup();
+/// The groups object `i` is in, innermost first.
+pub fn group_chain(project: &Project, i: usize) -> Vec<u32> {
+    let mut out = Vec::new();
+    let mut next = project.objects.get(i).and_then(|o| o.group);
+    while let Some(g) = next {
+        // A hand-edited file could contain a loop.
+        if out.contains(&g) {
+            break;
+        }
+        out.push(g);
+        next = project.group_parents.get(&g).copied();
+    }
     out
+}
+
+/// The group that a click on object `i` selects: the outermost one, or, while working inside
+/// group `entered`, the outermost one within it. `None` means just the object.
+pub fn group_unit(project: &Project, i: usize, entered: Option<u32>) -> Option<u32> {
+    let chain = group_chain(project, i);
+    match entered.and_then(|e| chain.iter().position(|&g| g == e)) {
+        Some(at) => at.checked_sub(1).map(|k| chain[k]),
+        None => chain.last().copied(),
+    }
+}
+
+/// `indices` plus every object that belongs to the same group as one of them (sorted, no
+/// duplicates); see [`group_unit`].
+pub fn expand_groups(project: &Project, indices: &[usize], entered: Option<u32>) -> Vec<usize> {
+    let units: Vec<u32> = indices
+        .iter()
+        .filter_map(|&i| group_unit(project, i, entered))
+        .collect();
+    (0..project.objects.len())
+        .filter(|i| {
+            indices.contains(i)
+                || group_chain(project, *i).iter().any(|g| units.contains(g))
+        })
+        .collect()
+}
+
+/// Put the selected units (objects, and whole groups) into one new group.
+pub fn group(project: &mut Project, indices: &[usize], entered: Option<u32>) {
+    let id = fresh_group(project);
+    for &i in indices {
+        match group_unit(project, i, entered) {
+            Some(g) if g != id => {
+                project.group_parents.insert(g, id);
+            }
+            Some(_) => {}
+            None => project.objects[i].group = Some(id),
+        }
+    }
+    if let Some(e) = entered {
+        project.group_parents.insert(id, e);
+    }
+}
+
+/// Dissolve the outermost group of each selected unit; groups inside it stay.
+pub fn ungroup(project: &mut Project, indices: &[usize], entered: Option<u32>) {
+    let units: std::collections::BTreeSet<u32> = indices
+        .iter()
+        .filter_map(|&i| group_unit(project, i, entered))
+        .collect();
+    for g in units {
+        let outer = project.group_parents.remove(&g);
+        for o in project.objects.iter_mut().filter(|o| o.group == Some(g)) {
+            o.group = outer;
+        }
+        project.group_parents.retain(|_, p| *p != g || outer.is_some());
+        if let Some(outer) = outer {
+            for p in project.group_parents.values_mut().filter(|p| **p == g) {
+                *p = outer;
+            }
+        }
+    }
 }
 
 /// The smallest group number not used by any object.
@@ -70,6 +133,7 @@ pub fn fresh_group(project: &Project) -> u32 {
         .objects
         .iter()
         .filter_map(|o| o.group)
+        .chain(project.group_parents.iter().flat_map(|(a, b)| [*a, *b]))
         .max()
         .map_or(1, |m| m + 1)
 }
@@ -79,7 +143,7 @@ pub fn fresh_group(project: &Project) -> u32 {
 pub fn snap_targets(project: &Project, exclude: &[usize]) -> Vec<Guide> {
     let mut out = project.guides.clone();
     for (i, obj) in project.objects.iter().enumerate() {
-        if exclude.contains(&i) {
+        if obj.hidden || exclude.contains(&i) {
             continue;
         }
         let Some((lo, hi)) = obj.geometry.bounds() else {
@@ -167,7 +231,7 @@ pub fn snap_boxes(project: &Project, exclude: &[usize]) -> Vec<Bounds> {
         .objects
         .iter()
         .enumerate()
-        .filter(|(i, _)| !exclude.contains(i))
+        .filter(|(i, o)| !o.hidden && !exclude.contains(i))
         .filter_map(|(_, o)| o.geometry.bounds())
         .collect()
 }
@@ -260,6 +324,11 @@ pub fn remap(g: &Geometry, lo: [f64; 2], hi: [f64; 2], nlo: [f64; 2], nhi: [f64;
             points: points.iter().map(|&p| map(p)).collect(),
             closed: *closed,
         },
+        Geometry::Curve { .. } => {
+            let mut g = g.clone();
+            g.map_curve_points(map);
+            g
+        }
         Geometry::Compound { rings } => Geometry::Compound {
             rings: rings
                 .iter()
@@ -361,6 +430,16 @@ pub fn rotate_group(
         .collect()
 }
 
+/// The points of a single open curve.
+fn open_curve(g: &Geometry) -> Option<Vec<[f64; 2]>> {
+    match g {
+        Geometry::Curve { paths } if paths.len() == 1 && !paths[0].closed => {
+            Some(paths[0].flatten())
+        }
+        _ => None,
+    }
+}
+
 /// A two-rail shape from two open polylines. The second rail is reversed if that makes its
 /// start the nearer one to the first rail's start, so the stitches don't cross.
 pub fn two_rail_from(project: &Project, a: usize, b: usize) -> Option<Geometry> {
@@ -369,6 +448,7 @@ pub fn two_rail_from(project: &Project, a: usize, b: usize) -> Option<Geometry> 
             points,
             closed: false,
         } if points.len() >= 2 => Some(points.clone()),
+        g @ Geometry::Curve { .. } => open_curve(g),
         _ => None,
     };
     let (left, mut right) = (open(a)?, open(b)?);
@@ -384,12 +464,12 @@ pub fn two_rail_from(project: &Project, a: usize, b: usize) -> Option<Geometry> 
 /// Lay the text object `text` along the open polyline object `line`: the text object with its
 /// path set, if the two are a text and an open polyline.
 pub fn text_on_line(project: &Project, text: usize, line: usize) -> Option<Geometry> {
-    let Geometry::Polyline {
-        points,
-        closed: false,
-    } = &project.objects.get(line)?.geometry
-    else {
-        return None;
+    let points = match &project.objects.get(line)?.geometry {
+        Geometry::Polyline {
+            points,
+            closed: false,
+        } => points.clone(),
+        g => open_curve(g)?,
     };
     if points.len() < 2 {
         return None;
@@ -398,7 +478,7 @@ pub fn text_on_line(project: &Project, text: usize, line: usize) -> Option<Geome
     let Geometry::Text { path, .. } = &mut g else {
         return None;
     };
-    *path = points.clone();
+    *path = points;
     Some(g)
 }
 
@@ -583,6 +663,175 @@ pub fn move_objects(project: &mut Project, moving: &[usize], slot: usize) -> Vec
     new
 }
 
+/// Ready-made shapes that are drawn by dragging out their box.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ShapeKind {
+    Circle,
+    RoundedRect,
+    Heart,
+    Star,
+    Diamond,
+    Arch,
+}
+
+impl ShapeKind {
+    pub const ALL: [(ShapeKind, &'static str); 6] = [
+        (ShapeKind::Circle, "Circle"),
+        (ShapeKind::RoundedRect, "Rounded rectangle"),
+        (ShapeKind::Heart, "Heart"),
+        (ShapeKind::Star, "Star"),
+        (ShapeKind::Diamond, "Diamond"),
+        (ShapeKind::Arch, "Arch"),
+    ];
+
+    pub fn name(self) -> &'static str {
+        Self::ALL.iter().find(|s| s.0 == self).map_or("", |s| s.1)
+    }
+}
+
+/// Handle length that makes a curve segment a quarter of an ellipse, per unit of radius.
+const QUARTER: f64 = 0.552_284_749_8;
+
+/// The shape `kind` filling the box `lo..hi` (a circle takes the largest that fits, centered).
+pub fn shape(kind: ShapeKind, lo: [f64; 2], hi: [f64; 2]) -> Geometry {
+    let (w, h) = (hi[0] - lo[0], hi[1] - lo[1]);
+    let mid = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
+    let node = |at: [f64; 2], a: Option<[f64; 2]>, b: Option<[f64; 2]>| Node {
+        at,
+        handle_in: a,
+        handle_out: b,
+    };
+    let curve = |nodes| Geometry::Curve {
+        paths: vec![CurvePath {
+            nodes,
+            closed: true,
+        }],
+    };
+    let polygon = |points| Geometry::Polyline {
+        points,
+        closed: true,
+    };
+    // Stretch a shape drawn at any size to fill the box exactly.
+    let fit = |g: Geometry| match g.bounds() {
+        Some((a, b)) => remap(&g, a, b, lo, hi),
+        None => g,
+    };
+    match kind {
+        ShapeKind::Circle => {
+            let r = w.min(h) / 2.0;
+            Geometry::Ellipse {
+                cx: mid[0],
+                cy: mid[1],
+                rx: r,
+                ry: r,
+            }
+        }
+        ShapeKind::Diamond => polygon(vec![
+            [mid[0], lo[1]],
+            [hi[0], mid[1]],
+            [mid[0], hi[1]],
+            [lo[0], mid[1]],
+        ]),
+        ShapeKind::Star => fit(polygon(
+            (0..10)
+                .map(|k| {
+                    let r = if k % 2 == 0 { 1.0 } else { 0.382 };
+                    let t = std::f64::consts::PI * f64::from(k) / 5.0;
+                    [r * t.sin(), -r * t.cos()]
+                })
+                .collect(),
+        )),
+        ShapeKind::Heart => fit(curve(vec![
+            node([0.5, 0.25], Some([0.5, 0.0]), Some([0.5, 0.0])),
+            node([1.0, 0.33], Some([1.0, 0.0]), Some([1.0, 0.6])),
+            node([0.5, 1.0], Some([0.66, 0.8]), Some([0.34, 0.8])),
+            node([0.0, 0.33], Some([0.0, 0.6]), Some([0.0, 0.0])),
+        ])),
+        ShapeKind::RoundedRect => {
+            let r = w.min(h) * 0.2;
+            let k = r * (1.0 - QUARTER);
+            let ([x0, y0], [x1, y1]) = (lo, hi);
+            curve(vec![
+                node([x0 + r, y0], Some([x0 + k, y0]), None),
+                node([x1 - r, y0], None, Some([x1 - k, y0])),
+                node([x1, y0 + r], Some([x1, y0 + k]), None),
+                node([x1, y1 - r], None, Some([x1, y1 - k])),
+                node([x1 - r, y1], Some([x1 - k, y1]), None),
+                node([x0 + r, y1], None, Some([x0 + k, y1])),
+                node([x0, y1 - r], Some([x0, y1 - k]), None),
+                node([x0, y0 + r], None, Some([x0, y0 + k])),
+            ])
+        }
+        ShapeKind::Arch => {
+            // Straight sides under half an ellipse; a wide, low box gets a flatter top.
+            let ry = (w / 2.0).min(h * 0.8);
+            let (kx, ky) = (w / 2.0 * QUARTER, ry * QUARTER);
+            let y = lo[1] + ry;
+            curve(vec![
+                node([lo[0], y], None, Some([lo[0], y - ky])),
+                node(
+                    [mid[0], lo[1]],
+                    Some([mid[0] - kx, lo[1]]),
+                    Some([mid[0] + kx, lo[1]]),
+                ),
+                node([hi[0], y], Some([hi[0], y - ky]), None),
+                Node::corner(hi),
+                Node::corner([lo[0], hi[1]]),
+            ])
+        }
+    }
+}
+
+/// Combine the areas of the objects at `indices` into one shape. It takes the place, stitch and
+/// color of the first (the lowest in the design); with `Combine::Without` the others are cut out
+/// of it. Returns the index of the result, or why it can't be done (the project is then
+/// unchanged).
+pub fn merge(
+    project: &mut Project,
+    indices: &[usize],
+    how: Combine,
+) -> Result<usize, &'static str> {
+    let mut all = indices.to_vec();
+    all.sort_unstable();
+    all.dedup();
+    if all.len() < 2 {
+        return Err("Select two or more shapes to combine");
+    }
+    let (first, rest) = (all[0], &all[1..]);
+    let area = |i: usize| -> Result<Vec<Vec<[f64; 2]>>, &'static str> {
+        let o = &project.objects[i];
+        let filled = matches!(o.stitch, StitchSpec::Fill { .. });
+        let rings = o.geometry.rings();
+        if rings.is_empty()
+            || rings
+                .iter()
+                .any(|(r, closed)| r.len() < 3 || !(*closed || filled))
+        {
+            return Err("Open lines have no area to combine: close them first");
+        }
+        Ok(rings.into_iter().map(|r| r.0).collect())
+    };
+    let mut rings = area(first)?;
+    for &i in rest {
+        rings = combine_areas(&rings, &area(i)?, how);
+    }
+    let geometry = match rings.len() {
+        0 => return Err("Nothing would be left of these shapes"),
+        1 => Geometry::Polyline {
+            points: rings.remove(0),
+            closed: true,
+        },
+        _ => Geometry::Compound { rings },
+    };
+    let o = &mut project.objects[first];
+    o.geometry = geometry;
+    o.id = None;
+    for &i in rest.iter().rev() {
+        project.objects.remove(i);
+    }
+    Ok(first)
+}
+
 /// The topmost (last-sewn) object under `p`. Filled shapes are hit anywhere inside;
 /// everything is hit within `tol` mm of its outline (plus half the width of a satin).
 pub fn hit(project: &Project, p: [f64; 2], tol: f64) -> Option<usize> {
@@ -591,6 +840,7 @@ pub fn hit(project: &Project, p: [f64; 2], tol: f64) -> Option<usize> {
         .iter()
         .enumerate()
         .rev()
+        .filter(|(_, obj)| !obj.hidden)
         .find_map(|(i, obj)| {
             let reach = tol
                 + match obj.stitch {
@@ -601,10 +851,17 @@ pub fn hit(project: &Project, p: [f64; 2], tol: f64) -> Option<usize> {
                 };
             let filled = matches!(obj.stitch, StitchSpec::Fill { .. })
                 || matches!(obj.geometry, Geometry::Rails { .. });
-            if let Geometry::Compound { rings } = &obj.geometry {
+            if matches!(
+                obj.geometry,
+                Geometry::Compound { .. } | Geometry::Curve { .. }
+            ) {
                 // Holes are not hit: even-odd over all the outlines.
-                let on_outline = rings.iter().any(|r| dist_to_polyline(p, r, true) <= reach);
-                let in_fill = filled && point_in_rings(p, rings);
+                let rings = obj.geometry.rings();
+                let on_outline = rings
+                    .iter()
+                    .any(|(r, closed)| dist_to_polyline(p, r, *closed) <= reach);
+                let rings: Vec<_> = rings.into_iter().map(|r| r.0).collect();
+                let in_fill = filled && point_in_rings(p, &rings);
                 return (on_outline || in_fill).then_some(i);
             }
             let (pts, closed) = obj.geometry.to_points();
@@ -660,8 +917,11 @@ pub fn palette_display_order() -> (&'static [u8], usize) {
 /// A draggable handle on the selected object.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Handle {
-    /// A polyline vertex.
+    /// A polyline vertex, or a curve node (numbered across all the curve's paths).
     Point(usize),
+    /// The handle pulling the segment that arrives at / leaves a curve node.
+    In(usize),
+    Out(usize),
     /// A side or corner of the bounding box. `sx`/`sy` say which sides move: -1 left/top,
     /// 1 right/bottom, 0 neither (so `(1, 0)` is the right edge and `(-1, -1)` the top-left corner).
     Edge { sx: i8, sy: i8 },
@@ -680,8 +940,13 @@ fn box_of(g: &Geometry) -> Option<([f64; 2], [f64; 2])> {
         } => Some(([x, y], [x + width, y + height])),
         &Geometry::Ellipse { cx, cy, rx, ry } => Some(([cx - rx, cy - ry], [cx + rx, cy + ry])),
         Geometry::Text { .. } | Geometry::Compound { .. } | Geometry::Rails { .. } => g.bounds(),
-        Geometry::Polyline { .. } => None,
+        Geometry::Polyline { .. } | Geometry::Curve { .. } => None,
     }
+}
+
+/// Node `i` of a curve, counting through its paths.
+fn node_mut(paths: &mut [CurvePath], i: usize) -> Option<&mut Node> {
+    paths.iter_mut().flat_map(|p| &mut p.nodes).nth(i)
 }
 
 /// Handles for an object and where they sit (world mm). Polylines get a handle per vertex;
@@ -694,6 +959,20 @@ pub fn handles(g: &Geometry) -> Vec<(Handle, [f64; 2])> {
             .enumerate()
             .map(|(i, p)| (Handle::Point(i), *p))
             .collect();
+    }
+    if let Geometry::Curve { paths } = g {
+        let nodes = || paths.iter().flat_map(|p| &p.nodes).enumerate();
+        // Nodes first, so a handle lying on its node doesn't hide it.
+        let mut out: Vec<_> = nodes().map(|(i, n)| (Handle::Point(i), n.at)).collect();
+        out.extend(nodes().flat_map(|(i, n)| {
+            [
+                n.handle_in.map(|p| (Handle::In(i), p)),
+                n.handle_out.map(|p| (Handle::Out(i), p)),
+            ]
+            .into_iter()
+            .flatten()
+        }));
+        return out;
     }
     let Some((lo, hi)) = box_of(g) else {
         return Vec::new();
@@ -729,6 +1008,43 @@ pub fn apply_handle(original: &Geometry, handle: Handle, to: [f64; 2]) -> Geomet
                 && let Some(p) = points.get_mut(i)
             {
                 *p = to;
+            }
+            if let Geometry::Curve { paths } = &mut g
+                && let Some(n) = node_mut(paths, i)
+            {
+                // The handles come along.
+                let d = [to[0] - n.at[0], to[1] - n.at[1]];
+                let shift = |p: [f64; 2]| [p[0] + d[0], p[1] + d[1]];
+                *n = Node {
+                    at: to,
+                    handle_in: n.handle_in.map(shift),
+                    handle_out: n.handle_out.map(shift),
+                };
+            }
+        }
+        Handle::In(i) | Handle::Out(i) => {
+            if let Geometry::Curve { paths } = &mut g
+                && let Some(n) = node_mut(paths, i)
+            {
+                let at = n.at;
+                let (moved, other) = match handle {
+                    Handle::In(_) => (&mut n.handle_in, &mut n.handle_out),
+                    _ => (&mut n.handle_out, &mut n.handle_in),
+                };
+                // On a smooth node the other handle turns to stay in line.
+                if let (Some(m), Some(o)) = (*moved, *other) {
+                    let (a, b) = ([m[0] - at[0], m[1] - at[1]], [o[0] - at[0], o[1] - at[1]]);
+                    let (la, lb) = (a[0].hypot(a[1]), b[0].hypot(b[1]));
+                    let smooth = la > 1e-6
+                        && lb > 1e-6
+                        && (a[0] * b[0] + a[1] * b[1]) / (la * lb) < -0.999;
+                    let t = [to[0] - at[0], to[1] - at[1]];
+                    let lt = t[0].hypot(t[1]);
+                    if smooth && lt > 1e-6 {
+                        *other = Some([at[0] - t[0] / lt * lb, at[1] - t[1] / lt * lb]);
+                    }
+                }
+                *moved = Some(to);
             }
         }
         Handle::Edge { sx, sy } => {
@@ -798,11 +1114,80 @@ pub fn apply_handle(original: &Geometry, handle: Handle, to: [f64; 2]) -> Geomet
                         p[1] = nlo[1] + (p[1] - lo[1]) / h * (nhi[1] - nlo[1]);
                     }
                 }
-                Geometry::Polyline { .. } => {}
+                Geometry::Polyline { .. } | Geometry::Curve { .. } => {}
             }
         }
     }
     g
+}
+
+/// Add a node to the curve where it passes nearest `p`, if that is within `tol`. The curve keeps
+/// its shape.
+pub fn insert_node(paths: &mut [CurvePath], p: [f64; 2], tol: f64) -> bool {
+    let best = paths
+        .iter()
+        .enumerate()
+        .flat_map(|(k, path)| {
+            path.flatten_with()
+                .into_iter()
+                .map(move |(q, seg, t)| (k, seg, t, (q[0] - p[0]).hypot(q[1] - p[1])))
+        })
+        .min_by(|a, b| a.3.total_cmp(&b.3));
+    let straight = paths
+        .iter()
+        .enumerate()
+        .flat_map(|(k, path)| (0..path.segments()).map(move |s| (k, s, path.segment(s))))
+        .filter(|(.., (_, straight))| *straight)
+        .filter_map(|(k, s, (c, _))| {
+            let (_, q, d) = nearest_segment(&[c[0], c[3]], false, p)?;
+            let len = (c[3][0] - c[0][0]).hypot(c[3][1] - c[0][1]).max(1e-9);
+            Some((k, s, (q[0] - c[0][0]).hypot(q[1] - c[0][1]) / len, d))
+        })
+        .min_by(|a, b| a.3.total_cmp(&b.3));
+    let Some((k, seg, t, _)) = [best, straight]
+        .into_iter()
+        .flatten()
+        .min_by(|a, b| a.3.total_cmp(&b.3))
+        .filter(|b| b.3 <= tol)
+    else {
+        return false;
+    };
+    let path = &mut paths[k];
+    if !(0.001..=0.999).contains(&t) {
+        return false; // on an existing node
+    }
+    let (c, straight) = path.segment(seg);
+    let lerp = |a: [f64; 2], b: [f64; 2]| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+    let next = (seg + 1) % path.nodes.len();
+    let node = if straight {
+        Node::corner(lerp(c[0], c[3]))
+    } else {
+        // De Casteljau: the two halves together are exactly the old segment.
+        let (a, b, d) = (lerp(c[0], c[1]), lerp(c[1], c[2]), lerp(c[2], c[3]));
+        let (e, f) = (lerp(a, b), lerp(b, d));
+        path.nodes[seg].handle_out = Some(a);
+        path.nodes[next].handle_in = Some(d);
+        Node {
+            at: lerp(e, f),
+            handle_in: Some(e),
+            handle_out: Some(f),
+        }
+    };
+    path.nodes.insert(seg + 1, node);
+    true
+}
+
+/// Remove node `i` (a path keeps at least two).
+pub fn remove_node(paths: &mut [CurvePath], mut i: usize) {
+    for p in paths {
+        if i < p.nodes.len() {
+            if p.nodes.len() > 2 {
+                p.nodes.remove(i);
+            }
+            return;
+        }
+        i -= p.nodes.len();
+    }
 }
 
 /// The segment of a polyline nearest to `p`: `(index to insert a new point at, the nearest point
@@ -859,9 +1244,14 @@ pub fn default_fill() -> StitchSpec {
         border_mm: 0.0,
         border_density_mm: None,
         border_underlay: false,
+        border_color: None,
         style: Default::default(),
         angle_end_deg: None,
         stagger: Default::default(),
+        density_end_mm: None,
+        inset_mm: 0.0,
+        motif: Default::default(),
+        motif_mm: 5.0,
     }
 }
 
@@ -869,11 +1259,18 @@ pub fn default_running() -> StitchSpec {
     StitchSpec::Running {
         length_mm: 2.5,
         centerline: false,
+        style: Default::default(),
+        motif: Default::default(),
+        motif_mm: 5.0,
     }
 }
 
 pub fn default_cross() -> StitchSpec {
-    StitchSpec::Cross { size_mm: 2.0 }
+    StitchSpec::Cross {
+        size_mm: 2.0,
+        angle_deg: 0.0,
+        partial: true,
+    }
 }
 
 pub fn default_sequins() -> StitchSpec {
@@ -885,6 +1282,8 @@ pub fn default_applique() -> StitchSpec {
         width_mm: 3.0,
         density_mm: 0.4,
         guide_color: None,
+        tack: Default::default(),
+        offset_mm: 0.0,
     }
 }
 
@@ -902,11 +1301,14 @@ pub fn default_satin() -> StitchSpec {
 pub fn new_object(geometry: Geometry, jef_color: u8) -> Object {
     let stitch = match geometry {
         Geometry::Polyline { closed: false, .. } => default_running(),
+        Geometry::Curve { ref paths } if paths.iter().any(|p| !p.closed) => default_running(),
         _ => default_fill(),
     };
     Object {
         id: None,
         group: None,
+        pull_mm: None,
+        hidden: false,
         geometry,
         stitch,
         color: ColorSpec::Jef { jef: jef_color },
@@ -935,6 +1337,7 @@ pub fn label(obj: &Object) -> String {
         Geometry::Rect { .. } => "Rectangle",
         Geometry::Ellipse { .. } => "Ellipse",
         Geometry::Compound { .. } => "Shape",
+        Geometry::Curve { .. } => "Curve",
         Geometry::Rails { .. } => "Two-rail",
         Geometry::Text { .. } => unreachable!("handled above"),
     };
@@ -1079,6 +1482,8 @@ mod tests {
             objects: vec![Object {
                 id: None,
                 group: None,
+                pull_mm: None,
+                hidden: false,
                 geometry: donut(),
                 stitch: default_fill(),
                 color: ColorSpec::Jef { jef: 1 },
@@ -1101,6 +1506,8 @@ mod tests {
             p.objects.push(Object {
                 id: Some(format!("o{i}")),
                 group: None,
+                pull_mm: None,
+                hidden: false,
                 geometry: Geometry::Rect {
                     x: 0.0,
                     y: 0.0,
@@ -1124,6 +1531,8 @@ mod tests {
             p.objects.push(Object {
                 id: Some(format!("o{k}")),
                 group: None,
+                pull_mm: None,
+                hidden: false,
                 geometry: Geometry::Rect {
                     x,
                     y,
@@ -1148,13 +1557,13 @@ mod tests {
         p.objects[3].group = Some(3);
         p.objects[4].group = Some(7);
         assert_eq!(
-            expand_groups(&p, &[0]),
+            expand_groups(&p, &[0], None),
             vec![0],
             "an ungrouped object stays alone"
         );
-        assert_eq!(expand_groups(&p, &[1]), vec![1, 3]);
-        assert_eq!(expand_groups(&p, &[3, 0]), vec![0, 1, 3]);
-        assert_eq!(expand_groups(&p, &[1, 4]), vec![1, 3, 4]);
+        assert_eq!(expand_groups(&p, &[1], None), vec![1, 3]);
+        assert_eq!(expand_groups(&p, &[3, 0], None), vec![0, 1, 3]);
+        assert_eq!(expand_groups(&p, &[1, 4], None), vec![1, 3, 4]);
         assert_eq!(fresh_group(&p), 8);
         assert_eq!(fresh_group(&numbered(2)), 1);
     }
@@ -1320,6 +1729,8 @@ mod tests {
         let line = |pts: &[[f64; 2]]| Object {
             id: None,
             group: None,
+            pull_mm: None,
+            hidden: false,
             geometry: Geometry::Polyline {
                 points: pts.to_vec(),
                 closed: false,
@@ -1327,6 +1738,9 @@ mod tests {
             stitch: StitchSpec::Running {
         length_mm: 2.5,
         centerline: false,
+        style: Default::default(),
+        motif: Default::default(),
+        motif_mm: 5.0,
     },
             color: ColorSpec::Jef { jef: 1 },
         };
@@ -1353,6 +1767,8 @@ mod tests {
         p.objects.push(Object {
             id: None,
             group: None,
+            pull_mm: None,
+            hidden: false,
             geometry: Geometry::Text {
                 text: "ABC".into(),
                 x: 0.0,
@@ -1373,6 +1789,8 @@ mod tests {
         p.objects.push(Object {
             id: None,
             group: None,
+            pull_mm: None,
+            hidden: false,
             geometry: Geometry::Polyline {
                 points: vec![[0.0, 20.0], [30.0, 20.0]],
                 closed: false,

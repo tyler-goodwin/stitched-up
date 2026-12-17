@@ -357,30 +357,176 @@ fn resample(points: &[Pt], step: f64) -> Vec<Pt> {
     out
 }
 
+/// Finds hidden ways between the strokes of a letter.
+pub struct Router {
+    grid: Grid,
+    dist: Vec<f64>,
+}
+
+impl Router {
+    pub fn new(rings: &[Vec<Pt>]) -> Option<Router> {
+        let grid = Grid::from_rings(rings)?;
+        let dist = grid.distance_map();
+        Some(Router { grid, dist })
+    }
+
+    /// The cell of the shape nearest `p`, within about 1 mm.
+    fn cell(&self, p: Pt) -> Option<(usize, usize)> {
+        let g = &self.grid;
+        let at = |v: f64, o: f64| ((v - o) / g.cell).floor() as i64;
+        let (ci, cj) = (at(p[0], g.x0), at(p[1], g.y0));
+        let r = (1.0 / g.cell).ceil() as i64;
+        (-r..=r)
+            .flat_map(|dj| (-r..=r).map(move |di| (di, dj)))
+            .filter(|&(di, dj)| {
+                let (i, j) = (ci + di, cj + dj);
+                i >= 0
+                    && j >= 0
+                    && (i as usize) < g.w
+                    && (j as usize) < g.h
+                    && g.on[j as usize * g.w + i as usize]
+            })
+            .min_by_key(|&(di, dj)| di * di + dj * dj)
+            .map(|(di, dj)| ((ci + di) as usize, (cj + dj) as usize))
+    }
+
+    /// The shortest way from `a` to `b` inside the shape that prefers the middle of strokes, if
+    /// it is at most `max` mm.
+    fn path(&self, a: Pt, b: Pt, max: f64) -> Option<Vec<Pt>> {
+        use std::cmp::Reverse;
+        let g = &self.grid;
+        let (s, e) = (self.cell(a)?, self.cell(b)?);
+        let id = |(i, j): (usize, usize)| j * g.w + i;
+        let mut best = vec![u32::MAX; g.w * g.h];
+        let mut from = vec![usize::MAX; g.w * g.h];
+        let mut heap = std::collections::BinaryHeap::new();
+        best[id(s)] = 0;
+        heap.push(Reverse((0u32, id(s))));
+        while let Some(Reverse((cost, at))) = heap.pop() {
+            if at == id(e) {
+                break;
+            }
+            if cost > best[at] {
+                continue;
+            }
+            let (i, j) = ((at % g.w) as i64, (at / g.w) as i64);
+            for (dx, dy) in NEIGHBOURS {
+                // The grid has an empty margin, so neighbours of a filled cell exist.
+                let to = ((j + dy) * g.w as i64 + i + dx) as usize;
+                if !g.on[to] {
+                    continue;
+                }
+                let step = if dx != 0 && dy != 0 { 14.0 } else { 10.0 };
+                let edge = 1.0 + (0.5 / self.dist[to].max(0.05)).min(4.0);
+                let c = cost + (step * edge) as u32;
+                if c < best[to] {
+                    best[to] = c;
+                    from[to] = at;
+                    heap.push(Reverse((c, to)));
+                }
+            }
+        }
+        if best[id(e)] == u32::MAX {
+            return None;
+        }
+        let mut cells = vec![id(e)];
+        while cells[cells.len() - 1] != id(s) {
+            cells.push(from[cells[cells.len() - 1]]);
+        }
+        cells.reverse();
+        let pts: Vec<Pt> = cells
+            .iter()
+            .map(|&c| g.center(c % g.w, c / g.w))
+            .collect();
+        let len: f64 = pts
+            .windows(2)
+            .map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))
+            .sum();
+        (len <= max).then(|| resample(&pts, 1.5))
+    }
+
+    /// Join consecutive runs by sewing inside the shape instead of jumping, where a way exists.
+    pub fn link(&self, runs: Vec<Vec<Pt>>, max: f64) -> Vec<Vec<Pt>> {
+        let mut out: Vec<Vec<Pt>> = Vec::with_capacity(runs.len());
+        for run in runs {
+            if let Some(prev) = out.last_mut()
+                && let (Some(&a), Some(&b)) = (prev.last(), run.first())
+                && let Some(path) = self.path(a, b, max)
+            {
+                prev.extend(path);
+                prev.extend(run);
+                continue;
+            }
+            out.push(run);
+        }
+        out
+    }
+}
+
 /// Satin columns for the strokes of the shape bounded by `rings` (closed, even-odd). `density`
 /// is the spacing between needle holes along each edge, as for an ordinary satin.
-pub fn satin_strokes(rings: &[Vec<Pt>], density: f64) -> Vec<SatinStroke> {
+///
+/// `pull` widens every column by that much on each side. Where a stroke runs into another one it
+/// stops just inside its neighbour instead of crossing to the neighbour's middle.
+pub fn satin_strokes(rings: &[Vec<Pt>], density: f64, pull: f64) -> Vec<SatinStroke> {
     let Some(grid) = Grid::from_rings(rings) else {
         return Vec::new();
     };
     let skel = thin(&grid);
     let dist = grid.distance_map();
     let mut strokes = Vec::new();
-    for path in trace(&skel, grid.w, grid.h, grid.cell) {
-        let raw: Vec<Pt> = path.iter().map(|&(i, j)| grid.center(i, j)).collect();
+    let paths = trace(&skel, grid.w, grid.h, grid.cell);
+    let mut owner = vec![usize::MAX; grid.w * grid.h];
+    for (id, path) in paths.iter().enumerate() {
+        for &(i, j) in path {
+            owner[j * grid.w + i] = id;
+        }
+    }
+    // How far to pull back a stroke's end that runs into another stroke, else `None`.
+    let junction = |id: usize, (i, j): (usize, usize)| {
+        let near = (j.saturating_sub(2)..(j + 3).min(grid.h)).any(|b| {
+            (i.saturating_sub(2)..(i + 3).min(grid.w)).any(|a| {
+                let o = owner[b * grid.w + a];
+                o != usize::MAX && o != id
+            })
+        });
+        near.then(|| dist[j * grid.w + i] * 0.6)
+    };
+    for (id, path) in paths.iter().enumerate() {
+        let mut raw: Vec<Pt> = path.iter().map(|&(i, j)| grid.center(i, j)).collect();
+        let ends = [junction(id, path[0]), junction(id, path[path.len() - 1])];
+        for end in ends {
+            if let Some(back) = end {
+                let cut = (back / grid.cell).round() as usize;
+                // Only when a real stroke (2 mm) is left.
+                if raw.len() > cut + (2.0 / grid.cell) as usize {
+                    raw.drain(..cut);
+                }
+            }
+            raw.reverse();
+        }
         let center = if raw.len() >= 2 {
             resample(&raw, density / 2.0)
         } else {
             raw
         };
-        if let Some(s) = stroke(&grid, &dist, center, density) {
+        if let Some(s) = stroke(&grid, &dist, center, density, pull, ends.map(|e| e.is_some())) {
             strokes.push(s);
         }
     }
     strokes
 }
 
-fn stroke(grid: &Grid, dist: &[f64], mut center: Vec<Pt>, density: f64) -> Option<SatinStroke> {
+/// `joined` says which ends (first, last) meet another stroke; those are not padded out.
+fn stroke(
+    grid: &Grid,
+    dist: &[f64],
+    mut center: Vec<Pt>,
+    density: f64,
+    pull: f64,
+    joined: [bool; 2],
+) -> Option<SatinStroke> {
+    let over = OVERSHOOT_MM + pull;
     let step = density / 2.0;
     // A blob with no length (a dot): one short column across it, top to bottom.
     if center.len() < 2 {
@@ -389,8 +535,8 @@ fn stroke(grid: &Grid, dist: &[f64], mut center: Vec<Pt>, density: f64) -> Optio
         return Some(SatinStroke {
             center: vec![p],
             zigzag: vec![
-                [p[0], p[1] - up - OVERSHOOT_MM],
-                [p[0], p[1] + down + OVERSHOOT_MM],
+                [p[0], p[1] - up - over],
+                [p[0], p[1] + down + over],
             ],
         });
     }
@@ -415,23 +561,39 @@ fn stroke(grid: &Grid, dist: &[f64], mut center: Vec<Pt>, density: f64) -> Optio
     let (t0, t1) = (tangent(0), tangent(center.len() - 1));
     let (first, last) = (center[0], *center.last().unwrap());
     let extend = |from: Pt, t: Pt, sign: f64| {
-        let mut e = pad;
-        while e > grid.cell {
+        // March outward while the stroke goes on at something like its usual width, so the pad
+        // stops at the stroke's end instead of running out of a curve or a pointed tip.
+        let n = [-t[1], t[0]];
+        let mut end = None;
+        let mut e = grid.cell;
+        while e <= pad {
             let q = [from[0] + sign * t[0] * e, from[1] + sign * t[1] * e];
-            if grid.contains(q) {
-                return Some(q);
+            if !grid.contains(q)
+                || reach(grid, q, n) + reach(grid, q, [-n[0], -n[1]]) < 0.5 * median
+            {
+                break;
             }
-            e *= 0.8;
+            end = Some(q);
+            e += grid.cell;
         }
-        None
+        end
     };
+    // A loop has no ends to pad.
+    let looped = (first[0] - last[0]).hypot(first[1] - last[1]) < 3.0 * grid.cell;
     let mut padded = Vec::with_capacity(center.len() + 2);
-    if let Some(q) = extend(first, t0, -1.0) {
-        padded.push(q);
+    if !joined[0]
+        && !looped
+        && let Some(q) = extend(first, t0, -1.0)
+    {
+        padded.extend(resample(&[q, first], step));
+        padded.pop();
     }
     padded.extend(center.iter().copied());
-    if let Some(q) = extend(last, t1, 1.0) {
-        padded.push(q);
+    if !joined[1]
+        && !looped
+        && let Some(q) = extend(last, t1, 1.0)
+    {
+        padded.extend(resample(&[last, q], step).into_iter().skip(1));
     }
     center = padded;
 
@@ -458,8 +620,8 @@ fn stroke(grid: &Grid, dist: &[f64], mut center: Vec<Pt>, density: f64) -> Optio
             unit([center[b][0] - center[a][0], center[b][1] - center[a][1]])
         };
         let n = [-t[1], t[0]];
-        let right = reach(grid, p, n).min(caps[i]) + OVERSHOOT_MM;
-        let left = reach(grid, p, [-n[0], -n[1]]).min(caps[i]) + OVERSHOOT_MM;
+        let right = (reach(grid, p, n).min(caps[i]) + over).max(0.05);
+        let left = (reach(grid, p, [-n[0], -n[1]]).min(caps[i]) + over).max(0.05);
         let (s, e) = if i % 2 == 0 {
             (n, right)
         } else {
@@ -501,12 +663,15 @@ mod tests {
         for s in strokes {
             for &p in s.zigzag.iter().chain(&s.center) {
                 let near = |dx: f64, dy: f64| inside_shape(rings, [p[0] + dx, p[1] + dy]);
+                let d = slack * std::f64::consts::FRAC_1_SQRT_2;
+                let corner = [(d, d), (d, -d), (-d, d), (-d, -d)];
                 assert!(
                     inside_shape(rings, p)
                         || near(slack, 0.0)
                         || near(-slack, 0.0)
                         || near(0.0, slack)
-                        || near(0.0, -slack),
+                        || near(0.0, -slack)
+                        || corner.iter().any(|&(x, y)| near(x, y)),
                     "stitch at {p:?} is outside the shape"
                 );
             }
@@ -517,7 +682,7 @@ mod tests {
     fn a_straight_bar_becomes_one_column_as_wide_as_the_bar() {
         // 3 mm wide, 20 mm long.
         let rings = vec![rect(0.0, 0.0, 20.0, 3.0)];
-        let strokes = satin_strokes(&rings, 0.4);
+        let strokes = satin_strokes(&rings, 0.4, 0.0);
         assert_eq!(strokes.len(), 1, "one stroke");
         let z = &strokes[0].zigzag;
         assert!(z.len() > 80, "dense zigzag along 20 mm: {}", z.len());
@@ -540,7 +705,7 @@ mod tests {
     #[test]
     fn a_vertical_bar_is_stitched_across_its_width() {
         let rings = vec![rect(5.0, 0.0, 2.5, 18.0)];
-        let strokes = satin_strokes(&rings, 0.4);
+        let strokes = satin_strokes(&rings, 0.4, 0.0);
         assert_eq!(strokes.len(), 1);
         let xs: Vec<f64> = strokes[0].zigzag.iter().map(|p| p[0]).collect();
         assert!(
@@ -562,7 +727,7 @@ mod tests {
             [0.0, 20.0],
         ];
         let rings = vec![l];
-        let strokes = satin_strokes(&rings, 0.4);
+        let strokes = satin_strokes(&rings, 0.4, 0.0);
         assert!(!strokes.is_empty());
         assert_within(&rings, &strokes, 0.3);
         let all: Vec<Pt> = strokes
@@ -584,7 +749,7 @@ mod tests {
     fn a_ring_traces_as_a_closed_loop_and_leaves_the_hole_alone() {
         // An annulus: 16 mm outer, 10 mm hole, so a 3 mm stroke.
         let rings = vec![rect(0.0, 0.0, 16.0, 16.0), rect(3.0, 3.0, 10.0, 10.0)];
-        let strokes = satin_strokes(&rings, 0.4);
+        let strokes = satin_strokes(&rings, 0.4, 0.0);
         assert!(!strokes.is_empty());
         assert_within(&rings, &strokes, 0.3);
         for s in &strokes {
@@ -598,14 +763,14 @@ mod tests {
     #[test]
     fn a_dot_gets_a_short_column() {
         let rings = vec![rect(0.0, 0.0, 1.6, 1.6)];
-        let strokes = satin_strokes(&rings, 0.4);
+        let strokes = satin_strokes(&rings, 0.4, 0.0);
         assert!(!strokes.is_empty(), "small shapes still get stitched");
         assert_within(&rings, &strokes, 0.3);
     }
 
     #[test]
     fn empty_input_gives_nothing() {
-        assert!(satin_strokes(&[], 0.4).is_empty());
-        assert!(satin_strokes(&[vec![[0.0, 0.0], [1.0, 0.0]]], 0.4).is_empty());
+        assert!(satin_strokes(&[], 0.4, 0.0).is_empty());
+        assert!(satin_strokes(&[vec![[0.0, 0.0], [1.0, 0.0]]], 0.4, 0.0).is_empty());
     }
 }

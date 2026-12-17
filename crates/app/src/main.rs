@@ -7,9 +7,15 @@
 //! `--render` paints the UI to a PNG with a software rasterizer and exits. It never opens a
 //! window, so it is safe to run from scripts and agent sessions.
 
+// A windowed program: without this Windows opens a console next to the editor. Output of
+// `--render` still reaches a pipe or file, just not an interactive console.
+#![cfg_attr(not(test), windows_subsystem = "windows")]
+
 mod app;
 mod canvas;
+mod compiler;
 mod edit;
+mod fonts;
 mod headless;
 mod panels;
 mod persist;
@@ -57,11 +63,30 @@ fn parse_args() -> Result<Args, String> {
                     other => return Err(format!("unknown view {other:?}")),
                 })
             }
+            "--stitch" => {
+                args.stitch = Some(
+                    value("--stitch")?
+                        .parse()
+                        .map_err(|_| "--stitch needs a number")?,
+                );
+            }
             s if s.starts_with("--") => return Err(format!("unknown option {s}")),
             _ => args.file = Some(a.into()),
         }
     }
     Ok(args)
+}
+
+/// The icon of the window and the taskbar.
+fn icon() -> egui::IconData {
+    let image = image::load_from_memory(include_bytes!("../assets/icon.png"))
+        .map(|i| i.into_rgba8())
+        .unwrap_or_default();
+    egui::IconData {
+        width: image.width(),
+        height: image.height(),
+        rgba: image.into_raw(),
+    }
 }
 
 fn main() -> eframe::Result {
@@ -90,7 +115,8 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1360.0, 860.0])
             .with_min_inner_size([800.0, 500.0])
-            .with_title("Stitched Up"),
+            .with_title("Stitched Up")
+            .with_icon(icon()),
         ..Default::default()
     };
     eframe::run_native(

@@ -9,7 +9,33 @@ type Pt = [f64; 2];
 /// or ends, so the edges crossing it are straight and (for a simple outline) do not cross; pairing
 /// them left to right gives trapezoids that are exactly inside. Self-crossing outlines are only
 /// approximated.
+///
+/// Parts that lie apart (the letters of a word) are done one at a time, or the vertices of each
+/// would cut all the others into needless slivers.
 pub fn triangulate(rings: &[Vec<Pt>]) -> Vec<[Pt; 3]> {
+    let mut parts: Vec<(Pt, Pt, Vec<&Vec<Pt>>)> = Vec::new();
+    for ring in rings.iter().filter(|r| r.len() >= 3) {
+        let (mut lo, mut hi) = (ring[0], ring[0]);
+        for p in ring {
+            lo = [lo[0].min(p[0]), lo[1].min(p[1])];
+            hi = [hi[0].max(p[0]), hi[1].max(p[1])];
+        }
+        let mut members = vec![ring];
+        // Absorb every part this one's box touches; growing may reach further parts.
+        while let Some(k) = parts.iter().position(|(l, h, _)| {
+            l[0] <= hi[0] && h[0] >= lo[0] && l[1] <= hi[1] && h[1] >= lo[1]
+        }) {
+            let (l, h, more) = parts.swap_remove(k);
+            lo = [lo[0].min(l[0]), lo[1].min(l[1])];
+            hi = [hi[0].max(h[0]), hi[1].max(h[1])];
+            members.extend(more);
+        }
+        parts.push((lo, hi, members));
+    }
+    parts.iter().flat_map(|(_, _, r)| cut_up(r)).collect()
+}
+
+fn cut_up(rings: &[&Vec<Pt>]) -> Vec<[Pt; 3]> {
     struct Edge {
         top: Pt,
         bottom: Pt,

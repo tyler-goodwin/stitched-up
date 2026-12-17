@@ -50,6 +50,14 @@ pub fn shrink(shapes: &Shapes, by: f64) -> Shapes {
     shapes.outline(&OutlineStyle::new(-by))
 }
 
+/// `shapes` grown by `by` mm on every side, or pulled in if it is negative.
+pub fn offset(shapes: &Shapes, by: f64) -> Shapes {
+    if by == 0.0 || shapes.is_empty() {
+        return shapes.clone();
+    }
+    shapes.outline(&OutlineStyle::new(by))
+}
+
 /// The part of `rings` (filled even-odd) inside the rectangle `[lo, hi]`.
 pub fn clip_box(rings: &[Vec<Pt>], lo: Pt, hi: Pt) -> Vec<Vec<Pt>> {
     let region = region(rings);
@@ -64,17 +72,43 @@ pub fn clip_box(rings: &[Vec<Pt>], lo: Pt, hi: Pt) -> Vec<Vec<Pt>> {
 /// one `by` deeper, until nothing is left. Each level is a list of closed rings (outer
 /// contours and holes).
 pub fn insets(rings: &[Vec<Pt>], by: f64) -> Vec<Vec<Vec<Pt>>> {
+    let base = region(rings);
     let mut levels = Vec::new();
-    let mut shapes = shrink(&region(rings), by / 2.0);
-    while !shapes.is_empty() && levels.len() < 2000 {
-        let flat = flatten(&shapes);
+    while levels.len() < 2000 {
+        // Each level comes from the original outline: offsetting the previous level instead
+        // would add vertices at every step.
+        let mut flat = flatten(&shrink(&base, by * (levels.len() as f64 + 0.5)));
+        for r in &mut flat {
+            r.dedup_by(|a, b| (a[0] - b[0]).hypot(a[1] - b[1]) < 0.02);
+        }
+        flat.retain(|r| r.len() >= 3);
         if flat.is_empty() {
             break;
         }
         levels.push(flat);
-        shapes = shapes.outline(&OutlineStyle::new(-by));
     }
     levels
+}
+
+/// The area of `a` (even-odd) combined with that of `b`, as rings to be filled even-odd.
+pub fn combine(a: &[Vec<Pt>], b: &[Vec<Pt>], how: Combine) -> Vec<Vec<Pt>> {
+    let (a, b) = (region(a), region(b));
+    let rule = match how {
+        Combine::Both => OverlayRule::Intersect,
+        Combine::Either => OverlayRule::Union,
+        Combine::Without => OverlayRule::Difference,
+    };
+    flatten(&a.overlay(&b, rule, FillRule::NonZero))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Combine {
+    /// Where both are.
+    Both,
+    /// Where either is.
+    Either,
+    /// Where the first is and the second is not.
+    Without,
 }
 
 fn union_all(regions: &[&Shapes]) -> Shapes {

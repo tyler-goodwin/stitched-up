@@ -8,8 +8,10 @@ use eframe::egui::{
     vec2,
 };
 use stitched_up_core::model::{
-    ColorSpec, FillStyle, Geometry, HoopSpec, Stagger, StitchSpec, UnderlayKind,
+    ColorSpec, FillStyle, Geometry, HoopSpec, Motif, RunStyle, Stagger, StitchSpec, TackStyle,
+    UnderlayKind,
 };
+use stitched_up_core::Combine;
 use stitched_up_core::text::{Align, Font};
 
 fn mm(ui: &mut Ui, label: &str, value: &mut f64) {
@@ -53,6 +55,45 @@ fn opt_mm(ui: &mut Ui, label: &str, value: &mut Option<f64>, default: f64, min: 
     ui.end_row();
 }
 
+/// A labelled drop-down over a fixed list of choices.
+fn choice<T: PartialEq + Copy>(
+    ui: &mut Ui,
+    label: &str,
+    id: &str,
+    value: &mut T,
+    options: &[(T, &str)],
+) {
+    ui.label(label);
+    let shown = options.iter().find(|o| o.0 == *value).map_or("", |o| o.1);
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(shown)
+        .show_ui(ui, |ui| {
+            for (v, name) in options {
+                ui.selectable_value(value, *v, *name);
+            }
+        });
+    ui.end_row();
+}
+
+fn degrees(ui: &mut Ui, label: &str, value: &mut f64) {
+    ui.label(label);
+    ui.add(
+        DragValue::new(value)
+            .speed(1.0)
+            .range(-180.0..=180.0)
+            .suffix(" deg"),
+    );
+    ui.end_row();
+}
+
+const MOTIFS: [(Motif, &str); 5] = [
+    (Motif::Diamond, "Diamond"),
+    (Motif::Wave, "Wave"),
+    (Motif::Zigzag, "Zig-zag"),
+    (Motif::Leaf, "Leaf"),
+    (Motif::Star, "Star"),
+];
+
 const TRANSFORMS: [(&str, Transform); 4] = [
     ("Rotate 90 degrees clockwise", Transform::Rotate(90.0)),
     (
@@ -77,12 +118,100 @@ const ARRANGE: [(&str, edit::Arrange); 8] = [
 /// Widget id of the hex color box (so tests can focus it).
 pub const HEX_INPUT_ID: &str = "hex_input";
 
-const HOOPS: [(HoopSpec, &str); 5] = [
-    (HoopSpec::H110x110, "110 x 110 mm"),
-    (HoopSpec::H50x50, "50 x 50 mm"),
-    (HoopSpec::H140x200, "140 x 200 mm"),
-    (HoopSpec::H126x110, "126 x 110 mm"),
-    (HoopSpec::H200x200, "200 x 200 mm"),
+/// Every thread as a grid of swatches; returns the one clicked. `shown` is marked as current.
+fn swatches(ui: &mut Ui, shown: u8) -> Option<u8> {
+    let mut picked = None;
+    ui.spacing_mut().item_spacing = vec2(3.0, 3.0);
+    ui.horizontal_wrapped(|ui| {
+        let (order, neutrals) = edit::palette_display_order();
+        for (n, &index) in order.iter().enumerate() {
+            if n == neutrals {
+                ui.end_row();
+            }
+            let Some(c) = jef::palette::color(index) else {
+                continue;
+            };
+            let (r, resp) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
+            ui.painter().rect_filled(r, 3.0, thread_color(index));
+            let stroke = if index == shown {
+                Stroke::new(2.5, Color32::from_rgb(30, 140, 255))
+            } else {
+                Stroke::new(1.0, Color32::from_gray(100))
+            };
+            ui.painter().rect_stroke(r, 3.0, stroke, StrokeKind::Inside);
+            if resp
+                .on_hover_text(format!("{} ({})", c.name, c.code))
+                .clicked()
+            {
+                picked = Some(index);
+            }
+        }
+    });
+    picked
+}
+
+/// A second thread for part of an object: off (the object's own color) or picked from a menu.
+fn own_color(ui: &mut Ui, label: &str, value: &mut Option<ColorSpec>) {
+    ui.label(label);
+    ui.horizontal(|ui| {
+        let mut own = value.is_some();
+        if ui.checkbox(&mut own, "Different color").changed() {
+            *value = own.then_some(ColorSpec::Jef { jef: 1 });
+        }
+        let Some(spec) = value else { return };
+        let now = spec.resolve().unwrap_or(1);
+        let chip = RichText::new("        ").background_color(thread_color(now));
+        ui.menu_button(chip, |ui| {
+            ui.set_max_width(230.0);
+            if let Some(index) = swatches(ui, now) {
+                *spec = ColorSpec::Jef { jef: index };
+                ui.close();
+            }
+        })
+        .response
+        .on_hover_text(jef::palette::color(now).map_or("", |c| c.name));
+    });
+    ui.end_row();
+}
+
+/// A small eye, open for a visible object and crossed out for a hidden one.
+fn eye_button(ui: &mut Ui, open: bool) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(vec2(18.0, 16.0), Sense::click());
+    let c = r.center();
+    let color = match (resp.hovered(), open) {
+        (true, _) => Color32::WHITE,
+        (_, true) => Color32::from_gray(190),
+        (_, false) => Color32::from_gray(100),
+    };
+    let stroke = Stroke::new(1.3, color);
+    let lid = |up: f32| {
+        (0..=8)
+            .map(|k| {
+                let t = k as f32 / 4.0 - 1.0;
+                c + vec2(7.0 * t, up * 4.5 * (1.0 - t * t))
+            })
+            .collect::<Vec<_>>()
+    };
+    ui.painter().line(lid(-1.0), stroke);
+    ui.painter().line(lid(1.0), stroke);
+    if open {
+        ui.painter().circle_filled(c, 2.0, color);
+    } else {
+        ui.painter()
+            .line_segment([c + vec2(-6.0, 5.5), c + vec2(6.0, -5.5)], stroke);
+    }
+    resp
+}
+
+/// Ways to combine shapes: label, how, and what it does.
+const MERGES: [(&str, Combine, &str); 3] = [
+    ("Join", Combine::Either, "One shape covering all of them"),
+    (
+        "Cut out",
+        Combine::Without,
+        "Cut the shapes on top out of the bottom one (the first in the list)",
+    ),
+    ("Overlap", Combine::Both, "Keep only where they all overlap"),
 ];
 
 impl App {
@@ -140,10 +269,10 @@ impl App {
                     ui.separator();
                     let can_export = self.preview.compiled.is_some();
                     if ui
-                        .add_enabled(can_export, egui::Button::new("Export JEF... Ctrl+E"))
+                        .add_enabled(can_export, egui::Button::new("Export stitches... Ctrl+E"))
                         .clicked()
                     {
-                        self.export_jef();
+                        self.export_design();
                         ui.close();
                     }
                     ui.separator();
@@ -227,6 +356,47 @@ impl App {
                             }
                         });
                     });
+                    ui.add_enabled_ui(self.all_selected().len() >= 2, |ui| {
+                        ui.menu_button("Combine shapes", |ui| {
+                            for (label, how, tip) in MERGES {
+                                if ui.button(label).on_hover_text(tip).clicked() {
+                                    self.merge_selected(how);
+                                    ui.close();
+                                }
+                            }
+                        });
+                    });
+                    if ui
+                        .add_enabled(
+                            self.selected.is_some(),
+                            egui::Button::new("Hide or show   Ctrl+H"),
+                        )
+                        .clicked()
+                    {
+                        self.toggle_hidden();
+                        ui.close();
+                    }
+                    let any_hidden = self.project.objects.iter().any(|o| o.hidden);
+                    if ui
+                        .add_enabled(any_hidden, egui::Button::new("Show all objects"))
+                        .clicked()
+                    {
+                        self.project
+                            .objects
+                            .iter_mut()
+                            .for_each(|o| o.hidden = false);
+                        ui.close();
+                    }
+                    ui.add_enabled_ui(!self.all_selected().is_empty(), |ui| {
+                        if ui.button("Convert to curves").clicked() {
+                            self.convert_selected(true);
+                            ui.close();
+                        }
+                        if ui.button("Convert to polylines").clicked() {
+                            self.convert_selected(false);
+                            ui.close();
+                        }
+                    });
                     if ui
                         .add_enabled(
                             self.all_selected().len() == 2,
@@ -261,7 +431,14 @@ impl App {
                     ui.radio_value(&mut self.mode, ViewMode::Stitches, "Stitches only");
                     ui.radio_value(&mut self.mode, ViewMode::Design, "Shapes only");
                     ui.separator();
+                    ui.checkbox(&mut self.thread_look, "Realistic thread");
+                    let mut open = self.player.is_some();
+                    if ui.checkbox(&mut open, "Stitch player").clicked() {
+                        self.toggle_player();
+                        ui.close();
+                    }
                     ui.checkbox(&mut self.show_grid, "Grid");
+                    ui.checkbox(&mut self.show_center, "Center mark");
                     ui.checkbox(&mut self.show_rulers, "Rulers");
                     ui.checkbox(
                         &mut self.snap,
@@ -293,8 +470,15 @@ impl App {
                     "Drag a point to reshape. Double-click a segment to add a point. Ctrl+click a point to delete it."
                         .into(),
                 ),
+                Some(Geometry::Curve { .. }) => Some(
+                    "Drag nodes and handles. Double-click the line to add a node. Ctrl+click a node or handle to delete it."
+                        .into(),
+                ),
                 Some(Geometry::Text { .. }) => Some("Drag to move. Drag a corner to scale the text.".into()),
-                Some(_) => Some("Drag to move. Drag a handle to resize.".into()),
+                Some(_) => Some(
+                    "Drag to move. Drag a handle to resize, or the round one to rotate (Shift: 15 degree steps)."
+                        .into(),
+                ),
                 None => None,
             },
             Tool::Measure => Some(match self.measure {
@@ -307,10 +491,19 @@ impl App {
                 None => "Measure: drag between two points. Snaps like drawing does.".into(),
             }),
             Tool::Rect => Some("Rectangle: drag on the canvas to draw. Esc to cancel.".into()),
+            Tool::Shape(kind) => Some(format!(
+                "{}: drag on the canvas to draw. Esc to cancel.",
+                kind.name()
+            )),
             Tool::Ellipse => Some("Ellipse: drag on the canvas to draw. Esc to cancel.".into()),
             Tool::Text => Some(
                 "Text: click where the text should start (its baseline). Esc to cancel.".into(),
             ),
+            Tool::Curve if !self.pending.is_empty() => Some(format!(
+                "Curve: {} points placed. Double-click or Enter to finish, Esc to cancel.",
+                self.pending.len()
+            )),
+            Tool::Curve => Some("Curve: click points for a smooth line to run through. Esc to cancel.".into()),
             Tool::Polyline => Some(match self.pending.len() {
                 0 => "Polyline: click to place the first point. Esc to cancel.".into(),
                 1 => {
@@ -438,6 +631,95 @@ impl App {
         });
     }
 
+    /// Controls of the stitch player, above the status bar while it is open.
+    pub fn player_bar(&mut self, ui: &mut Ui) {
+        let Some(mut p) = self.player.clone() else {
+            return;
+        };
+        let total = self.preview.stitch_count();
+        // First stitch of every thread block, for the color buttons.
+        let mut blocks: Vec<(usize, usize, Color32)> = Vec::new();
+        let mut n = 0;
+        for path in &self.preview.paths {
+            if blocks.last().is_none_or(|b| b.0 != path.block) {
+                blocks.push((path.block, n, path.color));
+            }
+            n += path.pts.len();
+        }
+        let current = blocks.iter().rposition(|b| b.1 as f64 <= p.at);
+        let mut close = false;
+        let mut toggle = false;
+        Panel::bottom("player").show(ui, |ui| {
+            ui.add_space(3.0);
+            ui.horizontal(|ui| {
+                if ui.button(if p.playing { "Pause" } else { "Play" }).clicked() {
+                    toggle = true;
+                }
+                for (label, by) in [("-10", -10.0), ("-1", -1.0), ("+1", 1.0), ("+10", 10.0)] {
+                    if ui.small_button(label).clicked() {
+                        p.playing = false;
+                        p.at = (p.at.floor() + by).clamp(0.0, total as f64);
+                    }
+                }
+                ui.spacing_mut().slider_width = (ui.available_width() - 330.0).max(80.0);
+                // Whole stitches, or the slider rounds it and reports that as a change.
+                let mut at = p.at.floor();
+                if ui
+                    .add(
+                        egui::Slider::new(&mut at, 0.0..=total.max(1) as f64)
+                            .step_by(1.0)
+                            .show_value(false),
+                    )
+                    .changed()
+                {
+                    p.playing = false;
+                    p.at = at;
+                }
+                ui.label(format!("{} / {total}", p.at as usize));
+                ui.add(
+                    DragValue::new(&mut p.speed)
+                        .range(10.0..=20_000.0)
+                        .speed(10.0)
+                        .suffix(" st/s"),
+                )
+                .on_hover_text("Playback speed");
+                if ui.button("Close").clicked() {
+                    close = true;
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Threads");
+                for (k, &(_, start, color)) in blocks.iter().enumerate() {
+                    let (r, resp) = ui.allocate_exact_size(vec2(18.0, 14.0), Sense::click());
+                    ui.painter().rect_filled(r, 2.0, color);
+                    let stroke = if current == Some(k) {
+                        Stroke::new(2.5, Color32::from_rgb(30, 140, 255))
+                    } else {
+                        Stroke::new(1.0, Color32::from_gray(100))
+                    };
+                    ui.painter().rect_stroke(r, 2.0, stroke, StrokeKind::Outside);
+                    if resp
+                        .on_hover_text(format!("Thread {}: go to its first stitch", k + 1))
+                        .clicked()
+                    {
+                        p.playing = false;
+                        p.at = start as f64 + 1.0;
+                    }
+                }
+                let step = current
+                    .and_then(|k| self.preview.compiled.as_ref()?.steps.get(blocks[k].0).copied())
+                    .flatten();
+                if let Some(step) = step {
+                    ui.label(RichText::new(step).strong());
+                }
+            });
+        });
+        self.player = (!close).then_some(p);
+        if toggle {
+            self.toggle_playing();
+        }
+    }
+
     pub fn left_panel(&mut self, ui: &mut Ui) {
         Panel::left("left")
             .default_size(210.0)
@@ -452,11 +734,18 @@ impl App {
                         (Tool::Rect, "Rectangle", "R"),
                         (Tool::Ellipse, "Ellipse", "E"),
                         (Tool::Polyline, "Polyline", "P"),
+                        (Tool::Curve, "Curve", "C"),
                         (Tool::Text, "Text", "T"),
                         (Tool::Measure, "Measure", "M"),
                     ] {
                         ui.selectable_value(&mut self.tool, tool, label)
                             .on_hover_text(format!("{label} tool ({key})"));
+                    }
+                });
+                ui.label("Shapes");
+                ui.horizontal_wrapped(|ui| {
+                    for (kind, name) in edit::ShapeKind::ALL {
+                        ui.selectable_value(&mut self.tool, Tool::Shape(kind), name);
                     }
                 });
                 if self.tool != before {
@@ -468,10 +757,10 @@ impl App {
                         Tool::Select => {
                             "Click to select, drag to move, drag empty space to box-select (Alt: only what the box fully contains)."
                         }
-                        Tool::Rect | Tool::Ellipse => "Drag on the canvas.",
+                        Tool::Rect | Tool::Ellipse | Tool::Shape(_) => "Drag on the canvas.",
                         Tool::Text => "Click where the text should start.",
                         Tool::Measure => "Drag between two points to measure.",
-                        Tool::Polyline => {
+                        Tool::Polyline | Tool::Curve => {
                             "Click points; double-click or Enter to finish, Esc to cancel."
                         }
                     })
@@ -481,7 +770,9 @@ impl App {
                 ui.separator();
                 ui.heading("Objects");
                 ui.label(
-                    RichText::new(if self.project.settings.group_colors {
+                    RichText::new(if self.project.settings.optimize_order {
+                        "Design order (sewn in the shortest order that looks the same)"
+                    } else if self.project.settings.group_colors {
                         "Design order (same colors are grouped when sewn)"
                     } else {
                         "Sewn top to bottom"
@@ -489,17 +780,30 @@ impl App {
                     .small()
                     .weak(),
                 );
+                if let Some(g) = self.entered_group {
+                    ui.horizontal(|ui| {
+                        ui.label(format!("Inside group {g}"));
+                        if ui.small_button("Leave (Esc)").clicked() {
+                            self.leave_group();
+                        }
+                    });
+                }
                 ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .max_height(ui.available_height() - 36.0)
                     .show(ui, |ui| {
                         let mut rows: Vec<egui::Rect> = Vec::new();
+                        let mut eyes: Vec<egui::Rect> = Vec::new();
                         for i in 0..self.project.objects.len() {
                             let obj = &self.project.objects[i];
                             let swatch = thread_color(obj.color.resolve().unwrap_or(1));
                             let mut label = format!("{}. {}", i + 1, edit::label(obj));
-                            if let Some(g) = obj.group {
-                                label.push_str(&format!("  [group {g}]"));
+                            let chain = edit::group_chain(&self.project, i);
+                            if !chain.is_empty() {
+                                // Outermost first: "group 3 > 1".
+                                let names: Vec<String> =
+                                    chain.iter().rev().map(u32::to_string).collect();
+                                label.push_str(&format!("  [group {}]", names.join(" > ")));
                             }
                             ui.horizontal(|ui| {
                                 let (r, _) =
@@ -511,8 +815,35 @@ impl App {
                                     Stroke::new(1.0, Color32::from_gray(90)),
                                     StrokeKind::Inside,
                                 );
+                                let hidden = self.project.objects[i].hidden;
+                                let eye = eye_button(ui, !hidden).on_hover_text(if hidden {
+                                    "Hidden: not drawn or sewn. Click to show."
+                                } else {
+                                    "Hide (it won't be sewn either)"
+                                });
+                                if eye.clicked() {
+                                    // On one of several selected rows it applies to them all.
+                                    let rows = if self.is_selected(i) {
+                                        self.all_selected()
+                                    } else {
+                                        vec![i]
+                                    };
+                                    for k in rows {
+                                        self.project.objects[k].hidden = !hidden;
+                                    }
+                                }
+                                eyes.push(eye.rect);
+                                let mut label = RichText::new(label);
+                                if hidden {
+                                    label = label.weak().italics();
+                                }
+                                // Shortened if need be: a long name must not widen the panel,
+                                // which would move the canvas.
                                 let row = ui
-                                    .selectable_label(self.is_selected(i), label)
+                                    .add(
+                                        egui::Button::selectable(self.is_selected(i), label)
+                                            .truncate(),
+                                    )
                                     .interact(Sense::click_and_drag());
                                 if row.clicked() {
                                     if ui.input(|inp| inp.modifiers.shift || inp.modifiers.command)
@@ -533,6 +864,7 @@ impl App {
                         }
                         self.list_drag_update(ui, &rows);
                         self.list_rows = rows;
+                        self.list_eyes = eyes;
                     });
                 ui.separator();
                 ui.horizontal(|ui| {
@@ -594,7 +926,7 @@ impl App {
 
     pub fn right_panel(&mut self, ui: &mut Ui) {
         Panel::right("right")
-            .default_size(290.0)
+            .default_size(334.0)
             .resizable(true)
             .show(ui, |ui| {
                 ScrollArea::vertical().show(ui, |ui| {
@@ -621,16 +953,15 @@ impl App {
                     ui.text_edit_singleline(&mut self.project.name);
                     ui.end_row();
                     ui.label("Hoop");
-                    let current = HOOPS
-                        .iter()
-                        .find(|h| h.0 == self.project.hoop)
-                        .map_or("", |h| h.1);
                     egui::ComboBox::from_id_salt("hoop")
-                        .selected_text(current)
+                        .selected_text(self.project.hoop.label())
+                        .width(178.0)
+                        .truncate()
+                        .height(360.0)
                         .show_ui(ui, |ui| {
-                            for (spec, name) in HOOPS {
+                            for spec in HoopSpec::ALL {
                                 if ui
-                                    .selectable_value(&mut self.project.hoop, spec, name)
+                                    .selectable_value(&mut self.project.hoop, spec, spec.label())
                                     .clicked()
                                 {
                                     self.need_fit = true;
@@ -722,6 +1053,25 @@ impl App {
                              object nearest to where the needle is.",
                         );
                     ui.end_row();
+                    ui.label("Sewing order");
+                    ui.checkbox(&mut self.project.settings.optimize_order, "Shortest travel")
+                        .on_hover_text(
+                            "Sew the nearest object next, where that can't change the look, and \
+                             connect the strokes of satin letters under the stitching.",
+                        );
+                    ui.end_row();
+                    ui.label("Sew across gaps");
+                    ui.add(
+                        DragValue::new(&mut self.project.settings.join_gap_mm)
+                            .speed(0.05)
+                            .range(0.0..=10.0)
+                            .suffix(" mm"),
+                    )
+                    .on_hover_text(
+                        "Connect pieces of one thread this close with a visible stitch instead \
+                         of a jump. 0 = never.",
+                    );
+                    ui.end_row();
                     ui.label("Group colors");
                     ui.checkbox(&mut self.project.settings.group_colors, "Fewer color changes")
                         .on_hover_text(
@@ -788,6 +1138,14 @@ impl App {
         }
         if count >= 2 {
             ui.horizontal_wrapped(|ui| {
+                ui.label("Combine");
+                for (label, how, tip) in MERGES {
+                    if ui.button(label).on_hover_text(tip).clicked() {
+                        self.merge_selected(how);
+                    }
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
                 ui.label("Align");
                 for (label, how) in &ARRANGE[..6] {
                     let short = label.trim_start_matches("Align ");
@@ -831,6 +1189,7 @@ impl App {
             return;
         };
         let settings = self.project.settings.clone();
+        let mut picked_font = None;
         let obj = &mut self.project.objects[i];
         let is_text = matches!(obj.geometry, Geometry::Text { .. });
 
@@ -887,12 +1246,44 @@ impl App {
                     );
                     ui.end_row();
                     ui.label("Font");
-                    let font_name = Font::ALL.iter().find(|f| f.0 == *font).map_or("", |f| f.1);
+                    let font_name = match font_file.as_ref() {
+                        Some(f) => self
+                            .assets
+                            .get(f)
+                            .and_then(|b| stitched_up_core::text::font_name(b))
+                            .unwrap_or_else(|| "Font file".into()),
+                        None => Font::ALL
+                            .iter()
+                            .find(|f| f.0 == *font)
+                            .map_or("", |f| f.1)
+                            .into(),
+                    };
                     egui::ComboBox::from_id_salt("font")
                         .selected_text(font_name)
+                        .width(170.0)
+                        .truncate()
+                        .height(360.0)
                         .show_ui(ui, |ui| {
                             for (f, name) in Font::ALL {
-                                ui.selectable_value(font, f, name);
+                                let on = font_file.is_none() && *font == f;
+                                if ui.selectable_label(on, name).clicked() {
+                                    *font = f;
+                                    *font_file = None;
+                                }
+                            }
+                            ui.separator();
+                            match self.fonts.list(ui.ctx()) {
+                                Some(list) => {
+                                    ui.weak("On this computer");
+                                    for (name, path) in list.iter() {
+                                        if ui.selectable_label(false, name).clicked() {
+                                            picked_font = Some(path.clone());
+                                        }
+                                    }
+                                }
+                                None => {
+                                    ui.weak("Looking for installed fonts...");
+                                }
                             }
                         });
                     ui.end_row();
@@ -900,9 +1291,14 @@ impl App {
                     ui.horizontal(|ui| {
                         match font_file.as_deref() {
                             Some(f) => {
-                                let name = std::path::Path::new(f)
-                                    .file_name()
-                                    .map_or_else(|| f.to_string(), |n| n.to_string_lossy().into_owned());
+                                let name = if self.assets.contains_key(f) {
+                                    "Saved in the project".to_string()
+                                } else {
+                                    std::path::Path::new(f).file_name().map_or_else(
+                                        || f.to_string(),
+                                        |n| n.to_string_lossy().into_owned(),
+                                    )
+                                };
                                 ui.label(name).on_hover_text(f);
                                 if ui.small_button("Clear").clicked() {
                                     *font_file = None;
@@ -917,9 +1313,7 @@ impl App {
                                 .add_filter("Fonts", &["ttf", "otf"])
                                 .pick_file()
                         {
-                            let picked = picked.to_string_lossy().into_owned();
-                            stitched_up_core::text::forget_font_file(&picked);
-                            *font_file = Some(picked);
+                            picked_font = Some(picked);
                         }
                     });
                     ui.end_row();
@@ -970,6 +1364,20 @@ impl App {
                     ui.label("Two-rail");
                     ui.label(format!("{} + {} points", left.len(), right.len()));
                     ui.end_row();
+                }
+                Geometry::Curve { paths } => {
+                    ui.label("Curve");
+                    ui.label(format!(
+                        "{} nodes in {} path(s)",
+                        paths.iter().map(|p| p.nodes.len()).sum::<usize>(),
+                        paths.len()
+                    ));
+                    ui.end_row();
+                    if let [path] = paths.as_mut_slice() {
+                        ui.label("Closed");
+                        ui.checkbox(&mut path.closed, "");
+                        ui.end_row();
+                    }
                 }
                 Geometry::Compound { rings } => {
                     ui.label("Shape");
@@ -1030,8 +1438,28 @@ impl App {
                 StitchSpec::Running {
                     length_mm,
                     centerline,
+                    style,
+                    motif,
+                    motif_mm,
                 } => {
-                    mm_range(ui, "Stitch length", length_mm, 0.5, 12.0);
+                    choice(
+                        ui,
+                        "Line",
+                        "run_style",
+                        style,
+                        &[
+                            (RunStyle::Plain, "Plain"),
+                            (RunStyle::Bean, "Bean (triple)"),
+                            (RunStyle::Chain, "Chain"),
+                            (RunStyle::Motif, "Motif"),
+                        ],
+                    );
+                    if *style == RunStyle::Motif {
+                        choice(ui, "Motif", "run_motif", motif, &MOTIFS);
+                        mm_range(ui, "Motif size", motif_mm, 1.0, 50.0);
+                    } else {
+                        mm_range(ui, "Stitch length", length_mm, 0.5, 12.0);
+                    }
                     if is_text {
                         ui.label("Text");
                         ui.checkbox(centerline, "Single line")
@@ -1039,8 +1467,16 @@ impl App {
                         ui.end_row();
                     }
                 }
-                StitchSpec::Cross { size_mm } => {
+                StitchSpec::Cross {
+                    size_mm,
+                    angle_deg,
+                    partial,
+                } => {
                     mm_range(ui, "Cell size", size_mm, 0.5, 8.0);
+                    degrees(ui, "Grid angle", angle_deg);
+                    ui.label("Edges");
+                    ui.checkbox(partial, "Half and quarter stitches");
+                    ui.end_row();
                     ui.label(
                         RichText::new("Rows of X stitches over the interior.")
                             .small()
@@ -1063,18 +1499,20 @@ impl App {
                     width_mm,
                     density_mm,
                     guide_color,
+                    tack,
+                    offset_mm,
                 } => {
                     mm_range(ui, "Cover width", width_mm, 0.5, 8.0);
                     mm_range(ui, "Density", density_mm, 0.15, 2.0);
-                    ui.label("Guide thread");
-                    let mut own = guide_color.is_some();
-                    if ui.checkbox(&mut own, "Different color").changed() {
-                        *guide_color = own.then_some(ColorSpec::Jef { jef: 1 });
-                    }
-                    if let Some(ColorSpec::Jef { jef }) = guide_color {
-                        ui.add(DragValue::new(jef).range(1..=78).prefix("thread "));
-                    }
-                    ui.end_row();
+                    mm_range(ui, "Cover offset", offset_mm, -5.0, 5.0);
+                    choice(
+                        ui,
+                        "Tack-down",
+                        "tack",
+                        tack,
+                        &[(TackStyle::Run, "Running line"), (TackStyle::Zigzag, "Zig-zag")],
+                    );
+                    own_color(ui, "Guide thread", guide_color);
                     ui.label(
                         RichText::new(
                             "Sews placement, tack-down, then a satin cover, stopping between each.",
@@ -1137,23 +1575,36 @@ impl App {
                     border_mm,
                     border_density_mm,
                     border_underlay,
+                    border_color,
                     style,
                     angle_end_deg,
                     stagger,
+                    density_end_mm,
+                    inset_mm,
+                    motif,
+                    motif_mm,
                 } => {
-                    ui.label("Style");
-                    egui::ComboBox::from_id_salt("fill_style")
-                        .selected_text(match style {
-                            FillStyle::Tatami => "Rows (tatami)",
-                            FillStyle::Contour => "Contour (inward loops)",
-                        })
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(style, FillStyle::Tatami, "Rows (tatami)");
-                            ui.selectable_value(style, FillStyle::Contour, "Contour (inward loops)");
-                        });
-                    ui.end_row();
-                    mm_range(ui, "Row spacing", density_mm, 0.15, 2.0);
+                    choice(
+                        ui,
+                        "Style",
+                        "fill_style",
+                        style,
+                        &[
+                            (FillStyle::Tatami, "Rows (tatami)"),
+                            (FillStyle::Contour, "Contour (inward loops)"),
+                            (FillStyle::Spiral, "Spiral"),
+                            (FillStyle::Motif, "Motif"),
+                        ],
+                    );
+                    if *style == FillStyle::Motif {
+                        choice(ui, "Motif", "fill_motif", motif, &MOTIFS);
+                        mm_range(ui, "Motif size", motif_mm, 1.0, 50.0);
+                        degrees(ui, "Angle", angle_deg);
+                    } else {
+                        mm_range(ui, "Row spacing", density_mm, 0.15, 5.0);
+                    }
                     if *style == FillStyle::Tatami {
+                        opt_mm(ui, "Spacing fades to", density_end_mm, *density_mm, 0.15, 5.0);
                         ui.label("Angle");
                         ui.add(
                             DragValue::new(angle_deg)
@@ -1211,6 +1662,7 @@ impl App {
                     ui.label("Border");
                     ui.checkbox(outline, "Running lap");
                     ui.end_row();
+                    mm_range(ui, "Edge inset", inset_mm, -2.0, 10.0);
                     mm_range(ui, "Satin border", border_mm, 0.0, 6.0);
                     if *border_mm > 0.0 {
                         opt_mm(ui, "Border spacing", border_density_mm, *density_mm, 0.15, 2.0);
@@ -1218,8 +1670,21 @@ impl App {
                         ui.checkbox(border_underlay, "Sew underlay");
                         ui.end_row();
                     }
+                    if *outline || *border_mm > 0.0 {
+                        own_color(ui, "Border thread", border_color);
+                    }
                 }
             });
+        Grid::new("object-pull").num_columns(2).show(ui, |ui| {
+            opt_mm(
+                ui,
+                "Pull compensation",
+                &mut obj.pull_mm,
+                settings.pull_compensation_mm,
+                -1.0,
+                2.0,
+            );
+        });
         if matches!(obj.stitch, StitchSpec::Fill { .. })
             && matches!(obj.geometry, Geometry::Polyline { closed: false, .. })
         {
@@ -1229,9 +1694,13 @@ impl App {
                     .weak(),
             );
         }
+        if let Some(font) = picked_font {
+            self.use_font_file(i, &font);
+        }
     }
 
     fn palette_section(&mut self, ui: &mut Ui) {
+        self.thread_list(ui);
         ui.heading("Thread color");
         let selected_color = self
             .selected
@@ -1269,38 +1738,97 @@ impl App {
                 }
             }
         });
-        ui.spacing_mut().item_spacing = vec2(3.0, 3.0);
-        ui.horizontal_wrapped(|ui| {
-            let (order, neutrals) = edit::palette_display_order();
-            for (n, &index) in order.iter().enumerate() {
-                if n == neutrals {
-                    ui.end_row();
-                }
-                let Some(c) = jef::palette::color(index) else {
-                    continue;
-                };
-                let (r, resp) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
-                ui.painter().rect_filled(r, 3.0, thread_color(index));
-                let chosen = index == shown;
-                let stroke = if chosen {
-                    Stroke::new(2.5, Color32::from_rgb(30, 140, 255))
-                } else {
-                    Stroke::new(1.0, Color32::from_gray(100))
-                };
-                ui.painter().rect_stroke(r, 3.0, stroke, StrokeKind::Inside);
-                if resp
-                    .on_hover_text(format!("{} ({})", c.name, c.code))
-                    .clicked()
-                {
-                    picked = Some(index);
-                }
-            }
-        });
+        picked = swatches(ui, shown).or(picked);
         if let Some(index) = picked {
             self.color = index;
             for i in self.all_selected() {
                 self.project.objects[i].color = ColorSpec::Jef { jef: index };
             }
+        }
+    }
+
+    /// The threads the design needs, with their match in another brand's chart.
+    fn thread_list(&mut self, ui: &mut Ui) {
+        use stitched_up_core::threads::Chart;
+        let threads: Vec<u8> = self
+            .preview
+            .compiled
+            .as_ref()
+            .map(|c| c.design.threads.clone())
+            .unwrap_or_default();
+        egui::CollapsingHeader::new("Threads needed").show(ui, |ui| {
+            let now = self.project.thread_chart.as_ref().map(|c| c.name.clone());
+            ui.horizontal(|ui| {
+                ui.label("Match to");
+                egui::ComboBox::from_id_salt("thread-chart")
+                    .selected_text(now.as_deref().unwrap_or("Janome"))
+                    .show_ui(ui, |ui| {
+                        if ui.selectable_label(now.is_none(), "Janome").clicked() {
+                            self.project.thread_chart = None;
+                        }
+                        let is_brother = now.as_deref() == Some("Brother");
+                        if ui.selectable_label(is_brother, "Brother").clicked() {
+                            self.project.thread_chart = Some(Chart::brother());
+                        }
+                        if ui
+                            .button("Load a chart...")
+                            .on_hover_text(
+                                "A .csv with a number, a name and a #rrggbb color per line, or a GIMP .gpl palette",
+                            )
+                            .clicked()
+                            && let Some(path) = rfd::FileDialog::new()
+                                .add_filter("Thread chart", &["csv", "txt", "tsv", "gpl"])
+                                .pick_file()
+                        {
+                            self.load_chart(&path);
+                        }
+                    });
+            });
+            // Each thread once, in the order it is first needed.
+            let mut seen = Vec::new();
+            for t in threads {
+                if seen.contains(&t) {
+                    continue;
+                }
+                seen.push(t);
+                let Some(c) = jef::palette::color(t) else {
+                    continue;
+                };
+                let chart = self.project.thread_chart.as_ref();
+                let near = chart.and_then(|k| k.nearest(c.rgb));
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                    ui.painter().rect_filled(r, 2.0, thread_color(t));
+                    if let Some(n) = near {
+                        let (r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                        let [red, g, b] = n.rgb;
+                        ui.painter()
+                            .rect_filled(r, 2.0, Color32::from_rgb(red, g, b));
+                    }
+                    let name = format!("{} ({})", c.name, c.code);
+                    match near {
+                        Some(n) => ui.label(n.label()).on_hover_text(format!("Janome {name}")),
+                        None => ui.label(name),
+                    };
+                });
+            }
+        });
+    }
+
+    /// Use the thread chart in a file.
+    pub fn load_chart(&mut self, path: &std::path::Path) {
+        let name = path
+            .file_stem()
+            .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
+        let chart = std::fs::read_to_string(path)
+            .map_err(|e| e.to_string())
+            .and_then(|t| stitched_up_core::threads::Chart::parse(&name, &t));
+        match chart {
+            Ok(c) => {
+                self.say(format!("{}: {} threads", c.name, c.threads.len()), false);
+                self.project.thread_chart = Some(c);
+            }
+            Err(e) => self.say(format!("Could not use {}: {e}", path.display()), true),
         }
     }
 }

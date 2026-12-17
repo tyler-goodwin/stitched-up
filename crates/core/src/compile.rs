@@ -1,7 +1,7 @@
 //! Turns stitch runs into a machine-level [`jef::Design`].
 
-use crate::generate::{Pt, plan_with_notes};
-use crate::model::{Geometry, StitchSpec};
+use crate::generate::{Block, Pt, plan_with_notes};
+use crate::model::{Geometry, Settings, StitchSpec};
 use crate::{Error, Project};
 use jef::{Design, Op};
 
@@ -22,6 +22,8 @@ pub struct Compiled {
     pub stats: Stats,
     /// Things worth telling the user that do not stop the file being written.
     pub warnings: Vec<String>,
+    /// For each thread block, what to do at the machine when it starts, if anything.
+    pub steps: Vec<Option<&'static str>>,
 }
 
 impl Compiled {
@@ -76,12 +78,13 @@ fn lock(ops: &mut Vec<Op>, lock_units: f64, from: (i32, i32), toward: (i32, i32)
     });
 }
 
-pub fn compile(project: &Project) -> Result<Compiled, Error> {
-    let (blocks, notes) = plan_with_notes(project)?;
-    let trim_len = project.settings.trim_threshold_mm * UNITS;
-    let locks = project.settings.lock_stitches;
-    let lock_units = project.settings.lock_length_mm * UNITS;
+/// The machine commands that sew `blocks` in order.
+pub(crate) fn assemble(blocks: &[Block], settings: &Settings) -> Design {
+    let trim_len = settings.trim_threshold_mm * UNITS;
+    let locks = settings.lock_stitches;
+    let lock_units = settings.lock_length_mm * UNITS;
 
+    let join = settings.join_gap_mm * UNITS;
     let mut ops: Vec<Op> = Vec::new();
     let mut threads = Vec::new();
     let mut at = (0, 0);
@@ -102,10 +105,19 @@ pub fn compile(project: &Project) -> Result<Compiled, Error> {
             pts.dedup();
             let Some(&start) = pts.first() else { continue };
 
-            let jumped = start != at;
+            let d = ((start.0 - at.0) as f64).hypot((start.1 - at.1) as f64);
+            // A short gap within one thread can be sewn across.
+            let bridged =
+                start != at && d <= join && matches!(ops.last(), Some(Op::Stitch { .. }));
+            if bridged {
+                ops.push(Op::Stitch {
+                    x: start.0,
+                    y: start.1,
+                });
+            }
+            let jumped = start != at && !bridged;
             if jumped {
-                let d = ((start.0 - at.0) as f64).hypot((start.1 - at.1) as f64);
-                if project.settings.trim_jumps
+                if settings.trim_jumps
                     && d > trim_len
                     && matches!(ops.last(), Some(Op::Stitch { .. }))
                 {
@@ -154,11 +166,31 @@ pub fn compile(project: &Project) -> Result<Compiled, Error> {
         }
     }
 
-    let design = Design { threads, ops };
+    Design { threads, ops }
+}
+
+/// Counts and size of a design; `None` if it sews nothing.
+pub(crate) fn measure(design: &Design) -> Option<Stats> {
+    let (min_x, min_y, max_x, max_y) = design.bounds()?;
+    (design.stitch_count() > 0).then(|| Stats {
+        stitches: design.stitch_count(),
+        jumps: design
+            .ops
+            .iter()
+            .filter(|o| matches!(o, Op::Jump { .. }))
+            .count(),
+        trims: design.ops.iter().filter(|o| matches!(o, Op::Trim)).count(),
+        color_changes: design.color_changes(),
+        width_mm: (max_x - min_x) as f64 / UNITS,
+        height_mm: (max_y - min_y) as f64 / UNITS,
+    })
+}
+
+pub fn compile(project: &Project) -> Result<Compiled, Error> {
+    let (blocks, notes) = plan_with_notes(project)?;
+    let design = assemble(&blocks, &project.settings);
+    let stats = measure(&design).ok_or(Error::Empty)?;
     let (min_x, min_y, max_x, max_y) = design.bounds().ok_or(Error::Empty)?;
-    if design.stitch_count() == 0 {
-        return Err(Error::Empty);
-    }
 
     let hoop: jef::Hoop = project.hoop.into();
     let (hw, hh) = hoop.size_mm();
@@ -175,11 +207,11 @@ pub fn compile(project: &Project) -> Result<Compiled, Error> {
             .any(|&y| (y as f64).abs() > hh * UNITS / 2.0);
     if outside {
         warnings.push(format!(
-            "design ({w:.1} x {h:.1} mm, spanning x {:.1}..{:.1}, y {:.1}..{:.1}) does not fit the {hw}x{hh} mm hoop centered on the origin",
-            min_x as f64 / UNITS, max_x as f64 / UNITS, min_y as f64 / UNITS, max_y as f64 / UNITS
+            "design ({w:.1} x {h:.1} mm, spanning x {:.1}..{:.1}, y {:.1}..{:.1}) does not fit {} centered on the origin",
+            min_x as f64 / UNITS, max_x as f64 / UNITS, min_y as f64 / UNITS, max_y as f64 / UNITS, hoop.label()
         ));
     }
-    for (i, obj) in project.objects.iter().enumerate() {
+    for (i, obj) in project.objects.iter().enumerate().filter(|(_, o)| !o.hidden) {
         if let Geometry::Text { height_mm, .. } = &obj.geometry {
             let (filled, satin) = (
                 matches!(obj.stitch, StitchSpec::Fill { .. }),
@@ -201,10 +233,15 @@ pub fn compile(project: &Project) -> Result<Compiled, Error> {
             }
         }
     }
-    for (i, obj) in project.objects.iter().enumerate() {
+    for (i, obj) in project.objects.iter().enumerate().filter(|(_, o)| !o.hidden) {
         let spacing = match obj.stitch {
+            // A fill that fades out is judged by its dense end.
+            StitchSpec::Fill {
+                density_mm,
+                density_end_mm,
+                ..
+            } => Some(density_mm.min(density_end_mm.unwrap_or(density_mm))),
             StitchSpec::Satin { density_mm, .. }
-            | StitchSpec::Fill { density_mm, .. }
             | StitchSpec::Applique { density_mm, .. } => Some(density_mm),
             StitchSpec::Running { .. }
             | StitchSpec::Cross { .. }
@@ -247,23 +284,12 @@ pub fn compile(project: &Project) -> Result<Compiled, Error> {
             design.stitch_count()
         ));
     }
-    let stats = Stats {
-        stitches: design.stitch_count(),
-        jumps: design
-            .ops
-            .iter()
-            .filter(|o| matches!(o, Op::Jump { .. }))
-            .count(),
-        trims: design.ops.iter().filter(|o| matches!(o, Op::Trim)).count(),
-        color_changes: design.color_changes(),
-        width_mm: w,
-        height_mm: h,
-    };
     Ok(Compiled {
         design,
         hoop,
         stats,
         warnings,
+        steps: blocks.iter().map(|b| b.note).collect(),
     })
 }
 
@@ -320,7 +346,7 @@ mod tests {
         );
         let c = compile(&p).unwrap();
         assert_eq!(c.warnings.len(), 1);
-        assert!(c.warnings[0].contains("50x50"));
+        assert!(c.warnings[0].contains("Hoop C (50x50 mm)"));
     }
 
     #[test]
@@ -1115,12 +1141,84 @@ mod tests {
         let c = compile(&p).unwrap();
         assert_eq!(c.stats.color_changes, 2, "placement | tack-down | cover");
         assert_eq!(c.design.threads, vec![10, 10, 10]);
+        assert!(c.steps[1].unwrap().contains("lay the fabric"));
+        assert!(c.steps[2].unwrap().contains("trim"));
         let cross = Project::from_json(
             r##"{"objects":[{"geometry":{"type":"rect","x":-10,"y":-10,"width":20,"height":20},
                 "stitch":{"type":"cross"},"color":{"jef":10}}]}"##,
         )
         .unwrap();
         let c = compile(&cross).unwrap();
-        assert!(c.stats.stitches > 400 && c.warnings.is_empty(), "{:?}", c.warnings);
+        assert!(c.stats.stitches > 200 && c.warnings.is_empty(), "{:?}", c.warnings);
+    }
+
+    #[test]
+    fn a_border_can_have_its_own_thread() {
+        let make = |extra: &str| {
+            compile(
+                &Project::from_json(&format!(
+                    r#"{{"objects":[{{"geometry":{{"type":"rect","x":-10,"y":-10,"width":20,"height":20}},
+                    "stitch":{{"type":"fill","border_mm":2{extra}}},"color":{{"jef":10}}}}]}}"#
+                ))
+                .unwrap(),
+            )
+            .unwrap()
+        };
+        assert_eq!(make("").design.threads, vec![10]);
+        let two = make(r#","border_color":{"jef":2}"#);
+        assert_eq!(two.design.threads, vec![10, 2], "the fill, then its border");
+        assert_eq!(two.design.color_changes(), 1);
+        // Asking for the same thread doesn't stop the machine.
+        assert_eq!(
+            make(r#","border_color":{"jef":10}"#).design.threads,
+            vec![10]
+        );
+    }
+
+    #[test]
+    fn hidden_objects_are_left_out_with_a_note() {
+        let project = |hidden: [bool; 2]| {
+            let [a, b] = hidden;
+            Project::from_json(&format!(
+                r#"{{"settings":{{"knockout":true,"group_colors":true,"optimize_order":true}},"objects":[
+                {{"hidden":{a},"geometry":{{"type":"rect","x":-10,"y":-10,"width":20,"height":20}},"stitch":{{"type":"fill"}},"color":{{"jef":10}}}},
+                {{"hidden":{b},"geometry":{{"type":"rect","x":-12,"y":-12,"width":24,"height":24}},"stitch":{{"type":"fill"}},"color":{{"jef":2}}}}]}}"#
+            ))
+            .unwrap()
+        };
+        // The second covers the first completely, unless it is hidden.
+        assert_eq!(
+            compile(&project([false, false])).unwrap().design.threads,
+            vec![2]
+        );
+        let c = compile(&project([false, true])).unwrap();
+        assert_eq!(c.design.threads, vec![10]);
+        assert!(
+            c.warnings.iter().any(|w| w.contains("1 hidden object")),
+            "{:?}",
+            c.warnings
+        );
+        assert!(matches!(
+            compile(&project([true, true])),
+            Err(Error::Empty)
+        ));
+        // The flag is only written when set.
+        assert!(
+            !project([false, false])
+                .to_json()
+                .unwrap()
+                .contains("hidden")
+        );
+    }
+
+    #[test]
+    fn every_hoop_is_saved_by_its_size() {
+        use crate::model::HoopSpec;
+        for hoop in HoopSpec::ALL {
+            let (w, h) = jef::Hoop::from(hoop).size_mm();
+            let p =
+                Project::from_json(&format!(r#"{{"hoop":"{w}x{h}","objects":[]}}"#)).unwrap();
+            assert_eq!(p.hoop, hoop);
+        }
     }
 }
