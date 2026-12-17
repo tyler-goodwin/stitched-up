@@ -156,6 +156,10 @@ trademarks of their owners: don't name anything so it implies endorsement.
 - Don't claim something works on a real machine unless it has been sewn; keep such items under
   "Unverified" until then.
 
+## Git
+
+Commit directly on `main`. Do not create feature branches.
+
 ## Style
 
 Plain Rust, edition 2024, no `unsafe`. Add a test with every behavior change; generator
