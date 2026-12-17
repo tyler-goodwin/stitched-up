@@ -24,6 +24,7 @@ crates/app/    egui desktop editor (`stitched-up-app`). Modules: app (state, fil
                testing, object defaults; pure), view (world<->screen math; pure), persist
                (recent files + autosave in the config dir; tests must point it at a scratch
                dir, never the real one), refs (locked JEF/picture reference layers, drag-and-drop), tests.
+docs/          project-format.md (every JSON field and default; update it with model.rs) and the README screenshot.
 examples/      Sample projects (hello.json is also used by a core test).
 tools/         Python script that cross-checks output with pyembroidery.
 ```
