@@ -395,6 +395,49 @@ impl App {
         }
     }
 
+    /// Turn picture reference `i` into fill objects over it, and select them.
+    pub fn digitize_reference(&mut self, i: usize) {
+        let Some(r) = self.project.references.get(i) else {
+            return;
+        };
+        let pixels = self
+            .assets
+            .get(&r.asset)
+            .and_then(|b| image::load_from_memory(b).ok())
+            .map(|img| img.to_rgba8());
+        let Some(pixels) = pixels else {
+            self.say("The picture's file is missing or unreadable", true);
+            return;
+        };
+        let objects = stitched_up_core::digitize::digitize(
+            &stitched_up_core::digitize::Picture {
+                rgba: pixels.as_raw(),
+                width: pixels.width() as usize,
+                height: pixels.height() as usize,
+            },
+            r.scale,
+            [r.x_mm, r.y_mm],
+            &self.digitize,
+        );
+        if objects.is_empty() {
+            self.say("Nothing to stitch was found in the picture", true);
+            return;
+        }
+        let colors: std::collections::HashSet<String> =
+            objects.iter().map(|o| format!("{:?}", o.color)).collect();
+        let first = self.project.objects.len();
+        let n = objects.len();
+        self.project.objects.extend(objects);
+        self.select_set((first..first + n).collect());
+        self.say(
+            format!(
+                "Made {n} fill objects in {} colors from the picture; check them before sewing",
+                colors.len()
+            ),
+            false,
+        );
+    }
+
     /// The panel that lists and edits the reference layers.
     pub fn references_section(&mut self, ui: &mut Ui) {
         if self.project.references.is_empty() {
@@ -404,6 +447,7 @@ impl App {
             .default_open(true)
             .show(ui, |ui| {
                 let mut remove = None;
+                let mut digitize = None;
                 let mut adjust = self.ref_adjust;
                 for (n, r) in self.project.references.iter_mut().enumerate() {
                     ui.push_id(n, |ui| {
@@ -475,10 +519,44 @@ impl App {
                                 _ => {}
                             }
                         });
+                        if r.kind == ReferenceKind::Image && present {
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .button("Digitize")
+                                    .on_hover_text(
+                                        "Make fill objects from the picture's colors (best for flat artwork)",
+                                    )
+                                    .clicked()
+                                {
+                                    digitize = Some(n);
+                                }
+                                ui.label("up to");
+                                ui.add(
+                                    egui::DragValue::new(&mut self.digitize.max_colors)
+                                        .range(1..=20),
+                                );
+                                ui.label("colors");
+                            });
+                            ui.horizontal(|ui| {
+                                ui.checkbox(&mut self.digitize.skip_background, "Skip background");
+                                ui.label("min");
+                                ui.add(
+                                    egui::DragValue::new(&mut self.digitize.min_area_mm2)
+                                        .range(0.5..=100.0)
+                                        .speed(0.1)
+                                        .suffix(" mm²"),
+                                );
+                            });
+                        }
                         ui.separator();
                     });
                 }
                 self.ref_adjust = adjust;
+                if digitize.is_some() {
+                    // Done at the start of the next frame, so it is one undo step.
+                    self.pending_digitize = digitize;
+                    ui.ctx().request_repaint();
+                }
                 if let Some(n) = remove {
                     self.project.references.remove(n);
                     self.ref_adjust = None;

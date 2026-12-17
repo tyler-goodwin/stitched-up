@@ -11,6 +11,7 @@
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 pub mod compile;
+pub mod digitize;
 mod error;
 pub mod generate;
 mod knockout;

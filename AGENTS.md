@@ -13,7 +13,7 @@ by the owner.
 
 ```
 crates/jef/    JEF reader/writer + Janome palette. No stitch logic, no serde.
-crates/core/   JSON model, single-file zip container (`store.rs`), stitch generation, compile to jef::Design, SVG preview, text layout
+crates/core/   JSON model, single-file zip container (`store.rs`), picture-to-fills digitizing (`digitize.rs`), stitch generation, compile to jef::Design, SVG preview, text layout
                (`text.rs`, bundled DejaVu fonts in `assets/fonts/`), satin lettering
                (`skeleton.rs`: rasterize, thin, trace strokes, columns across them), thread-saving cuts of
                fills under later fills (`knockout.rs`, uses the `i_overlay` crate).

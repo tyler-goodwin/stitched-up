@@ -187,9 +187,15 @@ JEF export, and asks before discarding unsaved changes. Missing:
 
 ## Images
 
-- **Auto-digitizing a picture.** The picture can be shown as a reference to trace over by
-  hand, but turning a raster into stitch objects (color quantization to the Janome palette plus
-  region fills, or edge tracing) is not built; it is hard to do well.
+- **Auto-digitizing limits.** "Digitize" on a picture reference makes fill objects: the picture
+  is averaged into cells of at least 0.3 mm, snapped to Janome threads, cut to the N most used
+  threads, small patches and slivers under ~0.9 mm wide are merged into neighbors, and each
+  patch's outline is traced and simplified. Missing: thin lines become narrow fills or vanish
+  (no satin or running-stitch detection, so outlined cartoon art loses thin outlines); no
+  k-means or dithering, so photos and gradients come out as blotchy bands; no choice of fill
+  angle per patch; outlines follow the cell staircase loosely (about one cell of error); and the
+  background is skipped only when one color covers at least half of the picture's border.
+  Unverified on a machine like everything else.
 - **Single-file project container.** Built: `stitched_up_core::store` reads and writes one zip
   (`project.json` plus `assets/<content-hash>.<ext>`, stored uncompressed, entries CRC-checked),
   `.json` projects keep opening (it sniffs the `PK` signature), the editor and `stitched-up

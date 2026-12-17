@@ -2192,3 +2192,46 @@ fn a_jef_reference_scales_about_its_middle() {
     h.app.scale_reference(0, 0.5);
     assert_eq!(h.app.ref_box(0).unwrap(), ([5.0, 5.0], [15.0, 15.0]));
 }
+
+#[test]
+fn a_picture_reference_digitizes_into_selected_fill_objects() {
+    let mut h = Harness::new();
+    // A red block on a white 40 x 20 px picture, shown at 1 mm per pixel.
+    let mut img = image::RgbImage::from_pixel(40, 20, image::Rgb([255, 255, 255]));
+    for y in 5..15 {
+        for x in 10..30 {
+            img.put_pixel(x, y, image::Rgb([220, 30, 30]));
+        }
+    }
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+    let bytes = bytes.into_inner();
+    let asset = stitched_up_core::store::asset_name(&bytes, "png");
+    h.app.assets.insert(asset.clone(), bytes);
+    h.app.project.references.push(stitched_up_core::model::Reference {
+        name: "logo".into(),
+        kind: stitched_up_core::model::ReferenceKind::Image,
+        asset,
+        x_mm: 5.0,
+        y_mm: 0.0,
+        scale: 1.0,
+        opacity: 0.5,
+        visible: true,
+    });
+    h.frame(vec![]);
+    h.app.pending_digitize = Some(0);
+    h.frame(vec![]);
+    assert_eq!(h.app.project.objects.len(), 1, "white was skipped");
+    assert_eq!(h.app.all_selected(), vec![0]);
+    // It sits where the red block is drawn: x 5-20+10 .. 5-20+30, y -10+5 .. -10+15.
+    let (pts, _) = h.app.project.objects[0].geometry.to_points();
+    let (minx, maxx) = pts.iter().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p[0]), b.max(p[0])));
+    let (miny, maxy) = pts.iter().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p[1]), b.max(p[1])));
+    assert!((minx + 5.0).abs() < 0.6 && (maxx - 15.0).abs() < 0.6, "{minx} {maxx}");
+    assert!((miny + 5.0).abs() < 0.6 && (maxy - 5.0).abs() < 0.6, "{miny} {maxy}");
+    assert!(h.app.preview.compiled.is_some(), "and it compiles to stitches");
+    // One undo removes them all.
+    h.app.undo();
+    h.frame(vec![]);
+    assert!(h.app.project.objects.is_empty());
+}

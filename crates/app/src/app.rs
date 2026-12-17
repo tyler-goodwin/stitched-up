@@ -197,6 +197,10 @@ pub struct App {
     pub ref_cache: crate::refs::RefCache,
     /// The reference layer being moved and sized on the canvas, if any.
     pub ref_adjust: Option<usize>,
+    /// Settings for turning a picture into stitches.
+    pub digitize: stitched_up_core::digitize::Options,
+    /// A picture reference to digitize at the start of the next frame.
+    pub pending_digitize: Option<usize>,
     /// While moving a selection: the geometry of each moved object as it was when the drag began,
     /// where the pointer started (world mm), and the top-left of the selection's bounding box.
     /// Moves are computed from this, so snapping doesn't accumulate error.
@@ -390,6 +394,8 @@ impl App {
             assets: Default::default(),
             ref_cache: Default::default(),
             ref_adjust: None,
+            digitize: Default::default(),
+            pending_digitize: None,
             group_rotate: None,
             rotate_deg: 0.0,
             move_drag: None,
@@ -1261,6 +1267,9 @@ impl App {
         let before = self.project.clone();
         if let Some(path) = self.pending_svg.take() {
             self.import_svg_path(&path);
+        }
+        if let Some(i) = self.pending_digitize.take() {
+            self.digitize_reference(i);
         }
         let dropped: Vec<PathBuf> = ctx.input(|i| {
             i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect()
