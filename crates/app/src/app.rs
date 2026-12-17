@@ -200,7 +200,7 @@ pub struct App {
     /// Where each row of the object list was drawn last frame (for drag targets and tests).
     pub list_rows: Vec<eframe::egui::Rect>,
     /// An autosave left behind by a session that didn't exit cleanly, awaiting a decision.
-    pub recover: Option<(Project, Option<PathBuf>)>,
+    pub recover: Option<(stitched_up_core::store::Container, Option<PathBuf>)>,
     /// Seconds between autosaves of a modified project.
     pub autosave_interval: f64,
     last_autosave: f64,
@@ -275,7 +275,11 @@ impl App {
         self.recent = store.load_recent();
         self.recover = store
             .read_autosave()
-            .and_then(|(json, origin)| Project::from_json(&json).ok().map(|p| (p, origin)));
+            .and_then(|(bytes, origin)| {
+                stitched_up_core::store::open(&bytes)
+                    .ok()
+                    .map(|c| (c, origin))
+            });
         self.store = Some(store);
     }
 
@@ -303,8 +307,10 @@ impl App {
 
     /// Accept the recovered project.
     pub fn recover_accept(&mut self) {
-        if let Some((project, origin)) = self.recover.take() {
-            self.replace_project(project);
+        if let Some((container, origin)) = self.recover.take() {
+            self.assets = container.assets;
+            self.ref_cache = Default::default();
+            self.replace_project(container.project);
             self.path = origin;
             self.modified = true;
             self.undo.clear();
@@ -329,8 +335,8 @@ impl App {
         if now - self.last_autosave < self.autosave_interval {
             return;
         }
-        if let (Some(store), Ok(json)) = (&self.store, self.project.to_json())
-            && store.write_autosave(&json, self.path.as_deref()).is_ok()
+        if let (Some(store), Ok(bytes)) = (&self.store, self.project_bytes())
+            && store.write_autosave(&bytes, self.path.as_deref()).is_ok()
         {
             self.autosave_due = false;
             self.last_autosave = now;
@@ -695,6 +701,35 @@ impl App {
         !self.project.references.is_empty()
     }
 
+    /// The project as it is saved: a container when it has reference files, else plain JSON.
+    /// Only files something still refers to go in (`self.assets` keeps the rest, so undoing the
+    /// removal of a reference still finds its file).
+    pub fn project_bytes(&self) -> Result<Vec<u8>, String> {
+        if !self.needs_container() {
+            return self
+                .project
+                .to_json()
+                .map(String::into_bytes)
+                .map_err(|e| e.to_string());
+        }
+        let used: std::collections::HashSet<&str> = self
+            .project
+            .references
+            .iter()
+            .map(|r| r.asset.as_str())
+            .collect();
+        stitched_up_core::store::write(&stitched_up_core::store::Container {
+            project: self.project.clone(),
+            assets: self
+                .assets
+                .iter()
+                .filter(|(name, _)| used.contains(name.as_str()))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+        })
+        .map_err(|e| e.to_string())
+    }
+
     pub fn save_to(&mut self, path: &Path) {
         let mut path = path.to_owned();
         let container = self.needs_container();
@@ -702,27 +737,7 @@ impl App {
             // Plain JSON would lose the files.
             path.set_extension("stitched");
         }
-        let result = if container {
-            // Keep only the files something still refers to.
-            let used: std::collections::HashSet<&str> = self
-                .project
-                .references
-                .iter()
-                .map(|r| r.asset.as_str())
-                .collect();
-            self.assets.retain(|name, _| used.contains(name.as_str()));
-            stitched_up_core::store::write(&stitched_up_core::store::Container {
-                project: self.project.clone(),
-                assets: self.assets.clone(),
-            })
-            .map_err(|e| e.to_string())
-        } else {
-            self.project
-                .to_json()
-                .map(String::into_bytes)
-                .map_err(|e| e.to_string())
-        }
-        .and_then(|bytes| {
+        let result = self.project_bytes().and_then(|bytes| {
             stitched_up_core::store::save_atomic(&path, &bytes).map_err(|e| e.to_string())
         });
         let path = path.as_path();

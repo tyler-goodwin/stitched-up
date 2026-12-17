@@ -392,7 +392,13 @@ mod tests {
     fn the_recovery_prompt_renders_over_the_ui() {
         let mut app = app_with_example();
         let project = app.project.clone();
-        app.recover = Some((project, None));
+        app.recover = Some((
+            stitched_up_core::store::Container {
+                project,
+                assets: Default::default(),
+            },
+            None,
+        ));
         let with = render(&mut app, 1360, 860);
         app.recover_accept();
         let without = render(&mut app, 1360, 860);

@@ -194,9 +194,9 @@ JEF export, and asks before discarding unsaved changes. Missing:
   `.json` projects keep opening (it sniffs the `PK` signature), the editor and `stitched-up
   build` open either, and the editor saves by writing a temporary file, flushing it and renaming
   it over the target (`std::fs::rename`, not `ReplaceFileW`). A project saves as a container only
-  when it has reference layers, otherwise as plain JSON. Not done: the editor's autosave
-  (crash recovery) writes plain JSON, so a recovered project's reference files are missing and
-  must be re-added; no compression and no zip64 (the reader refuses compressed entries, so a
+  when it has reference layers, otherwise as plain JSON. The crash-recovery autosave uses the same format, so reference files come back too (it
+  rewrites the whole file, pictures included, every 20 seconds while there are unsaved changes).
+  Not done: no compression and no zip64 (the reader refuses compressed entries, so a
   zip made by another tool can't be opened); no small "store interface" trait yet (callers use
   the `store` functions directly); `.stitched` is our own extension choice. **Revisit if saves get
   slow** (big embedded images, a rewrite on every save and autosave): move to a custom

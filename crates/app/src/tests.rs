@@ -1060,7 +1060,7 @@ fn persistent_harness(name: &str) -> (Harness, std::path::PathBuf) {
 }
 
 fn autosave_exists(dir: &std::path::Path) -> bool {
-    dir.join("autosave.json").exists()
+    dir.join("autosave.stitched").exists()
 }
 
 #[test]
@@ -1071,7 +1071,7 @@ fn a_modified_project_is_autosaved_and_saving_clears_it() {
     make_rect(&mut h, [-20.0, -10.0], [20.0, 10.0]);
     h.frame(vec![]);
     assert!(autosave_exists(&dir), "the edit was autosaved");
-    let saved = std::fs::read_to_string(dir.join("autosave.json")).unwrap();
+    let saved = std::fs::read_to_string(dir.join("autosave.stitched")).unwrap();
     assert!(saved.contains("rect"));
 
     let file = dir.join("design.json");
@@ -1137,6 +1137,42 @@ fn a_crashed_session_is_offered_for_recovery() {
 }
 
 #[test]
+fn a_recovered_project_keeps_its_reference_files() {
+    let (mut h, dir) = persistent_harness("recover-refs");
+    add_picture_reference(&mut h, &tiny_png([0, 0, 255]));
+    make_rect(&mut h, [-20.0, -10.0], [20.0, 10.0]);
+    h.frame(vec![]);
+    assert!(autosave_exists(&dir));
+    drop(h);
+    let mut h2 = Harness::new();
+    h2.app
+        .enable_persistence(crate::persist::Store::new(dir.clone()));
+    h2.app.recover_accept();
+    h2.frame(vec![]);
+    assert_eq!(h2.app.project.references.len(), 1);
+    let asset = h2.app.project.references[0].asset.clone();
+    assert!(h2.app.assets.contains_key(&asset), "the picture came back too");
+    assert!(h2.app.ref_cache.images.contains_key(&asset), "and it is drawn");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn saving_after_removing_a_reference_keeps_its_file_for_undo() {
+    let dir = crate::persist::scratch("ref-undo");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut h = Harness::new();
+    add_picture_reference(&mut h, b"pic");
+    h.frame(vec![]);
+    let removed = h.app.project.references.pop().unwrap();
+    h.app.save_to(&dir.join("x.json"));
+    // Undo could bring the reference back, so its file must still be at hand...
+    assert!(h.app.assets.contains_key(&removed.asset));
+    // ...while the saved file (plain JSON now) carries nothing of it.
+    assert!(std::fs::read(dir.join("x.json")).unwrap().starts_with(b"{"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn discarding_the_recovery_deletes_it() {
     let (mut h, dir) = persistent_harness("recover-discard");
     make_rect(&mut h, [-20.0, -10.0], [20.0, 10.0]);
@@ -1158,14 +1194,14 @@ fn autosave_is_not_overwritten_while_the_recovery_prompt_is_open() {
     make_rect(&mut h, [-20.0, -10.0], [20.0, 10.0]);
     h.frame(vec![]);
     drop(h);
-    let before = std::fs::read_to_string(dir.join("autosave.json")).unwrap();
+    let before = std::fs::read_to_string(dir.join("autosave.stitched")).unwrap();
     let mut h2 = Harness::new();
     h2.app.autosave_interval = 0.0;
     h2.app
         .enable_persistence(crate::persist::Store::new(dir.clone()));
     h2.frame(vec![]);
     assert_eq!(
-        std::fs::read_to_string(dir.join("autosave.json")).unwrap(),
+        std::fs::read_to_string(dir.join("autosave.stitched")).unwrap(),
         before
     );
     let _ = std::fs::remove_dir_all(dir);

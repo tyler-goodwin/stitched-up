@@ -43,6 +43,10 @@ impl Store {
         self.dir.join("recent.txt")
     }
     fn autosave_file(&self) -> PathBuf {
+        self.dir.join("autosave.stitched")
+    }
+    /// Where versions before the container format left their autosave.
+    fn legacy_autosave_file(&self) -> PathBuf {
         self.dir.join("autosave.json")
     }
     fn autosave_meta(&self) -> PathBuf {
@@ -69,22 +73,26 @@ impl Store {
         std::fs::write(self.recent_file(), text)
     }
 
-    /// Save the unsaved project (`json`) and the file it came from, if any.
-    pub fn write_autosave(&self, json: &str, origin: Option<&Path>) -> io::Result<()> {
+    /// Save the unsaved project (its file bytes: JSON or a container) and the file it came from.
+    pub fn write_autosave(&self, bytes: &[u8], origin: Option<&Path>) -> io::Result<()> {
         std::fs::create_dir_all(&self.dir)?;
         // Write the project last: its presence is what marks an autosave as complete.
         std::fs::write(
             self.autosave_meta(),
             origin.map(|p| p.display().to_string()).unwrap_or_default(),
         )?;
-        let tmp = self.dir.join("autosave.json.tmp");
-        std::fs::write(&tmp, json)?;
-        std::fs::rename(tmp, self.autosave_file())
+        let tmp = self.dir.join("autosave.stitched.tmp");
+        std::fs::write(&tmp, bytes)?;
+        std::fs::rename(tmp, self.autosave_file())?;
+        let _ = std::fs::remove_file(self.legacy_autosave_file());
+        Ok(())
     }
 
-    /// A leftover autosave: the project JSON and the file it was opened from.
-    pub fn read_autosave(&self) -> Option<(String, Option<PathBuf>)> {
-        let json = std::fs::read_to_string(self.autosave_file()).ok()?;
+    /// A leftover autosave: the project file's bytes and the file it was opened from.
+    pub fn read_autosave(&self) -> Option<(Vec<u8>, Option<PathBuf>)> {
+        let json = std::fs::read(self.autosave_file())
+            .or_else(|_| std::fs::read(self.legacy_autosave_file()))
+            .ok()?;
         let origin = std::fs::read_to_string(self.autosave_meta())
             .ok()
             .map(|s| s.trim().to_string())
@@ -95,6 +103,7 @@ impl Store {
 
     pub fn clear_autosave(&self) {
         let _ = std::fs::remove_file(self.autosave_file());
+        let _ = std::fs::remove_file(self.legacy_autosave_file());
         let _ = std::fs::remove_file(self.autosave_meta());
     }
 }
@@ -153,12 +162,12 @@ mod tests {
         let store = Store::new(dir.clone());
         assert!(store.read_autosave().is_none());
         store
-            .write_autosave("{\"objects\":[]}", Some(Path::new("C:/x/design.json")))
+            .write_autosave(b"{\"objects\":[]}", Some(Path::new("C:/x/design.json")))
             .unwrap();
         let (json, origin) = store.read_autosave().unwrap();
-        assert_eq!(json, "{\"objects\":[]}");
+        assert_eq!(json, b"{\"objects\":[]}");
         assert_eq!(origin, Some(PathBuf::from("C:/x/design.json")));
-        store.write_autosave("{}", None).unwrap();
+        store.write_autosave(b"{}", None).unwrap();
         assert_eq!(
             store.read_autosave().unwrap().1,
             None,
@@ -167,6 +176,11 @@ mod tests {
         store.clear_autosave();
         assert!(store.read_autosave().is_none());
         store.clear_autosave(); // clearing twice is fine
+        // An autosave left by an older version (plain autosave.json) is still found.
+        std::fs::write(dir.join("autosave.json"), "{}").unwrap();
+        assert_eq!(store.read_autosave().unwrap().0, b"{}");
+        store.clear_autosave();
+        assert!(store.read_autosave().is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 }
