@@ -1,7 +1,7 @@
 //! Desktop editor for stitched-up.
 //!
 //! ```text
-//! stitched-up-app [project.json] [--select N[,N...]] [--view design|stitches|both]
+//! stitched-up-app [project.json|.stitched] [--select N[,N...]] [--view design|stitches|both]
 //!                  [--render out.png [--size WxH]]
 //! ```
 //! `--render` paints the UI to a PNG with a software rasterizer and exits. It never opens a

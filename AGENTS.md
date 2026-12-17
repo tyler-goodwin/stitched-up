@@ -5,7 +5,8 @@ Guidance for AI coding agents working in this repo.
 ## What this is
 
 `stitched-up` is a design tool for Janome embroidery machines: a graphics editor (colors,
-stitch types, eventually text) that compiles a JSON project file into a `.jef` file. It is a
+stitch types, text, SVG import, reference pictures) that compiles a JSON project file into a
+`.jef` file. It is a
 Rust library, a CLI, and a native desktop editor built with egui/eframe. Tauri was ruled out
 by the owner.
 
@@ -77,6 +78,10 @@ machine has not been checked; do not claim it has.
   `jef::Design` is integer 0.1 mm, also +y down. The writer negates Y on disk.
   Do not flip axes anywhere else.
 - **JSON is the source of truth.** JEF holds only stitches and cannot reconstruct a design.
+  A project with reference files is saved as a `.stitched` container (`store.rs`: an
+  uncompressed zip of `project.json` plus `assets/`), written atomically; the JSON inside is
+  still the design. Asset bytes live in `App::assets`, outside `Project`, so undo snapshots
+  don't copy them.
   Never design a feature that assumes reading a JEF back into a project.
 - Project structs use `deny_unknown_fields` so typos in hand-edited files fail loudly. Keep
   that when adding fields, and add a default (`#[serde(default ...)]`) so old files load.

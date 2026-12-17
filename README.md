@@ -13,8 +13,9 @@ cargo run -p stitched-up-app -- examples/hello.json
 ```
 
 Draw rectangles, ellipses, polylines and text (tool keys: V select, R rectangle, E ellipse, P polyline, T text, M measure), pick a stitch type (running, satin, fill, cross-stitch, sequins, appliqué) and a
-Janome thread color for each, and see the stitches rendered live. Save projects as JSON and
-import SVG artwork (File > Import SVG; curves are flattened, holes kept) add a JEF or PNG/JPEG picture as a locked reference layer behind the design (File > Add reference; Adjust in its panel lets you drag it and size it by a corner, and Digitize turns a picture of flat artwork into fill objects), drop `.svg`, `.jef`, pictures or projects onto the window, and export a `.jef` from the File menu. Scroll to zoom, middle- or right-drag (or hold Space and
+Janome thread color for each, and see the stitches rendered live. Save projects (as JSON, or as
+a `.stitched` file once they hold reference pictures), import SVG artwork (File > Import SVG;
+curves are flattened, holes kept), add a JEF or PNG/JPEG picture as a locked reference layer behind the design (File > Add reference; Adjust in its panel lets you drag it and size it by a corner, and Digitize turns a picture of flat artwork into fill objects), drop `.svg`, `.jef`, pictures or projects onto the window, and export a `.jef` from the File menu. Scroll to zoom, middle- or right-drag (or hold Space and
 drag) to pan, drag a box over empty space to select what it touches (Shift adds; Alt: only what it fully contains), Ctrl+Z / Ctrl+Y to undo and redo. Select a shape to get handles: drag
 a corner or edge to resize, drag a polyline point to reshape it, double-click a segment to add a
 point, Ctrl+click a point to delete it. Shift+click (or Ctrl+A) selects several objects to move, resize (drag the handles on the group's box), delete, duplicate or recolor together;
@@ -27,7 +28,7 @@ cargo run -p stitched-up-cli -- build examples/hello.json --svg hello.svg
 cargo run -p stitched-up-cli -- inspect examples/hello.jef
 ```
 
-`build` writes `hello.jef` next to the input (or wherever `-o` says) and prints a summary.
+`build` takes a `.json` or `.stitched` project and writes `hello.jef` next to the input (or wherever `-o` says) and prints a summary.
 `--svg` also writes a preview of the stitches, which is handy for checking a design without
 sewing it. `inspect` prints a JEF file's hoop, size, stitch count and threads.
 

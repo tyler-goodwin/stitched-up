@@ -12,7 +12,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Compile a project JSON file to a .jef file
+    /// Compile a project (.json or .stitched) to a .jef file
     Build {
         input: PathBuf,
         /// Output path (default: the input with a .jef extension)

@@ -32,8 +32,8 @@ Entries are roughly ordered by importance within each section.
   font's `kern` table or GPOS pair adjustments (nothing else: no ligatures, contextual forms or
   complex-script shaping, left-to-right only). Fonts: three bundled DejaVu faces, or any
   TrueType/OpenType file by path (`font_file`; the project stores the path, not the font, so the
-  file must be there on the other machine; moving it into the project waits for the single-file
-  container below). Text on a path (`path`) places each glyph at its middle on the line,
+  file must be there on the other machine; the single-file container could now carry the font
+  file, but doesn't yet). Text on a path (`path`) places each glyph at its middle on the line,
   rotated to the local direction, so tight bends open gaps on the outside and overlaps inside;
   it ignores `x`, `y` and `angle_deg`, takes only the first line's path (later lines offset to the
   side), can't be flipped, and the path is a polyline (no curve editing). Mirroring reflects the
@@ -149,7 +149,8 @@ Entries are roughly ordered by importance within each section.
   A JEF is shown as thread-colored stitch lines at its recorded positions; it is not turned
   into editable objects (JEF can't be). "Adjust" in the panel unlocks one so it
   can be dragged on the canvas and sized by its corners (about its middle; Esc or a click off
-  it locks it again). Missing: rotation, snapping while adjusting, a pick-a-color eyedropper, and cropping. Pictures over 2048 px are
+  it locks it again). Missing: rotation, snapping while adjusting, a pick-a-color
+  eyedropper, and cropping. Pictures over 2048 px are
   shrunk for display only. Files dropped while unsaved changes exist ask before opening a
   project but add references or import SVGs straight away. No test drives a real OS drop; the
   tests inject dropped-file events.
@@ -201,11 +202,12 @@ JEF export, and asks before discarding unsaved changes. Missing:
   `.json` projects keep opening (it sniffs the `PK` signature), the editor and `stitched-up
   build` open either, and the editor saves by writing a temporary file, flushing it and renaming
   it over the target (`std::fs::rename`, not `ReplaceFileW`). A project saves as a container only
-  when it has reference layers, otherwise as plain JSON. The crash-recovery autosave uses the same format, so reference files come back too (it
-  rewrites the whole file, pictures included, every 20 seconds while there are unsaved changes).
-  Not done: no compression and no zip64 (the reader refuses compressed entries, so a
-  zip made by another tool can't be opened); no small "store interface" trait yet (callers use
-  the `store` functions directly); `.stitched` is our own extension choice. **Revisit if saves get
+  when it has reference layers, otherwise as plain JSON. The crash-recovery autosave uses the
+  same format, so reference files come back too (it rewrites the whole file, pictures included,
+  every 20 seconds while there are unsaved changes). Being a zip is a convenience (anyone can
+  unzip a project to rescue its pictures), not a promise of compatibility: the reader only takes
+  what it wrote, so a project unzipped and re-zipped with compression by hand won't open. No
+  zip64 (4 GiB limit). **Revisit if saves get
   slow** (big embedded images, a rewrite on every save and autosave): move to a custom
   single-file layout, either (a) two alternating checksummed headers with a generation counter
   pointing at a directory of named blobs, writing changed blobs into free space and flipping the
