@@ -147,8 +147,9 @@ Entries are roughly ordered by importance within each section.
   by dropping it on the window; dropping `.svg` imports and dropping `.json`/`.stitched` opens)
   and is drawn behind the design, locked, with opacity, position and size set in the panel.
   A JEF is shown as thread-colored stitch lines at its recorded positions; it is not turned
-  into editable objects (JEF can't be). Missing: moving or scaling a reference by dragging on
-  the canvas, rotation, a pick-a-color eyedropper, and cropping. Pictures over 2048 px are
+  into editable objects (JEF can't be). "Adjust" in the panel unlocks one so it
+  can be dragged on the canvas and sized by its corners (about its middle; Esc or a click off
+  it locks it again). Missing: rotation, snapping while adjusting, a pick-a-color eyedropper, and cropping. Pictures over 2048 px are
   shrunk for display only. Files dropped while unsaved changes exist ask before opening a
   project but add references or import SVGs straight away. No test drives a real OS drop; the
   tests inject dropped-file events.

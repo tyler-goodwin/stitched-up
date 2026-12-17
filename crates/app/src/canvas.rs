@@ -124,7 +124,11 @@ impl App {
             let guide = (self.tool == Tool::Select && ruler.is_none())
                 .then(|| edit::guide_near(&self.project.guides, w, GUIDE_PX / self.view.zoom))
                 .flatten();
+            let ref_drag = (self.tool == Tool::Select && ruler.is_none() && grabbed.is_none())
+                .then(|| self.ref_grab(rect, origin))
+                .flatten();
             self.drag = match self.tool {
+                _ if ref_drag.is_some() => ref_drag.unwrap(),
                 // Dragging out of a ruler makes a guide, whatever the tool.
                 _ if ruler.is_some() => self.begin_guide(ruler.unwrap(), w),
                 Tool::Select if grabbed.is_none() && guide.is_some() => Drag::Guide {
@@ -224,6 +228,11 @@ impl App {
         if response.dragged_by(PointerButton::Primary) {
             match self.drag {
                 Drag::Pan => self.view.pan_px(response.drag_delta()),
+                d @ (Drag::RefMove { .. } | Drag::RefScale { .. }) => {
+                    if let Some(p) = response.interact_pointer_pos() {
+                        self.drag_reference(d, world_at_view(self.view, rect, p));
+                    }
+                }
                 Drag::Guide { idx } => {
                     if let Some(p) = response.interact_pointer_pos() {
                         let w = world_at_view(self.view, rect, p);
@@ -353,6 +362,10 @@ impl App {
             && !(self.show_rulers && ruler_hit(rect, p).is_some())
         {
             let w = world_at(self, p);
+            // A click off the reference being adjusted ends adjusting it.
+            if self.ref_adjust.is_some() && self.ref_grab(rect, p).is_none() {
+                self.ref_adjust = None;
+            }
             let ctrl = ui.input(|i| i.modifiers.command);
             let removed = self.tool == Tool::Select && ctrl && self.remove_point_at(rect, p);
             if !removed {
@@ -610,6 +623,7 @@ impl App {
         }
         self.paint_guides(painter, rect);
         self.paint_selection(painter, rect);
+        self.paint_ref_adjust(painter, rect);
         self.paint_creation(painter, rect);
         self.paint_snap_hits(painter, rect);
         self.paint_measure(painter, rect);

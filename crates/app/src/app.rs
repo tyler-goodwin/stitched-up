@@ -79,6 +79,20 @@ pub enum Drag {
         start: [f64; 2],
         additive: bool,
     },
+    /// Moving reference layer `idx`: the pointer started at `grab` with the layer at `start`.
+    RefMove {
+        idx: usize,
+        grab: [f64; 2],
+        start: [f64; 2],
+    },
+    /// Scaling reference layer `idx` about `center` by a corner: `grab_dist` is the corner's
+    /// starting distance from the center and `start_scale` the scale then.
+    RefScale {
+        idx: usize,
+        center: [f64; 2],
+        grab_dist: f64,
+        start_scale: f64,
+    },
 }
 
 /// State of a drag on the rotate handle.
@@ -181,6 +195,8 @@ pub struct App {
     /// single-file container on save.
     pub assets: std::collections::BTreeMap<String, Vec<u8>>,
     pub ref_cache: crate::refs::RefCache,
+    /// The reference layer being moved and sized on the canvas, if any.
+    pub ref_adjust: Option<usize>,
     /// While moving a selection: the geometry of each moved object as it was when the drag began,
     /// where the pointer started (world mm), and the top-left of the selection's bounding box.
     /// Moves are computed from this, so snapping doesn't accumulate error.
@@ -373,6 +389,7 @@ impl App {
             group_resize: None,
             assets: Default::default(),
             ref_cache: Default::default(),
+            ref_adjust: None,
             group_rotate: None,
             rotate_deg: 0.0,
             move_drag: None,
@@ -900,6 +917,7 @@ impl App {
             self.delete_selected();
         }
         if escape {
+            self.ref_adjust = None;
             self.pending.clear();
             self.tool = Tool::Select;
         }

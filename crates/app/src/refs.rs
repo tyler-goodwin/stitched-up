@@ -46,6 +46,9 @@ pub struct ImageRef {
 /// A JEF reference decoded for drawing: its stitch paths in the file's own mm coordinates.
 pub struct JefRef {
     pub paths: Vec<DrawPath>,
+    /// Bounds of the stitches in the file's own mm.
+    pub lo: [f64; 2],
+    pub hi: [f64; 2],
 }
 
 /// Decoded forms of the reference assets, built on demand and kept by asset name.
@@ -76,8 +79,16 @@ fn decode_jef(bytes: &[u8]) -> Option<JefRef> {
                 hi,
             }
         })
-        .collect();
-    Some(JefRef { paths })
+        .collect::<Vec<DrawPath>>();
+    let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
+    for p in &paths {
+        lo = [lo[0].min(f64::from(p.lo.x)), lo[1].min(f64::from(p.lo.y))];
+        hi = [hi[0].max(f64::from(p.hi.x)), hi[1].max(f64::from(p.hi.y))];
+    }
+    if paths.is_empty() {
+        (lo, hi) = ([0.0; 2], [0.0; 2]);
+    }
+    Some(JefRef { paths, lo, hi })
 }
 
 fn decode_image(bytes: &[u8]) -> Option<(egui::ColorImage, [usize; 2])> {
@@ -100,7 +111,118 @@ fn decode_image(bytes: &[u8]) -> Option<(egui::ColorImage, [usize; 2])> {
     ))
 }
 
+/// How close (in screen pixels) to a corner a press must be to scale a reference.
+pub const REF_HANDLE_PX: f32 = 9.0;
+
 impl App {
+    /// A reference layer's bounds before scaling, relative to its position (`x_mm`, `y_mm`):
+    /// pixels around the center for a picture, the file's mm for a JEF. `None` until decoded.
+    fn local_box(&self, r: &Reference) -> Option<([f64; 2], [f64; 2])> {
+        match r.kind {
+            ReferenceKind::Image => {
+                let img = self.ref_cache.images.get(&r.asset)?;
+                let (w, h) = (img.size[0] as f64 / 2.0, img.size[1] as f64 / 2.0);
+                Some(([-w, -h], [w, h]))
+            }
+            ReferenceKind::Jef => {
+                let jef = self.ref_cache.jefs.get(&r.asset)?.as_ref()?;
+                Some((jef.lo, jef.hi))
+            }
+        }
+    }
+
+    /// Where reference layer `i` sits on the hoop, in mm.
+    pub fn ref_box(&self, i: usize) -> Option<([f64; 2], [f64; 2])> {
+        let r = self.project.references.get(i)?;
+        let (lo, hi) = self.local_box(r)?;
+        let at = |p: [f64; 2]| [r.x_mm + p[0] * r.scale, r.y_mm + p[1] * r.scale];
+        Some((at(lo), at(hi)))
+    }
+
+    /// Set reference `i`'s scale, keeping the middle of its box where it is.
+    pub fn scale_reference(&mut self, i: usize, scale: f64) {
+        let Some((lo, hi)) = self.ref_box(i) else {
+            return;
+        };
+        let local = self.local_box(&self.project.references[i]);
+        let (Some((llo, lhi)), Some(r)) = (local, self.project.references.get_mut(i)) else {
+            return;
+        };
+        let center = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
+        let lc = [(llo[0] + lhi[0]) / 2.0, (llo[1] + lhi[1]) / 2.0];
+        r.scale = scale;
+        r.x_mm = center[0] - lc[0] * scale;
+        r.y_mm = center[1] - lc[1] * scale;
+    }
+
+    /// What a press at screen point `s` does to the reference being adjusted: grab a corner to
+    /// scale it or its inside to move it. `None` if the press misses it.
+    pub fn ref_grab(&self, rect: Rect, s: Pos2) -> Option<crate::app::Drag> {
+        use crate::app::Drag;
+        let idx = self.ref_adjust?;
+        let (lo, hi) = self.ref_box(idx)?;
+        let r = &self.project.references[idx];
+        let center = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
+        for corner in [[lo[0], lo[1]], [hi[0], lo[1]], [hi[0], hi[1]], [lo[0], hi[1]]] {
+            if self.view.to_screen(rect, corner).distance(s) <= REF_HANDLE_PX {
+                return Some(Drag::RefScale {
+                    idx,
+                    center,
+                    grab_dist: ((corner[0] - center[0]).powi(2) + (corner[1] - center[1]).powi(2))
+                        .sqrt()
+                        .max(1e-6),
+                    start_scale: r.scale,
+                });
+            }
+        }
+        let w = self.view.to_world(rect, s);
+        (w[0] >= lo[0] && w[0] <= hi[0] && w[1] >= lo[1] && w[1] <= hi[1]).then_some(
+            Drag::RefMove {
+                idx,
+                grab: w,
+                start: [r.x_mm, r.y_mm],
+            },
+        )
+    }
+
+    /// Follow the pointer (world mm) during a reference move or scale.
+    pub fn drag_reference(&mut self, drag: crate::app::Drag, to: [f64; 2]) {
+        use crate::app::Drag;
+        match drag {
+            Drag::RefMove { idx, grab, start } => {
+                if let Some(r) = self.project.references.get_mut(idx) {
+                    r.x_mm = start[0] + to[0] - grab[0];
+                    r.y_mm = start[1] + to[1] - grab[1];
+                }
+            }
+            Drag::RefScale {
+                idx,
+                center,
+                grab_dist,
+                start_scale,
+            } => {
+                let d = ((to[0] - center[0]).powi(2) + (to[1] - center[1]).powi(2)).sqrt();
+                let scale = (start_scale * d / grab_dist).max(start_scale * 0.01);
+                self.scale_reference(idx, scale);
+            }
+            _ => {}
+        }
+    }
+
+    /// The box and corner handles of the reference being adjusted.
+    pub fn paint_ref_adjust(&self, painter: &egui::Painter, rect: Rect) {
+        let Some((lo, hi)) = self.ref_adjust.and_then(|i| self.ref_box(i)) else {
+            return;
+        };
+        let v = self.view;
+        let b = Rect::from_two_pos(v.to_screen(rect, lo), v.to_screen(rect, hi));
+        let accent = Color32::from_rgb(230, 120, 30);
+        painter.rect_stroke(b, 0.0, Stroke::new(1.5, accent), egui::StrokeKind::Middle);
+        for c in [b.left_top(), b.right_top(), b.right_bottom(), b.left_bottom()] {
+            painter.rect_filled(Rect::from_center_size(c, egui::vec2(9.0, 9.0)), 1.0, accent);
+        }
+    }
+
     /// Add a JEF or picture file as a reference layer (placed at the hoop center; a picture is
     /// scaled to fill most of the hoop).
     pub fn add_reference_file(&mut self, path: &Path) {
@@ -282,6 +404,7 @@ impl App {
             .default_open(true)
             .show(ui, |ui| {
                 let mut remove = None;
+                let mut adjust = self.ref_adjust;
                 for (n, r) in self.project.references.iter_mut().enumerate() {
                     ui.push_id(n, |ui| {
                         ui.horizontal(|ui| {
@@ -289,6 +412,16 @@ impl App {
                             ui.label(&r.name);
                             if ui.small_button("Remove").clicked() {
                                 remove = Some(n);
+                            }
+                            let on = adjust == Some(n);
+                            if ui
+                                .selectable_label(on, "Adjust")
+                                .on_hover_text(
+                                    "Drag it on the canvas to move it, or a corner to size it (Esc ends)",
+                                )
+                                .clicked()
+                            {
+                                adjust = if on { None } else { Some(n) };
                             }
                         });
                         let present = self.assets.contains_key(&r.asset);
@@ -345,8 +478,10 @@ impl App {
                         ui.separator();
                     });
                 }
+                self.ref_adjust = adjust;
                 if let Some(n) = remove {
                     self.project.references.remove(n);
+                    self.ref_adjust = None;
                 }
             });
     }

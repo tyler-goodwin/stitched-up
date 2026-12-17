@@ -2117,3 +2117,78 @@ fn reference_picture_pixels_show_on_the_canvas_and_hide_with_visibility() {
     let p = centre(&mut h);
     assert!(!(p[2] > 200 && p[0] < 60), "{p:?}");
 }
+
+#[test]
+fn an_adjusted_reference_moves_by_dragging_and_scales_by_a_corner() {
+    let mut h = Harness::new();
+    let bytes = tiny_png([0, 0, 255]); // 40 x 20 px
+    let asset = stitched_up_core::store::asset_name(&bytes, "png");
+    h.app.assets.insert(asset.clone(), bytes);
+    h.app.project.references.push(stitched_up_core::model::Reference {
+        name: "blue".into(),
+        kind: stitched_up_core::model::ReferenceKind::Image,
+        asset,
+        x_mm: 0.0,
+        y_mm: 0.0,
+        scale: 1.0, // 40 x 20 mm
+        opacity: 1.0,
+        visible: true,
+    });
+    h.frame(vec![]);
+    // Locked: a drag over it is an ordinary marquee and leaves it alone.
+    h.drag(h.at([0.0, 0.0]), h.at([10.0, 5.0]));
+    assert_eq!(h.app.project.references[0].x_mm, 0.0);
+
+    h.app.ref_adjust = Some(0);
+    h.frame(vec![]);
+    h.drag(h.at([0.0, 0.0]), h.at([10.0, 5.0]));
+    let r = &h.app.project.references[0];
+    assert!((r.x_mm - 10.0).abs() < 0.3 && (r.y_mm - 5.0).abs() < 0.3, "{r:?}");
+    assert!(h.app.ref_adjust.is_some(), "a drag doesn't end adjusting");
+
+    // Its bottom-right corner is now at (30, 15); pulling it out to twice the distance from
+    // the center doubles the size and keeps the center.
+    let (lo, hi) = h.app.ref_box(0).unwrap();
+    let c = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
+    h.drag(h.at(hi), h.at([c[0] + 2.0 * (hi[0] - c[0]), c[1] + 2.0 * (hi[1] - c[1])]));
+    let r = &h.app.project.references[0];
+    assert!((r.scale - 2.0).abs() < 0.05, "{r:?}");
+    let (lo2, hi2) = h.app.ref_box(0).unwrap();
+    assert!(((lo2[0] + hi2[0]) / 2.0 - c[0]).abs() < 0.01);
+    // One undo step per drag.
+    h.app.undo();
+    h.frame(vec![]);
+    assert!((h.app.project.references[0].scale - 1.0).abs() < 1e-9);
+
+    // A click elsewhere (or Esc) ends adjusting.
+    let outside = h.at([0.0, -30.0]);
+    assert!(h.app.canvas_rect.contains(outside));
+    h.click(outside);
+    assert!(h.app.ref_adjust.is_none());
+    h.app.ref_adjust = Some(0);
+    h.key(Key::Escape);
+    assert!(h.app.ref_adjust.is_none());
+}
+
+#[test]
+fn a_jef_reference_scales_about_its_middle() {
+    let mut h = Harness::new();
+    let bytes = tiny_jef(); // stitches from (0,0) to (20,20) mm
+    let asset = stitched_up_core::store::asset_name(&bytes, "jef");
+    h.app.assets.insert(asset.clone(), bytes);
+    h.app.project.references.push(stitched_up_core::model::Reference {
+        name: "d".into(),
+        kind: stitched_up_core::model::ReferenceKind::Jef,
+        asset,
+        x_mm: 0.0,
+        y_mm: 0.0,
+        scale: 1.0,
+        opacity: 1.0,
+        visible: true,
+    });
+    h.frame(vec![]);
+    let (lo, hi) = h.app.ref_box(0).unwrap();
+    assert_eq!((lo, hi), ([0.0, 0.0], [20.0, 20.0]));
+    h.app.scale_reference(0, 0.5);
+    assert_eq!(h.app.ref_box(0).unwrap(), ([5.0, 5.0], [15.0, 15.0]));
+}
