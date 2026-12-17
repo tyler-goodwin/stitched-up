@@ -24,10 +24,10 @@ enum Command {
     },
     /// Print what is inside a .jef file
     Inspect { input: PathBuf },
-    /// Convert an SVG drawing into a project JSON file
+    /// Convert an SVG drawing into a project (.stitched, or JSON if the output ends in .json)
     ImportSvg {
         input: PathBuf,
-        /// Output path (default: the input with a .json extension)
+        /// Output path (default: the input with a .stitched extension)
         #[arg(short, long)]
         output: Option<PathBuf>,
         /// Hoop to fit the artwork to
@@ -89,8 +89,21 @@ fn import_svg(input: &Path, output: Option<PathBuf>, hoop: &str) -> Result<()> {
         .with_context(|| format!("unknown hoop '{hoop}'"))?;
     let (n, warnings) = stitched_up_core::svg::import_into(&mut project, &svg)
         .with_context(|| format!("importing {}", input.display()))?;
-    let output = output.unwrap_or_else(|| input.with_extension("json"));
-    std::fs::write(&output, project.to_json()?)
+    // A project is a .stitched file; an explicit .json output writes plain JSON instead (for
+    // hand-editing or scripts).
+    let output = output.unwrap_or_else(|| input.with_extension("stitched"));
+    let bytes = if output
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+    {
+        project.to_json()?.into_bytes()
+    } else {
+        stitched_up_core::store::write(&stitched_up_core::store::Container {
+            project,
+            assets: Default::default(),
+        })?
+    };
+    stitched_up_core::store::save_atomic(&output, &bytes)
         .with_context(|| format!("writing {}", output.display()))?;
     println!("wrote {} ({n} objects)", output.display());
     for w in &warnings {

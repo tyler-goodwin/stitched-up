@@ -708,33 +708,19 @@ impl App {
         } else {
             &self.project.name
         };
-        // A project with reference files can't be plain JSON: it goes in a container.
-        let ext = if self.needs_container() { "stitched" } else { "json" };
         if let Some(path) = rfd::FileDialog::new()
-            .add_filter("stitched-up project", &["json", "stitched"])
-            .set_file_name(format!("{name}.{ext}"))
+            .add_filter("stitched-up project", &["stitched"])
+            .set_file_name(format!("{name}.stitched"))
             .save_file()
         {
             self.save_to(&path);
         }
     }
 
-    /// Whether the project has files that only the container can hold.
-    pub fn needs_container(&self) -> bool {
-        !self.project.references.is_empty()
-    }
-
-    /// The project as it is saved: a container when it has reference files, else plain JSON.
-    /// Only files something still refers to go in (`self.assets` keeps the rest, so undoing the
-    /// removal of a reference still finds its file).
+    /// The project as it is saved: always a `.stitched` container. Only files something still
+    /// refers to go in (`self.assets` keeps the rest, so undoing the removal of a reference
+    /// still finds its file).
     pub fn project_bytes(&self) -> Result<Vec<u8>, String> {
-        if !self.needs_container() {
-            return self
-                .project
-                .to_json()
-                .map(String::into_bytes)
-                .map_err(|e| e.to_string());
-        }
         let used: std::collections::HashSet<&str> = self
             .project
             .references
@@ -754,10 +740,13 @@ impl App {
     }
 
     pub fn save_to(&mut self, path: &Path) {
+        // Projects are always saved as .stitched. A project opened from a .json file is saved
+        // beside it under the new name, leaving the .json as it was.
         let mut path = path.to_owned();
-        let container = self.needs_container();
-        if container && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("json")) {
-            // Plain JSON would lose the files.
+        let renamed = !path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("stitched"));
+        if renamed {
             path.set_extension("stitched");
         }
         let result = self.project_bytes().and_then(|bytes| {
@@ -769,7 +758,12 @@ impl App {
                 self.path = Some(path.to_owned());
                 self.mark_clean();
                 self.remember(path);
-                self.say(format!("Saved {}", path.display()), false);
+                let note = if renamed {
+                    " (projects are saved as .stitched; any .json file is left as it was)"
+                } else {
+                    ""
+                };
+                self.say(format!("Saved {}{note}", path.display()), false);
             }
             Err(e) => self.say(format!("Could not save: {e}"), true),
         }

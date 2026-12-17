@@ -13,8 +13,8 @@ cargo run -p stitched-up-app -- examples/hello.json
 ```
 
 Draw rectangles, ellipses, polylines and text (tool keys: V select, R rectangle, E ellipse, P polyline, T text, M measure), pick a stitch type (running, satin, fill, cross-stitch, sequins, appliqué) and a
-Janome thread color for each, and see the stitches rendered live. Save projects (as JSON, or as
-a `.stitched` file once they hold reference pictures), import SVG artwork (File > Import SVG;
+Janome thread color for each, and see the stitches rendered live. Save projects (as `.stitched`
+files), import SVG artwork (File > Import SVG;
 curves are flattened, holes kept), add a JEF or PNG/JPEG picture as a locked reference layer behind the design (File > Add reference; Adjust in its panel lets you drag it and size it by a corner, and Digitize turns a picture of flat artwork into fill objects), drop `.svg`, `.jef`, pictures or projects onto the window, and export a `.jef` from the File menu. Scroll to zoom, middle- or right-drag (or hold Space and
 drag) to pan, drag a box over empty space to select what it touches (Shift adds; Alt: only what it fully contains), Ctrl+Z / Ctrl+Y to undo and redo. Select a shape to get handles: drag
 a corner or edge to resize, drag a polyline point to reshape it, double-click a segment to add a
@@ -32,11 +32,12 @@ cargo run -p stitched-up-cli -- inspect examples/hello.jef
 `--svg` also writes a preview of the stitches, which is handy for checking a design without
 sewing it. `inspect` prints a JEF file's hoop, size, stitch count and threads.
 
-`stitched-up import-svg art.svg -o art.json` converts a drawing to a project the same way.
+`stitched-up import-svg art.svg` converts a drawing to a project (`art.stitched`) the same way;
+give `-o art.json` to get plain JSON for hand-editing instead.
 
 ## Project format
 
-Projects are JSON (or, when they carry reference files, a single `.stitched` zip container holding `project.json` plus `assets/`; both open everywhere). Units are millimetres, origin at the hoop center, +y pointing down.
+Projects are saved as `.stitched` files: a zip holding `project.json` (the design, described below) plus `assets/` (reference pictures and JEF files). A bare `.json` project, like the examples, opens everywhere too, which is handy for writing one by hand. Units are millimetres, origin at the hoop center, +y pointing down.
 
 ```json
 {

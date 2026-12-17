@@ -1,8 +1,8 @@
 //! The single-file project container: a zip holding `project.json` and `assets/<hash>.<ext>`.
 //!
-//! A plain `.json` project can't carry binary assets (reference JEF files, images), so a project
-//! that has any is saved as a container instead. Both open through [`open`], which sniffs the zip
-//! signature, so `.json` projects keep working. Only what this module writes is read back: entries
+//! Every project is saved as one of these (a `.stitched` file), since plain JSON can't carry
+//! binary assets (reference JEF files, images). [`open`] also reads plain project JSON, sniffing
+//! the zip signature, so hand-written `.json` projects and older saves keep working. Only what this module writes is read back: entries
 //! are stored (not compressed; assets are PNG/JEF already and the JSON is small), sizes stay under
 //! 4 GiB, and there is no zip64, encryption or multi-disk support.
 //!

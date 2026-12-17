@@ -78,9 +78,9 @@ machine has not been checked; do not claim it has.
   `jef::Design` is integer 0.1 mm, also +y down. The writer negates Y on disk.
   Do not flip axes anywhere else.
 - **JSON is the source of truth.** JEF holds only stitches and cannot reconstruct a design.
-  A project with reference files is saved as a `.stitched` container (`store.rs`: an
-  uncompressed zip of `project.json` plus `assets/`), written atomically; the JSON inside is
-  still the design. Asset bytes live in `App::assets`, outside `Project`, so undo snapshots
+  Every project is saved as a `.stitched` container (`store.rs`: an uncompressed zip of
+  `project.json` plus `assets/`), written atomically; the JSON inside is still the design, and
+  plain `.json` projects (the examples, hand-edited files) still open everywhere. Asset bytes live in `App::assets`, outside `Project`, so undo snapshots
   don't copy them.
   Never design a feature that assumes reading a JEF back into a project.
 - Project structs use `deny_unknown_fields` so typos in hand-edited files fail loudly. Keep

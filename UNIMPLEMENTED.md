@@ -201,8 +201,9 @@ JEF export, and asks before discarding unsaved changes. Missing:
   (`project.json` plus `assets/<content-hash>.<ext>`, stored uncompressed, entries CRC-checked),
   `.json` projects keep opening (it sniffs the `PK` signature), the editor and `stitched-up
   build` open either, and the editor saves by writing a temporary file, flushing it and renaming
-  it over the target (`std::fs::rename`, not `ReplaceFileW`). A project saves as a container only
-  when it has reference layers, otherwise as plain JSON. The crash-recovery autosave uses the
+  it over the target (`std::fs::rename`, not `ReplaceFileW`). Every project saves as a
+  `.stitched` container (saving one opened from `.json` writes a `.stitched` beside it);
+  `import-svg -o x.json` still writes plain JSON. The crash-recovery autosave uses the
   same format, so reference files come back too (it rewrites the whole file, pictures included,
   every 20 seconds while there are unsaved changes). Being a zip is a convenience (anyone can
   unzip a project to rescue its pictures), not a promise of compatibility: the reader only takes

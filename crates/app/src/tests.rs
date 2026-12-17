@@ -1071,10 +1071,11 @@ fn a_modified_project_is_autosaved_and_saving_clears_it() {
     make_rect(&mut h, [-20.0, -10.0], [20.0, 10.0]);
     h.frame(vec![]);
     assert!(autosave_exists(&dir), "the edit was autosaved");
-    let saved = std::fs::read_to_string(dir.join("autosave.stitched")).unwrap();
-    assert!(saved.contains("rect"));
+    let saved = std::fs::read(dir.join("autosave.stitched")).unwrap();
+    let saved = stitched_up_core::store::open(&saved).unwrap();
+    assert_eq!(saved.project.objects.len(), 1);
 
-    let file = dir.join("design.json");
+    let file = dir.join("design.stitched");
     h.app.save_to(&file);
     assert!(
         !autosave_exists(&dir),
@@ -1106,7 +1107,7 @@ fn nothing_is_written_without_a_store() {
 #[test]
 fn a_crashed_session_is_offered_for_recovery() {
     let (mut h, dir) = persistent_harness("recover");
-    let file = dir.join("work.json");
+    let file = dir.join("work.stitched");
     h.app.save_to(&file);
     make_rect(&mut h, [-20.0, -10.0], [20.0, 10.0]);
     h.frame(vec![]);
@@ -1164,11 +1165,12 @@ fn saving_after_removing_a_reference_keeps_its_file_for_undo() {
     add_picture_reference(&mut h, b"pic");
     h.frame(vec![]);
     let removed = h.app.project.references.pop().unwrap();
-    h.app.save_to(&dir.join("x.json"));
+    h.app.save_to(&dir.join("x.stitched"));
     // Undo could bring the reference back, so its file must still be at hand...
     assert!(h.app.assets.contains_key(&removed.asset));
-    // ...while the saved file (plain JSON now) carries nothing of it.
-    assert!(std::fs::read(dir.join("x.json")).unwrap().starts_with(b"{"));
+    // ...while the saved file carries nothing of it.
+    let saved = stitched_up_core::store::open(&std::fs::read(dir.join("x.stitched")).unwrap());
+    assert!(saved.unwrap().assets.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1194,14 +1196,14 @@ fn autosave_is_not_overwritten_while_the_recovery_prompt_is_open() {
     make_rect(&mut h, [-20.0, -10.0], [20.0, 10.0]);
     h.frame(vec![]);
     drop(h);
-    let before = std::fs::read_to_string(dir.join("autosave.stitched")).unwrap();
+    let before = std::fs::read(dir.join("autosave.stitched")).unwrap();
     let mut h2 = Harness::new();
     h2.app.autosave_interval = 0.0;
     h2.app
         .enable_persistence(crate::persist::Store::new(dir.clone()));
     h2.frame(vec![]);
     assert_eq!(
-        std::fs::read_to_string(dir.join("autosave.stitched")).unwrap(),
+        std::fs::read(dir.join("autosave.stitched")).unwrap(),
         before
     );
     let _ = std::fs::remove_dir_all(dir);
@@ -1210,7 +1212,7 @@ fn autosave_is_not_overwritten_while_the_recovery_prompt_is_open() {
 #[test]
 fn opening_from_the_recent_list_asks_about_unsaved_changes_first() {
     let (mut h, dir) = persistent_harness("recent-open");
-    let (a, b) = (dir.join("a.json"), dir.join("b.json"));
+    let (a, b) = (dir.join("a.stitched"), dir.join("b.stitched"));
     make_rect(&mut h, [-20.0, -10.0], [20.0, 10.0]);
     h.app.save_to(&a);
     h.app.new_project();
@@ -1240,7 +1242,7 @@ fn opening_from_the_recent_list_asks_about_unsaved_changes_first() {
 #[test]
 fn the_recent_list_survives_a_restart() {
     let (mut h, dir) = persistent_harness("recent-restart");
-    let file = dir.join("keep.json");
+    let file = dir.join("keep.stitched");
     h.app.save_to(&file);
     let mut h2 = Harness::new();
     h2.app
@@ -1633,23 +1635,31 @@ fn add_picture_reference(h: &mut Harness, bytes: &[u8]) {
 }
 
 #[test]
-fn a_project_with_reference_files_saves_as_a_container_and_reopens_with_them() {
+fn every_project_saves_as_stitched_and_reopens_with_its_files() {
     let dir = crate::persist::scratch("container");
     std::fs::create_dir_all(&dir).unwrap();
     let mut h = Harness::new();
     make_rect(&mut h, [-10.0, -10.0], [10.0, 10.0]);
-    // Plain projects stay plain JSON.
+    // A hand-written .json project still opens...
     let plain = dir.join("plain.json");
-    h.app.save_to(&plain);
-    assert!(std::fs::read(&plain).unwrap().starts_with(b"{"));
+    std::fs::write(&plain, h.app.project.to_json().unwrap()).unwrap();
+    // ...and even a project with no files saves as a .stitched container.
+    let simple = dir.join("simple.stitched");
+    h.app.save_to(&simple);
+    assert!(std::fs::read(&simple).unwrap().starts_with(b"PK"));
 
     add_picture_reference(&mut h, b"fake picture bytes");
     add_picture_reference(&mut h, b"unused later");
     let asked = dir.join("design.json");
     h.app.save_to(&asked);
-    // Saving to a .json name would lose the files, so it became a container beside it.
+    // Saving to a .json name (say, a project opened from one) writes .stitched beside it.
     let saved = dir.join("design.stitched");
     assert!(!asked.exists() && saved.exists());
+    h.app.open_path(&plain);
+    h.app.save(); // Ctrl+S on a project opened from .json
+    assert_eq!(h.app.path.as_deref(), Some(dir.join("plain.stitched").as_path()));
+    assert!(std::fs::read(&plain).unwrap().starts_with(b"{"), "the .json is left alone");
+    h.app.open_path(&saved);
     assert_eq!(h.app.path.as_deref(), Some(saved.as_path()));
     assert!(std::fs::read(&saved).unwrap().starts_with(b"PK"));
 
@@ -2078,7 +2088,7 @@ fn a_dropped_project_file_opens_it() {
     std::fs::create_dir_all(&dir).unwrap();
     let mut src = Harness::new();
     make_rect(&mut src, [-5.0, -5.0], [5.0, 5.0]);
-    let path = dir.join("one.json");
+    let path = dir.join("one.stitched");
     src.app.save_to(&path);
     let mut h = Harness::new();
     h.runner.drop_files(vec![path]);
