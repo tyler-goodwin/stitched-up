@@ -83,8 +83,9 @@ Entries are roughly ordered by importance within each section.
   nearest Janome thread, and a picture can only be cropped to a rectangle. Pictures over 2048 px
   are shrunk for display only. No test drives a real OS file drop.
 - **Other formats.** Nothing but JEF can be read, and only JEF, DST and PES are written.
-- **Giga Hoop.** Only JEF exports are split into the two positions, and the place of the cut can't be
-  chosen. No alignment marks are added. The stitch player shows the design before it is split.
+- **Giga Hoop.** Only JEF exports are split into the two positions. A chosen cut is one straight
+  line for everything. Alignment marks are sewn in the first object's thread and have to be
+  unpicked. The stitch player shows the design before it is split.
 - **Machine-specific hoops.** Every hoop is offered whatever the machine. A custom sewing area is
   marked in the file as the smallest listed hoop that holds it, so the machine shows that hoop.
 

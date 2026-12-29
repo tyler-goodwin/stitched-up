@@ -939,6 +939,14 @@ impl App {
                 4.0,
             ));
         }
+        // A cut the user has placed.
+        if let Some(cut) = self.project.settings.giga_cut_mm {
+            let c = x(cut);
+            painter.line_segment(
+                [pos2(c, hoop.top()), pos2(c, hoop.bottom())],
+                Stroke::new(1.5, with_alpha(ACCENT, 200)),
+            );
+        }
         for (x, text) in [
             ((hoop.left() + a) / 2.0, "Part 2 (hoop turned)"),
             ((a + b) / 2.0, "Both reach"),

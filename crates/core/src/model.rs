@@ -301,6 +301,15 @@ pub struct Settings {
     /// end and widen satin columns (and satin borders) by this much on each side. Negative values
     /// inset fills instead. Does not apply to running stitch or satin lettering.
     pub pull_compensation_mm: f64,
+    /// For the Giga Hoop: where (mm right of the hoop's center, -20 to 20) to cut what spans both
+    /// positions. `None` picks the place that cuts least.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub giga_cut_mm: Option<f64>,
+    /// For the Giga Hoop: start each part by sewing two small crosses in the strip both
+    /// positions reach, then stop, so the second part's crosses can be checked against the
+    /// first's before it sews on.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub giga_marks: bool,
     /// Push compensation: stitches push the fabric out at the ends of their rows, so a fill comes
     /// out longer across its rows than drawn. This pulls the first and last rows of every
     /// tatami fill in by this much (mm), along the whole edge that runs with the rows.
@@ -386,6 +395,8 @@ impl Default for Settings {
             group_colors: false,
             pull_compensation_mm: 0.0,
             push_compensation_mm: 0.0,
+            giga_cut_mm: None,
+            giga_marks: false,
             satin_split_mm: 0.0,
             auto_underlay_mm: 0.0,
             smart_travel: false,

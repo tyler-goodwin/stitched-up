@@ -54,11 +54,20 @@ pub fn part_path(path: &Path, number: u8) -> PathBuf {
 /// Divide the design between the two positions. A position with nothing to sew gets no part. Also
 /// returns things worth telling the user.
 pub fn split(project: &Project) -> Result<(Vec<Part>, Vec<String>), Error> {
-    let seam = fill_seam(project);
+    let chosen = project.settings.giga_cut_mm;
+    if chosen.is_some_and(|x| !(-20.0..=20.0).contains(&x)) {
+        return Err(Error::Invalid(
+            "settings.giga_cut_mm must be between -20 and 20".into(),
+        ));
+    }
+    let seam = chosen.unwrap_or_else(|| fill_seam(project));
     let (blocks, mut notes) = plan_with_notes(&cut_fills(project, seam))?;
-    let sides = assign(&blocks, seam, &mut notes);
+    let sides = assign(&blocks, seam, chosen.is_some(), &mut notes);
     let mut parts = Vec::new();
-    for (number, blocks) in (1u8..).zip(sides) {
+    for (number, mut blocks) in (1u8..).zip(sides) {
+        if project.settings.giga_marks && !blocks.is_empty() {
+            blocks.insert(0, marks(seam, blocks[0].color));
+        }
         let place = |p: Pt| match number {
             1 => [p[0] - FIELD_MM, p[1]],
             _ => [-(p[0] + FIELD_MM), -p[1]],
@@ -404,7 +413,8 @@ impl Sewn {
 type Placed = (usize, usize, Run);
 
 /// Share the planned stitches out over the two sides (right first).
-fn assign(blocks: &[Block], seam: f64, notes: &mut Vec<String>) -> [Vec<Block>; 2] {
+/// `fixed`: cut everything at `seam`, rather than where fewest stitches cross.
+fn assign(blocks: &[Block], seam: f64, fixed: bool, notes: &mut Vec<String>) -> [Vec<Block>; 2] {
     let runs: Vec<(usize, &Run, Box2)> = blocks
         .iter()
         .enumerate()
@@ -464,7 +474,7 @@ fn assign(blocks: &[Block], seam: f64, notes: &mut Vec<String>) -> [Vec<Block>; 
                 continue;
             }
             let pts: Vec<&[Pt]> = group.iter().map(|&i| runs[i].1.pts.as_slice()).collect();
-            let cut = best_cut(&pts, seam);
+            let cut = if fixed { seam } else { best_cut(&pts, seam) };
             for i in group {
                 let (_, run, b) = runs[i];
                 let middle = (b.0[0] + b.1[0]) / 2.0;
@@ -502,6 +512,33 @@ fn assign(blocks: &[Block], seam: f64, notes: &mut Vec<String>) -> [Vec<Block>; 
         );
     }
     sides.map(|side| gather(blocks, side))
+}
+
+/// Half the length of an alignment cross's arms, and how far it sits from the top and bottom.
+const MARK_MM: f64 = 3.0;
+const MARK_INSET_MM: f64 = 10.0;
+pub const MARK_NOTE: &str = "Alignment marks: on part 2, check they land on part 1's marks before sewing on (re-hoop if not), then unpick them";
+
+/// Two small crosses on the cut, near the top and bottom of the hoop, in hoop coordinates.
+fn marks(seam: f64, color: u8) -> Block {
+    let y = HALF_HEIGHT_MM - MARK_INSET_MM;
+    let cross = |cy: f64| Run {
+        pts: vec![
+            [seam - MARK_MM, cy],
+            [seam + MARK_MM, cy],
+            [seam, cy],
+            [seam, cy - MARK_MM],
+            [seam, cy + MARK_MM],
+        ],
+        lock_start: false,
+        lock_end: false,
+        object: 0,
+    };
+    Block {
+        color,
+        runs: vec![cross(-y), cross(y)],
+        note: Some(MARK_NOTE),
+    }
 }
 
 /// The x in the shared strip, not left of `seam`, that the fewest stitches cross.
@@ -691,6 +728,63 @@ mod tests {
             parts[0].compiled.design.bounds().unwrap(),
             (450, 850, 550, 900)
         );
+    }
+
+    #[test]
+    fn the_cut_can_be_put_where_the_user_wants_it() {
+        let mut p = project(
+            r#"{"geometry":{"type":"polyline","points":[[-110,0],[110,0]]},"stitch":{"type":"running"},"color":{"jef":1}}"#,
+        );
+        p.settings.giga_cut_mm = Some(12.0);
+        let (parts, _) = split(&p).unwrap();
+        let right_start = sewn(&parts[0])
+            .into_iter()
+            .flat_map(|(_, a, b)| [a[0], b[0]])
+            .fold(f64::INFINITY, f64::min);
+        assert!(
+            (right_start - (12.0 - PAST_MM)).abs() < 0.2,
+            "{right_start}"
+        );
+        p.settings.giga_cut_mm = Some(30.0);
+        assert!(split(&p).is_err(), "outside the shared strip");
+    }
+
+    #[test]
+    fn alignment_marks_start_both_parts_at_the_same_place_in_the_hoop() {
+        let mut p = project(&rect(-110.0, -90.0, 220.0, 180.0, r#"{"type":"fill"}"#, 10));
+        p.settings.giga_marks = true;
+        let (parts, _) = split(&p).unwrap();
+        assert_eq!(parts.len(), 2);
+        let first: Vec<Vec<(Pt, Pt)>> = parts
+            .iter()
+            .map(|part| {
+                sewn(part)
+                    .into_iter()
+                    .take(10)
+                    .map(|(_, a, b)| (a, b))
+                    .collect()
+            })
+            .collect();
+        // The same crosses in hoop coordinates, near the top and bottom, on the cut.
+        for part in &first {
+            let ys: Vec<f64> = part.iter().map(|(_, b)| b[1]).collect();
+            assert!(
+                ys.iter()
+                    .any(|y| (y.abs() - (HALF_HEIGHT_MM - MARK_INSET_MM)).abs() < MARK_MM + 0.1)
+            );
+        }
+        let ends = |segs: &[(Pt, Pt)]| -> Vec<(i64, i64)> {
+            let mut v: Vec<(i64, i64)> = segs
+                .iter()
+                .map(|(_, b)| ((b[0] * 10.0).round() as i64, (b[1] * 10.0).round() as i64))
+                .collect();
+            v.sort();
+            v.dedup();
+            v
+        };
+        assert_eq!(ends(&first[0]), ends(&first[1]));
+        // And the machine stops after them.
+        assert!(parts.iter().all(|p| p.compiled.steps[0] == Some(MARK_NOTE)));
     }
 
     #[test]

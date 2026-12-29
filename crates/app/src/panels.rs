@@ -1122,6 +1122,29 @@ impl App {
                             }
                         });
                     ui.end_row();
+                    if self.project.custom_hoop_mm.is_none() && self.project.hoop == HoopSpec::H230x200 {
+                        let st = &mut self.project.settings;
+                        ui.label("Giga cut");
+                        ui.horizontal(|ui| {
+                            let mut auto = st.giga_cut_mm.is_none();
+                            if ui
+                                .checkbox(&mut auto, "Auto")
+                                .on_hover_text("Cut where the fewest stitches cross; untick to choose the place")
+                                .changed()
+                            {
+                                st.giga_cut_mm = if auto { None } else { Some(0.0) };
+                            }
+                            if let Some(cut) = &mut st.giga_cut_mm {
+                                ui.add(DragValue::new(cut).speed(0.5).range(-20.0..=20.0).suffix(" mm"))
+                                    .on_hover_text("Right of the hoop's center");
+                            }
+                        });
+                        ui.end_row();
+                        ui.label("Giga marks");
+                        ui.checkbox(&mut st.giga_marks, "Alignment crosses")
+                            .on_hover_text("Each part starts with two small crosses on the cut and stops, so you can check part 2 lines up with part 1");
+                        ui.end_row();
+                    }
                     if let Some([w, h]) = &mut self.project.custom_hoop_mm {
                         ui.label("Custom size");
                         let mut changed = false;
