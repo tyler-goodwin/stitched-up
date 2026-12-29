@@ -1,7 +1,7 @@
 //! Turns stitch runs into a machine-level [`jef::Design`].
 
 use crate::generate::{Block, Pt, plan_with_notes};
-use crate::model::{Geometry, Settings, StitchSpec};
+use crate::model::{Geometry, RunStyle, Settings, StitchSpec};
 use crate::{Error, Project};
 use jef::{Design, Op};
 
@@ -45,6 +45,8 @@ pub enum Fix {
     TrimJumps,
     /// Skip the parts of fills that later fills and satin cover.
     Knockout,
+    /// Set the stitch length of object `.0` (its running stitch or fill rows) to `.1` mm.
+    StitchLength(usize, f64),
 }
 
 impl Fix {
@@ -58,6 +60,7 @@ impl Fix {
             Fix::SplitSatin => "Split wide satin",
             Fix::TrimJumps => "Trim long jumps",
             Fix::Knockout => "Skip fill under fills",
+            Fix::StitchLength(..) => "Use a normal stitch length",
         }
     }
 
@@ -100,6 +103,13 @@ impl Fix {
             Fix::SplitSatin => project.settings.satin_split_mm = MAX_SATIN_WIDTH_MM,
             Fix::TrimJumps => project.settings.trim_jumps = true,
             Fix::Knockout => project.settings.knockout = true,
+            Fix::StitchLength(i, l) => match object(i, project) {
+                Some(StitchSpec::Running { length_mm, .. }) => *length_mm = l,
+                Some(StitchSpec::Fill {
+                    stitch_length_mm, ..
+                }) => *stitch_length_mm = l,
+                _ => {}
+            },
         }
     }
 }
@@ -135,6 +145,45 @@ const MAX_STITCHES: usize = 100_000;
 /// More needle holes than this within `CROWD_RADIUS_MM` of each other is a pile-up worth a warning.
 const CROWD_MAX: usize = 6;
 const CROWD_RADIUS_MM: f64 = 0.3;
+
+/// Stitches longer than this (mm) make loose loops that snag.
+const MAX_STITCH_LENGTH_MM: f64 = 7.0;
+/// Short stitches worth a warning in one object: at least this many, and this share of them.
+const SHORT_MIN: usize = 10;
+const SHORT_SHARE: f64 = 0.02;
+
+/// For each object with too many stitches shorter than `generate::MIN_STITCH_MM`: its index,
+/// how many and how many stitches it has. Patterned lines, cross-stitch and sequins are left
+/// out: their short stitches are meant.
+fn short_stitch_objects(blocks: &[Block], project: &Project) -> Vec<(usize, usize, usize)> {
+    let mut per: std::collections::BTreeMap<usize, (usize, usize)> = Default::default();
+    for run in blocks.iter().flat_map(|b| &b.runs) {
+        let kind = project.objects.get(run.object).map(|o| &o.stitch);
+        let rows = matches!(kind, Some(StitchSpec::Fill { .. }));
+        let checked = rows
+            || matches!(
+                kind,
+                Some(
+                    StitchSpec::Satin { .. }
+                        | StitchSpec::Running {
+                            style: RunStyle::Plain,
+                            ..
+                        }
+                )
+            );
+        if checked {
+            let e = per.entry(run.object).or_default();
+            e.0 += crate::generate::short_stitches(&run.pts, rows);
+            e.1 += run.pts.len().saturating_sub(1);
+        }
+    }
+    per.into_iter()
+        .filter(|(_, (short, all))| {
+            *short >= SHORT_MIN && *short as f64 > SHORT_SHARE * *all as f64
+        })
+        .map(|(i, (short, all))| (i, short, all))
+        .collect()
+}
 
 /// This many fills or satins sewn over the same spot make a stiff, heavy patch that is hard to
 /// sew through.
@@ -534,6 +583,38 @@ pub fn compile(project: &Project) -> Result<Compiled, Error> {
         warnings.push(format!(
             "{crowded} spot{} where more than {CROWD_MAX} needle holes land within {CROWD_RADIUS_MM} mm, which can cut the fabric and break thread",
             if crowded == 1 { "" } else { "s" },
+        ));
+    }
+    for (i, o) in project
+        .objects
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| !o.hidden)
+    {
+        let (length, normal, what) = match o.stitch {
+            StitchSpec::Running {
+                length_mm,
+                style: RunStyle::Plain,
+                ..
+            } => (length_mm, 2.5, "running stitch"),
+            StitchSpec::Fill {
+                stitch_length_mm, ..
+            } => (stitch_length_mm, 3.5, "fill stitch"),
+            _ => continue,
+        };
+        if length > MAX_STITCH_LENGTH_MM {
+            fixes.push((warnings.len(), Fix::StitchLength(i, normal)));
+            warnings.push(format!(
+                "object {}: {length:.1} mm {what}es leave loose loops that snag; keep them under {MAX_STITCH_LENGTH_MM} mm",
+                i + 1
+            ));
+        }
+    }
+    for (i, short, all) in short_stitch_objects(&blocks, project) {
+        warnings.push(format!(
+            "object {}: {short} of its {all} stitches are shorter than {} mm, which can shred or break the thread; check for tiny details or very sharp points",
+            i + 1,
+            crate::generate::MIN_STITCH_MM
         ));
     }
     let stacked = stacked_area(&blocks, project);
@@ -1095,6 +1176,67 @@ mod tests {
                 .iter()
                 .any(|w| w.contains("on top of each other"))
         );
+    }
+
+    #[test]
+    fn long_stitch_lengths_are_reported_with_a_fix() {
+        let mut p = Project::from_json(
+            r##"{"objects":[
+            {"geometry":{"type":"polyline","points":[[-20,0],[20,0]]},"stitch":{"type":"running","length_mm":9},"color":{"jef":1}},
+            {"geometry":{"type":"rect","x":-10,"y":5,"width":20,"height":10},"stitch":{"type":"fill","stitch_length_mm":8},"color":{"jef":2}}]}"##,
+        )
+        .unwrap();
+        let c = compile(&p).unwrap();
+        let fixes: Vec<&Fix> = c
+            .fixes
+            .iter()
+            .filter(|(k, _)| c.warnings[*k].contains("loose loops"))
+            .map(|(_, f)| f)
+            .collect();
+        assert_eq!(
+            fixes,
+            [&Fix::StitchLength(0, 2.5), &Fix::StitchLength(1, 3.5)],
+            "{:?}",
+            c.warnings
+        );
+        for f in fixes.into_iter().cloned().collect::<Vec<_>>() {
+            f.apply(&mut p);
+        }
+        assert!(
+            !compile(&p)
+                .unwrap()
+                .warnings
+                .iter()
+                .any(|w| w.contains("loose loops"))
+        );
+    }
+
+    #[test]
+    fn many_short_stitches_are_reported() {
+        // A zigzag drawn with 0.3 mm teeth: every point is a sharp turn, so none can be merged.
+        let pts: Vec<String> = (0..60)
+            .map(|k| {
+                format!(
+                    "[{},{}]",
+                    k as f64 * 0.3,
+                    if k % 2 == 0 { 0.0 } else { 0.3 }
+                )
+            })
+            .collect();
+        let p = Project::from_json(&format!(
+            r##"{{"objects":[{{"geometry":{{"type":"polyline","points":[{}]}},"stitch":{{"type":"running"}},"color":{{"jef":1}}}}]}}"##,
+            pts.join(",")
+        ))
+        .unwrap();
+        let c = compile(&p).unwrap();
+        assert!(
+            c.warnings.iter().any(|w| w.contains("shorter than 0.5 mm")),
+            "{:?}",
+            c.warnings
+        );
+        // An ordinary design has none.
+        let ok = compile(&Project::from_json(EXAMPLE).unwrap()).unwrap();
+        assert!(!ok.warnings.iter().any(|w| w.contains("shorter than")));
     }
 
     #[test]

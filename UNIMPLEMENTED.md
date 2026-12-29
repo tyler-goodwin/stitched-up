@@ -42,8 +42,10 @@ Entries are roughly ordered by importance within each section.
   no per-object control.
 - **Stitch-density safety.** Warnings use fixed guesses (satin under 1 mm, dense fills over
   900 mm² without underlay, more than 6 needle holes within 0.3 mm among them, more than 3 fills or
-  satins over the same 4 mm²), and nothing checks stitch length or many short stitches. Pile-ups
-  of needle holes and small text have no one-click fix (the other warnings do).
+  satins over the same 4 mm², stitches under 0.5 mm or stitch lengths over 7 mm). Stitches under
+  0.5 mm are merged away only on straight stretches; at corners and the narrow tips of satin
+  columns they stay and are only reported. Pile-ups of needle holes, short stitches and small
+  text have no one-click fix (the other warnings do).
 - **Cross-stitch and sequins.** Cross-stitch can't be filled from a picture. Sequins are only
   placement points joined by ordinary thread: no known JEF command feeds a sequin attachment.
 - **Appliqué.** The stops between its steps are color changes, since JEF writes no separate stop.

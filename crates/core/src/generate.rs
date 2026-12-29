@@ -345,7 +345,7 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
                 ),
             ];
             for (n, (c, runs, note)) in steps.into_iter().enumerate() {
-                let runs = finish_runs(runs, max_stitch, i);
+                let runs = finish_runs(runs, max_stitch, i, false);
                 if runs.is_empty() {
                     continue;
                 }
@@ -799,8 +799,19 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
                 }
             }
         };
+        // Patterned lines, cross-stitch and sequins place every needle point on purpose. In satin
+        // a stitch this short is travel or underlay, or the tip of a column narrower than it.
+        let merge = matches!(
+            obj.stitch,
+            StitchSpec::Fill { .. }
+                | StitchSpec::Satin { .. }
+                | StitchSpec::Running {
+                    style: RunStyle::Plain,
+                    ..
+                }
+        );
         for (color, runs) in std::iter::once((color, runs)).chain(border) {
-            let runs = finish_runs(runs, max_stitch, i);
+            let runs = finish_runs(runs, max_stitch, i, merge);
             if let Some(p) = runs.last().and_then(|r| r.pts.last()) {
                 at = Some(*p);
             }
@@ -817,10 +828,81 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
     Ok((blocks, notes))
 }
 
-/// Cap stitch length, drop empty runs and mark the object's first and last run for locks.
-fn finish_runs(runs: Vec<Vec<Pt>>, max_stitch: f64, object: usize) -> Vec<Run> {
+/// Stitches shorter than this (mm) can shred or break the thread, and add needle holes for
+/// nothing.
+pub(crate) const MIN_STITCH_MM: f64 = 0.5;
+
+/// A needle point where the path turns by more than this (radians) is a corner or a row end,
+/// and is never merged away.
+const SHARP_TURN: f64 = 1.0;
+
+/// Whether point `i` of `pts` is an end, or a point where the path turns sharply.
+fn sharp_point(pts: &[Pt], i: usize) -> bool {
+    if i == 0 || i + 1 >= pts.len() {
+        return true;
+    }
+    let (a, b, c) = (pts[i - 1], pts[i], pts[i + 1]);
+    let (u, v) = ([b[0] - a[0], b[1] - a[1]], [c[0] - b[0], c[1] - b[1]]);
+    (u[0] * v[1] - u[1] * v[0])
+        .atan2(u[0] * v[0] + u[1] * v[1])
+        .abs()
+        > SHARP_TURN
+}
+
+/// How many stitches of `pts` are shorter than `MIN_STITCH_MM`. With `rows`, the hop between two
+/// sharp turns doesn't count: in a fill that is the step from one row to the next, as far
+/// apart as the rows.
+pub(crate) fn short_stitches(pts: &[Pt], rows: bool) -> usize {
+    (0..pts.len().saturating_sub(1))
+        .filter(|&i| {
+            let d = dist(pts[i], pts[i + 1]);
+            d > 0.0
+                && d < MIN_STITCH_MM
+                && !(rows && sharp_point(pts, i) && sharp_point(pts, i + 1))
+        })
+        .count()
+}
+
+/// `pts` with stitches shorter than `MIN_STITCH_MM` merged into their neighbours by dropping a
+/// needle point between them. Only points on a nearly straight stretch go (the tail of a row,
+/// travel along a finely curved edge): ends, corners and row turns stay, so rows still reach
+/// the edge. No merged stitch is longer than `max`.
+fn merge_short(pts: &[Pt], max: f64) -> Vec<Pt> {
+    let n = pts.len();
+    let mut out: Vec<usize> = Vec::with_capacity(n);
+    for i in 0..n {
+        if let Some(&j) = out.last()
+            && dist(pts[j], pts[i]) < MIN_STITCH_MM
+        {
+            // Skip this point (the next stitch then starts from the last one kept)...
+            if !sharp_point(pts, i) && dist(pts[j], pts[i + 1]) <= max {
+                continue;
+            }
+            // ...or, if this one is a corner or the end, drop the one before it.
+            if !sharp_point(pts, j)
+                && out.len() >= 2
+                && dist(pts[out[out.len() - 2]], pts[i]) <= max
+            {
+                out.pop();
+            }
+        }
+        out.push(i);
+    }
+    out.into_iter().map(|i| pts[i]).collect()
+}
+
+/// Cap stitch length, drop empty runs and mark the object's first and last run for locks. With
+/// `merge`, very short stitches are merged into their neighbours first.
+fn finish_runs(runs: Vec<Vec<Pt>>, max_stitch: f64, object: usize, merge: bool) -> Vec<Run> {
     let mut runs: Vec<Run> = runs
         .into_iter()
+        .map(|r| {
+            if merge {
+                merge_short(&r, max_stitch)
+            } else {
+                r
+            }
+        })
         .map(|r| subdivide(&r, max_stitch))
         .filter(|r| !r.is_empty())
         .map(|pts| Run {
@@ -2779,6 +2861,67 @@ mod tests {
     }
 
     const BOX30: &str = r#"{"type":"rect","x":0,"y":0,"width":30,"height":20}"#;
+
+    #[test]
+    fn short_stitches_merge_but_corners_ends_and_row_turns_stay() {
+        // A row that ends 0.3 mm after its last full stitch, turns, and comes back.
+        let row = [
+            [0.0, 0.0],
+            [3.5, 0.0],
+            [7.0, 0.0],
+            [7.3, 0.0],
+            [7.3, 0.4],
+            [3.8, 0.4],
+        ];
+        let merged = merge_short(&row, 12.0);
+        assert_eq!(
+            merged,
+            vec![[0.0, 0.0], [3.5, 0.0], [7.3, 0.0], [7.3, 0.4], [3.8, 0.4]]
+        );
+        assert_eq!(
+            short_stitches(&merged, true),
+            0,
+            "the 0.4 mm turn between rows is not counted"
+        );
+        assert_eq!(short_stitches(&merged, false), 1, "unless it isn't a fill");
+        // Fine steps along a gentle curve become stitches of at least 0.5 mm.
+        let arc: Vec<Pt> = (0..=100)
+            .map(|k| {
+                let a = k as f64 / 100.0;
+                [20.0 * a.cos(), 20.0 * a.sin()]
+            })
+            .collect();
+        let merged = merge_short(&arc, 12.0);
+        assert_eq!(merged[0], arc[0]);
+        assert_eq!(merged.last(), arc.last());
+        assert_eq!(short_stitches(&merged, false), 0);
+        assert!(merged.windows(2).all(|w| dist(w[0], w[1]) <= 1.0));
+        // A sharp corner reached by a short step keeps its point.
+        let corner = [[0.0, 0.0], [5.0, 0.0], [5.3, 0.0], [5.3, 5.0]];
+        assert!(merge_short(&corner, 12.0).contains(&[5.3, 0.0]));
+        // Never past the longest stitch allowed.
+        let tight = [[0.0, 0.0], [3.0, 0.0], [3.2, 0.0], [6.2, 0.0]];
+        assert_eq!(merge_short(&tight, 3.1), tight.to_vec());
+    }
+
+    #[test]
+    fn a_fill_on_a_finely_curved_shape_has_almost_no_short_stitches() {
+        // A circle flattened into many tiny segments: travel along its edge used to stop at each.
+        let runs = runs_of(
+            r#"{"type":"ellipse","cx":0,"cy":0,"rx":15,"ry":10}"#,
+            r#"{"type":"fill","underlay":true,"underlay_edge":true}"#,
+        );
+        let all: usize = runs.iter().map(|r| r.len() - 1).sum();
+        let short: usize = runs.iter().map(|r| short_stitches(r, true)).sum();
+        assert!(short * 100 < all, "{short} of {all} stitches are short");
+        // Rows still reach the edge: the extreme points are on the ellipse.
+        let reach = runs
+            .iter()
+            .flatten()
+            .map(|p| p[0].abs())
+            .fold(0.0, f64::max);
+        assert!(reach > 14.5, "{reach}");
+    }
     const RING30: &str = r#"{"type":"compound","rings":[[[0,0],[30,0],[30,30],[0,30]],[[10,10],[20,10],[20,20],[10,20]]]}"#;
 
     #[test]
