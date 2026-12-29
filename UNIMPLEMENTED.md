@@ -94,9 +94,11 @@ Entries are roughly ordered by importance within each section.
 
 - **Canvas editing.** A rotated rectangle becomes a polyline, guides are straight horizontal or vertical lines only, and
   measurements are not kept in the project.
-- **Large designs.** Compiling moves to a worker thread when it is slow and the drawn stitches are
-  cached, but neither has been measured on a design near 100,000 stitches. The whole stitch layer
-  is sent to the GPU every frame, and a change still recompiles everything rather than the object that changed.
+- **Large designs.** Measured once (release build, `large_design_timings` in the app tests): a
+  design of 140,000 stitches compiles in about 160 ms, on a worker thread, and a frame of the
+  stitch view costs about 1 ms plus 6 ms to tessellate. Only on one Windows PC, not on a slow
+  machine. The whole stitch layer is sent to the GPU every frame, and a change still recompiles
+  everything rather than the object that changed.
 - **Other platforms.** Only built and run on Windows so far.
 - **Releases.** Updates come from GitHub Releases (`docs/releasing.md`), but releases are built
   and published by hand on Windows: there is no CI build, no installer, and only one update

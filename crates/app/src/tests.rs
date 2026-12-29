@@ -3221,3 +3221,66 @@ fn dragging_shows_how_far_the_selection_has_moved() {
     h.frame(vec![]);
     assert!(h.app.readout.is_none(), "gone when the drag ends");
 }
+
+/// Timings for a design of about 140,000 stitches. Not run by default; run it in release mode:
+/// `cargo test --release -p stitched-up-app -- --ignored --nocapture large_design_timings`.
+#[test]
+#[ignore]
+fn large_design_timings() {
+    use std::time::Instant;
+    let mut objects = Vec::new();
+    for a in 0..6 {
+        objects.push(format!(
+            r#"{{"geometry":{{"type":"rect","x":-65,"y":-95,"width":130,"height":190}},"stitch":{{"type":"fill","density_mm":0.4,"angle_deg":{}}},"color":{{"jef":{}}}}}"#,
+            a * 30,
+            3 + a
+        ));
+    }
+    for i in 0..6 {
+        for j in 0..8 {
+            let (x, y) = (-65.0 + i as f64 * 22.0, -95.0 + j as f64 * 24.0);
+            objects.push(format!(
+                r#"{{"geometry":{{"type":"ellipse","cx":{},"cy":{},"rx":10,"ry":10}},"stitch":{{"type":"fill","underlay":true}},"color":{{"jef":{}}}}}"#,
+                x + 10.0,
+                y + 10.0,
+                1 + (i * 8 + j) % 20
+            ));
+            objects.push(format!(
+                r#"{{"geometry":{{"type":"text","text":"Ab","x":{},"y":{},"height_mm":9}},"stitch":{{"type":"satin","width_mm":2}},"color":{{"jef":{}}}}}"#,
+                x + 2.0,
+                y + 16.0,
+                2 + (i * 8 + j) % 15
+            ));
+        }
+    }
+    let project = stitched_up_core::Project::from_json(&format!(
+        r#"{{"hoop":"140x200","settings":{{"knockout":false}},"objects":[{}]}}"#,
+        objects.join(",")
+    ))
+    .unwrap();
+    let mut h = Harness::new();
+    h.app.project = project;
+    let t = Instant::now();
+    h.app.recompile();
+    let compile = t.elapsed();
+    let stitches = h.app.preview.stats.as_ref().unwrap().stitches;
+    for mode in [crate::app::ViewMode::Design, crate::app::ViewMode::Stitches] {
+        h.app.mode = mode;
+        h.frame(vec![]);
+        let (mut ui, mut tess) = (Vec::new(), Vec::new());
+        for _ in 0..10 {
+            let t = Instant::now();
+            let out = h.runner.frame(&mut h.app, vec![]);
+            ui.push(t.elapsed());
+            let t = Instant::now();
+            let _ = h.runner.ctx.tessellate(out.shapes, out.pixels_per_point);
+            tess.push(t.elapsed());
+        }
+        ui.sort();
+        tess.sort();
+        eprintln!(
+            "{stitches} stitches, {mode:?}: compile {compile:?}, frame {:?}, tessellate {:?} (medians)",
+            ui[5], tess[5]
+        );
+    }
+}
