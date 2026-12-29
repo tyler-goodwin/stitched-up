@@ -310,6 +310,13 @@ pub struct Settings {
     /// first's before it sews on.
     #[serde(default, skip_serializing_if = "is_default")]
     pub giga_marks: bool,
+    /// How far inside a fill's outline its edge-run underlay is sewn (mm). Stretchy or thick
+    /// fabric pulls the top rows in further, so it wants a deeper edge run.
+    #[serde(
+        default = "default_edge_inset",
+        skip_serializing_if = "is_default_edge_inset"
+    )]
+    pub edge_underlay_inset_mm: f64,
     /// Push compensation: stitches push the fabric out at the ends of their rows, so a fill comes
     /// out longer across its rows than drawn. This pulls the first and last rows of every
     /// tatami fill in by this much (mm), along the whole edge that runs with the rows.
@@ -395,6 +402,7 @@ impl Default for Settings {
             group_colors: false,
             pull_compensation_mm: 0.0,
             push_compensation_mm: 0.0,
+            edge_underlay_inset_mm: default_edge_inset(),
             giga_cut_mm: None,
             giga_marks: false,
             satin_split_mm: 0.0,
@@ -1206,6 +1214,14 @@ fn default_cross_size() -> f64 {
 }
 fn default_sequin_diameter() -> f64 {
     4.0
+}
+
+fn default_edge_inset() -> f64 {
+    0.6
+}
+
+fn is_default_edge_inset(v: &f64) -> bool {
+    *v == default_edge_inset()
 }
 
 fn is_default<T: Default + PartialEq>(v: &T) -> bool {

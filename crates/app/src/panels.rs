@@ -1175,13 +1175,27 @@ impl App {
                         0.3,
                         3.0,
                     );
-                    mm_range(
-                        ui,
-                        "Fill underlay",
-                        &mut self.project.settings.underlay_spacing_mm,
-                        0.5,
-                        6.0,
+                    ui.label("Fill underlay").on_hover_text(
+                        "Row spacing of the crosswise underlay, and how far in from the edge the edge run is sewn",
                     );
+                    ui.horizontal(|ui| {
+                        let st = &mut self.project.settings;
+                        ui.add(
+                            DragValue::new(&mut st.underlay_spacing_mm)
+                                .speed(0.05)
+                                .range(0.5..=6.0)
+                                .suffix(" mm"),
+                        )
+                        .on_hover_text("Row spacing");
+                        ui.add(
+                            DragValue::new(&mut st.edge_underlay_inset_mm)
+                                .speed(0.05)
+                                .range(0.2..=3.0)
+                                .suffix(" mm in"),
+                        )
+                        .on_hover_text("Edge run inset: more for stretchy or thick fabric");
+                    });
+                    ui.end_row();
                     mm_range(
                         ui,
                         "Satin underlay",

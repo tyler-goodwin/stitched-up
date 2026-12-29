@@ -123,6 +123,11 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
             "settings.pull_compensation_mm must be between -3 and 3".into(),
         ));
     }
+    if !(0.2..=3.0).contains(&st.edge_underlay_inset_mm) {
+        return Err(Error::Invalid(
+            "settings.edge_underlay_inset_mm must be between 0.2 and 3".into(),
+        ));
+    }
     if !(0.0..=2.0).contains(&st.push_compensation_mm) {
         return Err(Error::Invalid(
             "settings.push_compensation_mm must be between 0 and 2".into(),
@@ -632,7 +637,7 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
                 if underlay_edge {
                     // A running stitch just inside each outline, starting near the needle.
                     let mut here = at.filter(|_| smart);
-                    for ring in offset_rings(target, -EDGE_UNDERLAY_INSET_MM) {
+                    for ring in offset_rings(target, -st.edge_underlay_inset_mm) {
                         let ring = match here {
                             Some(h) => orient(&ring, h),
                             None => ring,
@@ -1166,8 +1171,9 @@ fn join_runs(runs: Vec<Vec<Pt>>, rings: &[Ring], smart: bool) -> Vec<Vec<Pt>> {
     }
 }
 
-/// How far inside the outline a fill's edge-run underlay is sewn (mm): far enough that the
-/// top layer's row ends cover it.
+/// How far inside the outline a fill's edge-run underlay is sewn by default (mm): far enough
+/// that the top layer's row ends cover it.
+#[cfg(test)]
 const EDGE_UNDERLAY_INSET_MM: f64 = 0.6;
 
 /// Longest travel stitch from a fill's underlay to its top layer, which hides it (mm).
@@ -3219,6 +3225,28 @@ mod tests {
             let in_hole = (p[0] - 10.0).abs() < 2.9 && (p[1] - 10.0).abs() < 2.9;
             assert!(!in_hole && p[0] > -0.1 && p[0] < 20.1, "{p:?}");
         }
+    }
+
+    #[test]
+    fn the_edge_run_inset_is_a_setting() {
+        let lap = |settings: &str| {
+            let p = Project::from_json(&format!(
+                r##"{{"settings":{{"smart_travel":false,"lock_stitches":false{settings}}},"objects":[{{"geometry":{{"type":"rect","x":0,"y":0,"width":20,"height":20}},
+                "stitch":{{"type":"fill","underlay_edge":true}},"color":"#000000"}}]}}"##
+            ))
+            .unwrap();
+            plan(&p).unwrap()[0].runs[0].pts.clone()
+        };
+        let depth = |pts: &[Pt]| {
+            pts.iter()
+                .map(|p| p[0].min(p[1]).min(20.0 - p[0]).min(20.0 - p[1]))
+                .fold(0.0, f64::max)
+        };
+        assert!((depth(&lap("")) - 0.6).abs() < 0.05);
+        assert!((depth(&lap(r#","edge_underlay_inset_mm":1.5"#)) - 1.5).abs() < 0.05);
+        let bad = Project::from_json(r#"{"settings":{"edge_underlay_inset_mm":9},"objects":[]}"#)
+            .unwrap();
+        assert!(plan(&bad).is_err());
     }
 
     #[test]

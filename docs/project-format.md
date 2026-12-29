@@ -199,6 +199,7 @@ out, so older files keep sewing the same way. Where the two differ, both default
 | `pull_compensation_mm` | `0` | | Lengthen fill rows and widen satin to offset fabric pull (contour, spiral and motif fills grow by it all round) |
 | `giga_cut_mm` | none | | Giga Hoop only: where to cut what spans both positions, -20 to 20 mm right of the center. None picks the place that cuts least |
 | `giga_marks` | `false` | | Giga Hoop only: start each part with two small crosses on the cut and stop, to check the second part lines up |
+| `edge_underlay_inset_mm` | `0.6` | | How far inside a fill's outline its edge-run underlay is sewn, 0.2 to 3 mm; more for stretchy or thick fabric |
 | `push_compensation_mm` | `0` | | Pull a row fill's first and last rows in by this much, 0 to 2 mm, since stitches push the fabric out across the rows |
 | `lock_stitches` | `true` | | Secure the thread at the start and end of each object and around trims |
 | `lock_length_mm` | `0.8` | | Lock stitch length |

@@ -24,8 +24,8 @@ Entries are roughly ordered by importance within each section.
   corner of a satin line comes out rounded on the outside (with short stitches inside) rather
   than mitred. Wide satin is split into side-by-side columns with a visible seam. Two-rail satin (`rails`) has no
   inside-corner handling or splitting, and can't be turned back into two lines.
-- **Underlay.** Missing: underlay that follows a satin border, and an inset that depends on
-  fabric or width (a fill's edge run is always 0.6 mm in).
+- **Underlay.** A fill's edge-run inset is one project setting: it doesn't change with the width
+  of the shape, and nothing chooses it from the fabric.
 - **Pull compensation.** Push compensation (across rows) is one project setting with no
   per-object value, and contour, spiral and motif fills grow by the pull evenly all round rather
   than along any stitch direction. Nothing is tuned to any fabric.
