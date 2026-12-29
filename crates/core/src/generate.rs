@@ -1282,6 +1282,74 @@ fn edge_path(rings: &[Ring], from: Pt, to: Pt, max: f64) -> Option<Vec<Pt>> {
     best.map(|(_, p)| p)
 }
 
+/// Like [`edge_path`] for two points on different outlines (the edge of a shape and the edge of a
+/// hole in it): along the first outline, straight across the shape where it is narrowest, then
+/// along the second.
+fn edge_path_across(rings: &[Ring], from: Pt, to: Pt, max: f64) -> Option<Vec<Pt>> {
+    let on = |p: Pt| {
+        rings
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.pts.len() >= 3)
+            .filter_map(|(k, r)| nearest_on_ring(r, p).map(|(_, _, d)| (k, d)))
+            .filter(|&(_, d)| d <= ON_EDGE_MM)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(k, _)| k)
+    };
+    let (ka, kb) = (on(from)?, on(to)?);
+    if ka == kb {
+        return None;
+    }
+    let (ra, rb) = (&rings[ka], &rings[kb]);
+    let one = |r: &Ring| {
+        [Ring {
+            pts: r.pts.clone(),
+            closed: true,
+        }]
+    };
+    let (one_a, one_b) = (one(ra), one(rb));
+    // Candidate crossings: from points along the first outline to the nearest point of the
+    // second, best by a straight-line estimate of the whole way.
+    let mut cands: Vec<(f64, Pt, Pt)> = Vec::new();
+    let step = (ra.pts.len() / 200).max(1);
+    for &pa in ra.pts.iter().step_by(step) {
+        let Some((_, pb, gap)) = nearest_on_ring(rb, pa) else {
+            continue;
+        };
+        let guess = dist(from, pa) + gap + dist(pb, to);
+        if guess <= max {
+            cands.push((guess, pa, pb));
+        }
+    }
+    cands.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let length = |p: &[Pt]| p.windows(2).map(|w| dist(w[0], w[1])).sum::<f64>();
+    let mut best: Option<(f64, Vec<Pt>)> = None;
+    for &(_, pa, pb) in cands.iter().take(8) {
+        // Step just off the edges, so the crossing is tested inside the shape.
+        let (ia, ib) = (lerp_pt(pa, pb, 0.02), lerp_pt(pb, pa, 0.02));
+        if !segment_inside(rings, ia, ib) {
+            continue;
+        }
+        let (Some(first), Some(second)) = (
+            edge_path(&one_a, from, pa, max),
+            edge_path(&one_b, pb, to, max),
+        ) else {
+            continue;
+        };
+        let total = length(&first) + dist(pa, pb) + length(&second);
+        if total <= max && best.as_ref().is_none_or(|(t, _)| total < *t) {
+            let mut path = first;
+            path.extend(second);
+            best = Some((total, path));
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+fn lerp_pt(a: Pt, b: Pt, t: f64) -> Pt {
+    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+}
+
 /// Join consecutive runs by sewing along the shape's edge from one's end to the next's start,
 /// instead of leaving a jump, when both ends sit on the same outline and the way along it is short.
 fn join_along_edges(runs: Vec<Vec<Pt>>, rings: &[Ring], max: f64) -> Vec<Vec<Pt>> {
@@ -1289,6 +1357,7 @@ fn join_along_edges(runs: Vec<Vec<Pt>>, rings: &[Ring], max: f64) -> Vec<Vec<Pt>
     for run in runs {
         if let Some(prev) = out.last_mut()
             && let Some(path) = edge_path(rings, *prev.last().unwrap(), run[0], max)
+                .or_else(|| edge_path_across(rings, *prev.last().unwrap(), run[0], max))
         {
             prev.extend(path);
             prev.extend(run);
@@ -3150,6 +3219,27 @@ mod tests {
         };
         assert!(runs(false) >= 2);
         assert_eq!(runs(true), 1);
+    }
+
+    #[test]
+    fn rows_beside_a_hole_travel_across_to_it_instead_of_jumping() {
+        let runs = |smart: bool| {
+            let mut p = Project::from_json(
+                r##"{"objects":[{"geometry":{"type":"compound","rings":[
+                [[0,0],[20,0],[20,20],[0,20]],[[5,12],[15,12],[15,16],[5,16]]]},
+                "stitch":{"type":"fill","angle_deg":45},"color":"#000000"}]}"##,
+            )
+            .unwrap();
+            p.settings.smart_travel = smart;
+            plan(&p).unwrap()[0].runs.clone()
+        };
+        let (plain, smart) = (runs(false), runs(true));
+        assert!(plain.len() >= 2, "{}", plain.len());
+        assert_eq!(smart.len(), 1, "{} runs", smart.len());
+        for p in &smart[0].pts {
+            let in_hole = p[0] > 5.2 && p[0] < 14.8 && p[1] > 12.2 && p[1] < 15.8;
+            assert!(!in_hole, "{p:?} crosses the hole");
+        }
     }
 
     #[test]

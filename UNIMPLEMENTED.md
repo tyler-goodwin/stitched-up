@@ -29,8 +29,9 @@ Entries are roughly ordered by importance within each section.
 - **Pull compensation.** Push compensation (across rows) is one project setting with no
   per-object value, and contour, spiral and motif fills grow by the pull evenly all round rather
   than along any stitch direction. Nothing is tuned to any fabric.
-- **Travel and order.** Breaks between rows that don't touch one outline still jump, as do detours
-  over 30 mm. Object order is a greedy nearest-first pass that keeps the order of anything whose
+- **Travel and order.** A fill's rows are chained in one fixed order, so a strip left beside a hole
+  can need a detour of over 30 mm along the edge, which still jumps; travel under rows not yet
+  sewn is never used. Object order is a greedy nearest-first pass that keeps the order of anything whose
   bounding boxes could overlap, so it is not the shortest possible. Without `smart_travel` the
   layers of one object (underlay, fill, border) are still joined by jumps.
 - **Fill styles.** Rows that turn from one angle to another do so in strips about 2.5 mm wide.
