@@ -987,6 +987,10 @@ pub enum StitchSpec {
         /// Row spacing of the crosswise underlay; `None` uses `settings.underlay_spacing_mm`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         underlay_mm: Option<f64>,
+        /// Sew a running stitch just inside every outline first (an edge walk), which holds the
+        /// fabric at the edge so it stays crisp. Sewn before the crosswise layer.
+        #[serde(default, skip_serializing_if = "is_default")]
+        underlay_edge: bool,
         /// Sew a running-stitch lap around every outline after the fill (a border that also
         /// hides ragged row ends). Open outlines are treated as closed, as the fill does.
         #[serde(default)]

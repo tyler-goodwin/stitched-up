@@ -530,7 +530,12 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
                             density_mm,
                             split,
                         ));
-                        let own = chain_reversing(own);
+                        let mut own = chain_reversing(own);
+                        if smart {
+                            // The underlay and the column it lies under share one strip, so a
+                            // short stitch from one to the next is hidden by the satin.
+                            own = join_close(own, (width_mm + 2.0 * pull).max(0.2));
+                        }
                         here = own.last().and_then(|p| p.last()).copied().filter(|_| smart);
                         runs.extend(own);
                     }
@@ -545,6 +550,7 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
                 outline,
                 border_mm,
                 underlay_mm,
+                underlay_edge,
                 border_density_mm,
                 border_underlay,
                 ref border_color,
@@ -602,6 +608,19 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
                     ));
                 }
                 let mut runs = Vec::new();
+                if underlay_edge {
+                    // A running stitch just inside each outline, starting near the needle.
+                    let mut here = at.filter(|_| smart);
+                    for ring in offset_rings(target, -EDGE_UNDERLAY_INSET_MM) {
+                        let ring = match here {
+                            Some(h) => orient(&ring, h),
+                            None => ring,
+                        };
+                        let lap = running(&ring, st.satin_underlay_length_mm);
+                        here = lap.last().copied().filter(|_| smart);
+                        bridge_onto(&mut runs, vec![lap], target, smart);
+                    }
+                }
                 if underlay {
                     // Sparse layer across the top rows (perpendicular), sewn first.
                     let under = fill(
@@ -610,8 +629,15 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
                         angle_deg + 90.0,
                         stitch_length_mm,
                     );
-                    runs.extend(join_runs(order_runs(under), target, smart));
+                    let under = join_runs(order_runs(under), target, smart);
+                    bridge_onto(&mut runs, under, target, smart);
                 }
+                // Where the needle is when the top layer starts.
+                let before_top = if underlay || underlay_edge {
+                    runs.last().and_then(|r: &Vec<Pt>| r.last()).copied()
+                } else {
+                    at
+                };
                 let top = match style {
                     FillStyle::Contour => contour_runs(target, density_mm, stitch_length_mm),
                     FillStyle::Spiral => {
@@ -643,8 +669,8 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
                         let first = make(0.0);
                         // Rows turned half a revolution cover the same area but start from the
                         // opposite side: take whichever begins nearer the needle.
-                        match (at, first.first()) {
-                            (Some(a), Some(f)) if smart && !underlay => {
+                        match (before_top, first.first()) {
+                            (Some(a), Some(f)) if smart => {
                                 let flipped = make(180.0);
                                 match flipped.first() {
                                     Some(g) if dist(a, g[0]) + 1e-9 < dist(a, f[0]) => flipped,
@@ -655,7 +681,10 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
                         }
                     }
                 };
-                runs.extend(join_runs(top, target, smart));
+                // The top layer hides a travel stitch from the underlay to where it starts.
+                let mut top = join_runs(top, target, smart).into_iter();
+                bridge_onto(&mut runs, top.next().into_iter().collect(), target, smart);
+                runs.extend(top);
                 let own = match border_color {
                     Some(c) if outline || border_mm > 0.0 => c
                         .resolve()
@@ -673,10 +702,23 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
                 if border_mm > 0.0 {
                     let width = (border_mm + 2.0 * pull).max(0.2);
                     let bd = border_density_mm.unwrap_or(density_mm);
-                    let closed = |r: &Ring| Ring {
-                        pts: r.pts.clone(),
-                        closed: true,
+                    // With smart travel each ring starts nearest where the needle is.
+                    let from = runs
+                        .last()
+                        .and_then(|r| r.last())
+                        .copied()
+                        .filter(|_| smart);
+                    let closed = |r: &Ring| {
+                        let r = Ring {
+                            pts: r.pts.clone(),
+                            closed: true,
+                        };
+                        match from {
+                            Some(p) => orient(&r, p),
+                            None => r,
+                        }
                     };
+                    let joined_from = runs.len();
                     if border_underlay {
                         let kind = if border_mm > AUTO_EDGE_ZIGZAG_MM {
                             UnderlayKind::EdgeAndZigzag
@@ -689,7 +731,8 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
                             let c = closed(r);
                             let mut own = satin_underlay_runs(&c, border_mm, kind, run_len, gap);
                             own.extend(satin_columns(&c, width, bd, split));
-                            runs.extend(chain_reversing(own));
+                            let own = chain_reversing(own);
+                            runs.extend(if smart { join_close(own, width) } else { own });
                         }
                     } else {
                         let columns = rings
@@ -697,6 +740,19 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
                             .flat_map(|r| satin_columns(&closed(r), width, bd, split))
                             .collect();
                         runs.extend(order_runs(columns));
+                    }
+                    // Sew from the fill to the border along the outline, under the border.
+                    if smart && joined_from > 0 && joined_from < runs.len() {
+                        let next = runs.remove(joined_from);
+                        let prev = &mut runs[joined_from - 1];
+                        let band = width / 2.0 + ON_EDGE_MM;
+                        match border_link(&rings, *prev.last().unwrap(), next[0], band) {
+                            Some(way) => {
+                                prev.extend(way);
+                                prev.extend(next);
+                            }
+                            None => runs.insert(joined_from, next),
+                        }
                     }
                 }
                 match inside {
@@ -1079,6 +1135,70 @@ fn join_runs(runs: Vec<Vec<Pt>>, rings: &[Ring], smart: bool) -> Vec<Vec<Pt>> {
     } else {
         joined
     }
+}
+
+/// How far inside the outline a fill's edge-run underlay is sewn (mm): far enough that the
+/// top layer's row ends cover it.
+const EDGE_UNDERLAY_INSET_MM: f64 = 0.6;
+
+/// Longest travel stitch from a fill's underlay to its top layer, which hides it (mm).
+const LAYER_TRAVEL_MAX_MM: f64 = 30.0;
+
+/// The points to sew between `from` and `to` (both excluded) to get from the end of a layer to
+/// the start of the one sewn over it: nothing for a straight line inside the shape, or a way
+/// along its edge. `None` if neither works.
+fn bridge(rings: &[Ring], from: Pt, to: Pt) -> Option<Vec<Pt>> {
+    if dist(from, to) <= LAYER_TRAVEL_MAX_MM && segment_inside(rings, from, to) {
+        return Some(Vec::new());
+    }
+    edge_path(rings, from, to, EDGE_TRAVEL_MAX_MM)
+}
+
+/// Add `more` to `runs`. With `smart`, each is joined to the run before by a [`bridge`] where
+/// one exists: for underlay, which the top layer covers, travel inside the shape is hidden.
+fn bridge_onto(runs: &mut Vec<Vec<Pt>>, more: Vec<Vec<Pt>>, rings: &[Ring], smart: bool) {
+    for run in more {
+        if run.is_empty() {
+            continue;
+        }
+        if smart
+            && let Some(prev) = runs.last_mut()
+            && let Some(way) = bridge(rings, *prev.last().unwrap(), run[0])
+        {
+            prev.extend(way);
+            prev.extend(run);
+        } else {
+            runs.push(run);
+        }
+    }
+}
+
+/// The way from `from` to `to` along the outline, for two points within `band` of it (the
+/// strip a satin border covers): onto the outline, along it, and off to `to` (excluded).
+fn border_link(rings: &[Ring], from: Pt, to: Pt, band: f64) -> Option<Vec<Pt>> {
+    let mut best: Option<(f64, Vec<Pt>)> = None;
+    for ring in rings.iter().filter(|r| r.pts.len() >= 3) {
+        let (Some((_, a, da)), Some((_, b, db))) =
+            (nearest_on_ring(ring, from), nearest_on_ring(ring, to))
+        else {
+            continue;
+        };
+        if da > band || db > band {
+            continue;
+        }
+        let one = [Ring {
+            pts: ring.pts.clone(),
+            closed: true,
+        }];
+        let Some(path) = edge_path(&one, a, b, EDGE_TRAVEL_MAX_MM) else {
+            continue;
+        };
+        let length: f64 = path.windows(2).map(|w| dist(w[0], w[1])).sum::<f64>() + da + db;
+        if best.as_ref().is_none_or(|(l, _)| length < *l) {
+            best = Some((length, path));
+        }
+    }
+    best.map(|(_, p)| p)
 }
 
 /// Longest detour along the edge of a shape that replaces a jump (mm).
@@ -1589,6 +1709,22 @@ fn rails_underlay(
 
 /// Keep the order of `runs` but reverse any that would start far from where the last one ended
 /// and end near it, so underlay and column chain without long jumps.
+/// Join consecutive runs whose gap is at most `max` (mm) with a straight stitch.
+fn join_close(runs: Vec<Vec<Pt>>, max: f64) -> Vec<Vec<Pt>> {
+    let mut out: Vec<Vec<Pt>> = Vec::with_capacity(runs.len());
+    for run in runs {
+        if let Some(prev) = out.last_mut()
+            && let (Some(&end), Some(&start)) = (prev.last(), run.first())
+            && dist(end, start) <= max
+        {
+            prev.extend(run);
+            continue;
+        }
+        out.push(run);
+    }
+    out
+}
+
 fn chain_reversing(runs: Vec<Vec<Pt>>) -> Vec<Vec<Pt>> {
     let mut out: Vec<Vec<Pt>> = Vec::with_capacity(runs.len());
     for mut r in runs {
@@ -2714,6 +2850,98 @@ mod tests {
             smart.iter().map(|r| r.len()).sum(),
         );
         assert!(b >= a && b < a + 40, "{a} vs {b}");
+    }
+
+    #[test]
+    fn the_layers_of_a_bordered_fill_sew_as_one_run_with_smart_travel() {
+        let runs = |smart: bool| {
+            let mut p = Project::from_json(
+                r##"{"objects":[{"geometry":{"type":"ellipse","cx":0,"cy":0,"rx":25,"ry":16},
+                "stitch":{"type":"fill","underlay":true,"border_mm":2.5,"border_underlay":true},
+                "color":"#000000"}]}"##,
+            )
+            .unwrap();
+            p.settings.smart_travel = smart;
+            plan(&p).unwrap()[0].runs.clone()
+        };
+        let (plain, smart) = (runs(false), runs(true));
+        assert!(
+            plain.len() >= 3,
+            "underlay, fill and border are apart: {}",
+            plain.len()
+        );
+        assert_eq!(smart.len(), 1, "joined: {} runs", smart.len());
+        // Nothing is lost on the way: the same stitches, plus a little travel.
+        let count = |r: &[Run]| r.iter().map(|r| r.pts.len()).sum::<usize>();
+        let (a, b) = (count(&plain), count(&smart));
+        assert!(b >= a && b < a + 60, "{a} vs {b}");
+        // The travel stays on the shape or under its border: within 1.25 mm of the outline.
+        for p in &smart[0].pts {
+            let r = (p[0] / 25.0).hypot(p[1] / 16.0);
+            assert!(r < 1.0 + 1.5 / 16.0, "{p:?} strays outside");
+        }
+    }
+
+    #[test]
+    fn an_edge_run_underlay_circles_just_inside_each_outline_first() {
+        // A 20 mm square with a 6 mm hole.
+        let runs_with = |smart: bool, edge: bool| {
+            let mut p = Project::from_json(&format!(
+                r##"{{"objects":[{{"geometry":{{"type":"compound","rings":[
+                    [[0,0],[20,0],[20,20],[0,20]],[[7,7],[13,7],[13,13],[7,13]]]}},
+                "stitch":{{"type":"fill","underlay_edge":{edge}}},"color":"#000000"}}]}}"##
+            ))
+            .unwrap();
+            p.settings.smart_travel = smart;
+            p.settings.lock_stitches = false;
+            plan(&p).unwrap()[0].runs.clone()
+        };
+        let runs = |smart: bool| runs_with(smart, true);
+        let plain = runs(false);
+        // The first two runs are the laps: every point 0.6 mm in from the outer edge or out from
+        // the hole's.
+        let from_edge = |p: Pt| {
+            let outer = p[0].min(p[1]).min(20.0 - p[0]).min(20.0 - p[1]);
+            let hole = (p[0] - 10.0).abs().max((p[1] - 10.0).abs()) - 3.0;
+            (outer - EDGE_UNDERLAY_INSET_MM)
+                .abs()
+                .min((hole - EDGE_UNDERLAY_INSET_MM).abs())
+        };
+        for lap in &plain[..2] {
+            assert!(lap.pts.len() > 8);
+            for &p in &lap.pts {
+                assert!(from_edge(p) < 0.05, "{p:?} is not on the lap");
+            }
+        }
+        assert!(plain.len() > 2, "the fill follows");
+        // With smart travel the laps join each other and the fill: they add no runs (the rows
+        // beside the hole still jump, laps or not), and the travel stays inside.
+        let smart = runs(true);
+        assert_eq!(
+            smart.len(),
+            runs_with(true, false).len(),
+            "{} runs",
+            smart.len()
+        );
+        for p in &smart[0].pts {
+            let in_hole = (p[0] - 10.0).abs() < 2.9 && (p[1] - 10.0).abs() < 2.9;
+            assert!(!in_hole && p[0] > -0.1 && p[0] < 20.1, "{p:?}");
+        }
+    }
+
+    #[test]
+    fn satin_underlay_and_its_column_join_with_smart_travel() {
+        let runs = |smart: bool| {
+            let mut p = Project::from_json(
+                r##"{"objects":[{"geometry":{"type":"polyline","points":[[0,0],[30,0]]},
+                "stitch":{"type":"satin","width_mm":3,"underlay":true},"color":"#000000"}]}"##,
+            )
+            .unwrap();
+            p.settings.smart_travel = smart;
+            plan(&p).unwrap()[0].runs.len()
+        };
+        assert!(runs(false) >= 2);
+        assert_eq!(runs(true), 1);
     }
 
     #[test]

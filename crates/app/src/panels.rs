@@ -1578,6 +1578,7 @@ impl App {
                     stitch_length_mm,
                     underlay,
                     underlay_mm,
+                    underlay_edge,
                     outline,
                     border_mm,
                     border_density_mm,
@@ -1654,7 +1655,12 @@ impl App {
                     }
                     mm_range(ui, "Stitch length", stitch_length_mm, 1.0, 12.0);
                     ui.label("Underlay");
-                    ui.checkbox(underlay, "Crosswise layer");
+                    ui.horizontal(|ui| {
+                        ui.checkbox(underlay, "Crosswise layer");
+                        ui.checkbox(underlay_edge, "Edge run").on_hover_text(
+                            "A running stitch just inside the outline, sewn first, for crisp edges",
+                        );
+                    });
                     ui.end_row();
                     if *underlay {
                         opt_mm(

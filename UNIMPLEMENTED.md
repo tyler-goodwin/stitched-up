@@ -23,16 +23,14 @@ Entries are roughly ordered by importance within each section.
 - **Satin.** The column direction is smoothed over a fixed window, so corners fan out. Wide satin
   is split into side-by-side columns with a visible seam. Two-rail satin (`rails`) has no
   inside-corner handling or splitting, and can't be turned back into two lines.
-- **Underlay.** Missing: edge-walk or other underlay for fills, underlay that follows a satin
-  border, and an inset that depends on fabric or width.
+- **Underlay.** Missing: underlay that follows a satin border, and an inset that depends on
+  fabric or width (a fill's edge run is always 0.6 mm in).
 - **Pull compensation.** Fills are lengthened along their rows only, not across them. Contour,
   spiral and motif fills ignore it. Nothing is tuned to any fabric.
 - **Travel and order.** Breaks between rows that don't touch one outline still jump, as do detours
   over 30 mm. Object order is a greedy nearest-first pass that keeps the order of anything whose
-  bounding boxes could overlap, so it is not the shortest possible. The layers of one object (fill
-  underlay, fill, border underlay, border) are joined by jumps even with `smart_travel`, so a
-  bordered fill trims, or leaves loose thread, two or more times on its own; travel could run
-  under the layer that comes next instead.
+  bounding boxes could overlap, so it is not the shortest possible. Without `smart_travel` the
+  layers of one object (underlay, fill, border) are still joined by jumps.
 - **Fill styles.** Rows that turn from one angle to another do so in strips about 2.5 mm wide.
   Spirals break into several where the shape pinches. Motifs are five fixed patterns, cut at the
   edge of the shape rather than fitted to it, and can't be drawn by the user.

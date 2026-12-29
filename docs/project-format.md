@@ -144,6 +144,7 @@ Set `type` to one of these.
 | `stagger` | `thirds` | Needle-drop pattern: `thirds`, `halves`, `aligned` or `random` |
 | `underlay` | `false` | Sew a sparse crosswise layer first (on for new shapes in the editor and SVG imports; dense fills over 900 mm² without it get a warning) |
 | `underlay_mm` | from settings | Row spacing of the underlay |
+| `underlay_edge` | `false` | Sew a running stitch 0.6 mm inside every outline first, for crisp edges (on for new shapes in the editor, SVG imports and digitized pictures) |
 | `outline` | `false` | Sew a running lap around the edge afterwards |
 | `border_mm` | `0` (none) | Sew a satin border this wide around the edge |
 | `border_density_mm` | `density_mm` | Stitch spacing of the border |
@@ -189,7 +190,7 @@ out, so older files keep sewing the same way. Where the two differ, both default
 | `knockout` | `false` | `true` | Skip the part of a fill that later fills cover |
 | `knockout_overlap_mm` | `0.3` | | How far a fill still runs under the one covering it |
 | `group_colors` | `false` | `true` | Sew same-colored objects together when they can't overlap |
-| `smart_travel` | `false` | `true` | Sew along outlines instead of jumping, and start objects near the needle |
+| `smart_travel` | `false` | `true` | Sew along outlines instead of jumping, start objects near the needle, and join an object's underlay, fill and border with travel hidden under them |
 | `optimize_order` | `false` | `true` | Sew objects that don't touch, and the strokes of satin letters, in the order with least travel |
 | `join_gap_mm` | `0` | | Sew across gaps up to this long instead of jumping |
 | `satin_split_mm` | `0` (off) | `7` | Split satin wider than this into side-by-side columns |
