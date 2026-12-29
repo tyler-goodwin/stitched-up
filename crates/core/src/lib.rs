@@ -34,7 +34,7 @@ pub mod threads;
 /// with `, modified` when the build had uncommitted changes.
 pub const BUILD: &str = env!("STITCHED_UP_BUILD");
 
-pub use compile::{Compiled, Stats, compile};
+pub use compile::{Compiled, Fix, Stats, compile};
 pub use error::Error;
 pub use model::Project;
 

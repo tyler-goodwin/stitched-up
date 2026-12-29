@@ -844,13 +844,16 @@ pub fn hit(project: &Project, p: [f64; 2], tol: f64) -> Option<usize> {
         .find_map(|(i, obj)| {
             let reach = tol
                 + match obj.stitch {
+                    // Satin lettering ignores its width.
+                    _ if matches!(obj.geometry, Geometry::Text { .. }) => 0.0,
                     StitchSpec::Satin { width_mm, .. } | StitchSpec::Applique { width_mm, .. } => {
                         width_mm / 2.0
                     }
                     _ => 0.0,
                 };
+            // Text is picked anywhere in its box, however it is sewn.
             let filled = matches!(obj.stitch, StitchSpec::Fill { .. })
-                || matches!(obj.geometry, Geometry::Rails { .. });
+                || matches!(obj.geometry, Geometry::Rails { .. } | Geometry::Text { .. });
             if matches!(
                 obj.geometry,
                 Geometry::Compound { .. } | Geometry::Curve { .. }
@@ -1234,26 +1237,7 @@ pub fn parse_hex(text: &str) -> Option<[u8; 3]> {
 }
 
 pub fn default_fill() -> StitchSpec {
-    StitchSpec::Fill {
-        density_mm: 0.4,
-        angle_deg: 0.0,
-        stitch_length_mm: 3.5,
-        underlay: true,
-        underlay_mm: None,
-        underlay_edge: true,
-        outline: false,
-        border_mm: 0.0,
-        border_density_mm: None,
-        border_underlay: false,
-        border_color: None,
-        style: Default::default(),
-        angle_end_deg: None,
-        stagger: Default::default(),
-        density_end_mm: None,
-        inset_mm: 0.0,
-        motif: Default::default(),
-        motif_mm: 5.0,
-    }
+    StitchSpec::fill_default()
 }
 
 pub fn default_running() -> StitchSpec {
@@ -1298,11 +1282,22 @@ pub fn default_satin() -> StitchSpec {
     }
 }
 
+/// New text up to this tall (mm) is satin; taller text is filled.
+pub const SATIN_TEXT_MAX_MM: f64 = 15.0;
+
 /// A new object with sensible stitch settings for its shape (open polylines can't be filled).
 pub fn new_object(geometry: Geometry, jef_color: u8) -> Object {
     let stitch = match geometry {
         Geometry::Polyline { closed: false, .. } => default_running(),
         Geometry::Curve { ref paths } if paths.iter().any(|p| !p.closed) => default_running(),
+        // Small lettering sews cleaner as satin columns along its strokes than filled.
+        Geometry::Text { height_mm, .. } if height_mm <= SATIN_TEXT_MAX_MM => StitchSpec::Satin {
+            width_mm: 3.0,
+            density_mm: 0.4,
+            underlay: true,
+            underlay_kind: Default::default(),
+            underlay_mm: None,
+        },
         _ => default_fill(),
     };
     Object {

@@ -730,12 +730,27 @@ impl App {
                         RichText::new(format!("Error: {e}")).color(Color32::from_rgb(200, 40, 40)),
                     );
                 }
-                for w in &self.preview.warnings {
+                let fixes = self
+                    .preview
+                    .compiled
+                    .as_ref()
+                    .map(|c| c.fixes.clone())
+                    .unwrap_or_default();
+                let mut apply = None;
+                for (n, w) in self.preview.warnings.iter().enumerate() {
                     ui.separator();
                     ui.label(
                         RichText::new(format!("Warning: {w}"))
                             .color(Color32::from_rgb(190, 120, 0)),
                     );
+                    if let Some((_, fix)) = fixes.iter().find(|(k, _)| *k == n)
+                        && ui.small_button(fix.label()).clicked()
+                    {
+                        apply = Some(fix.clone());
+                    }
+                }
+                if let Some(fix) = apply {
+                    fix.apply(&mut self.project);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(format!("{:.1} px/mm", self.view.zoom));
@@ -1064,6 +1079,21 @@ impl App {
         egui::CollapsingHeader::new(RichText::new("Project").heading())
             .default_open(true)
             .show(ui, |ui| {
+                if !self.project.settings.has_recommended() {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new("Some settings that sew cleaner are off in this design.")
+                                .weak(),
+                        );
+                        if ui
+                            .button("Use recommended settings")
+                            .on_hover_text("Travel along edges, shortest order, trimming, auto underlay, splitting wide satin, skipping fill under fills and grouping colors")
+                            .clicked()
+                        {
+                            self.project.settings.adopt_recommended();
+                        }
+                    });
+                }
                 Grid::new("project").num_columns(2).show(ui, |ui| {
                     ui.label("Name");
                     ui.text_edit_singleline(&mut self.project.name);

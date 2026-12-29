@@ -39,8 +39,8 @@ Entries are roughly ordered by importance within each section.
   underlay edges. There is no per-object control.
 - **Stitch-density safety.** Warnings use fixed guesses (satin under 1 mm, dense fills over
   900 mm² without underlay, more than 6 needle holes within 0.3 mm among them), and nothing checks
-  stitch length, many short stitches or several objects piled on each other. The warnings only describe the problem: there is no
-  button to fix it.
+  stitch length, many short stitches or several objects piled on each other. Pile-ups and small text have no one-click fix
+  (the other warnings do).
 - **Cross-stitch and sequins.** Cross-stitch can't be filled from a picture. Sequins are only
   placement points joined by ordinary thread: no known JEF command feeds a sequin attachment.
 - **Appliqué.** The stops between its steps are color changes, since JEF writes no separate stop.
@@ -61,10 +61,9 @@ Entries are roughly ordered by importance within each section.
   the original hex. No other brand's chart is bundled.
 - **Project format migration.** `version` is checked, but only version 1 exists and there is
   no migration path.
-- **Older projects keep older defaults.** A file saved before a setting existed loads with it off
-  (no smart travel, shortest order, trimming or auto underlay), so it sews worse than the same
-  design started today, and nothing offers to switch the new defaults on. New text is filled
-  whatever its height, even where satin would suit small lettering better.
+- **Older projects keep older defaults.** A file saved before a setting existed loads with it off;
+  the Project panel offers to switch the recommended ones on, but per-object defaults (underlay,
+  edge runs) of shapes already in the file are left as they were.
 
 ## Import and export
 

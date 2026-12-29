@@ -94,6 +94,7 @@ pub fn split(project: &Project) -> Result<(Vec<Part>, Vec<String>), Error> {
                 stats,
                 warnings: Vec::new(),
                 steps: blocks.iter().map(|b| b.note).collect(),
+                fixes: Vec::new(),
             },
         });
     }

@@ -269,6 +269,35 @@ pub struct Settings {
 impl Settings {
     /// What new designs start with. Files that leave a setting out get [`Settings::default`]
     /// instead, so older files keep sewing the way they did.
+    /// Whether the switches that `recommended` turns on are all on.
+    pub fn has_recommended(&self) -> bool {
+        let r = Settings::recommended();
+        self.knockout == r.knockout
+            && self.group_colors == r.group_colors
+            && self.satin_split_mm > 0.0
+            && self.auto_underlay_mm > 0.0
+            && self.smart_travel
+            && self.optimize_order
+            && self.trim_jumps
+    }
+
+    /// Turn on what `recommended` turns on, keeping measurements the user has set (a split or
+    /// auto underlay width already chosen stays).
+    pub fn adopt_recommended(&mut self) {
+        let r = Settings::recommended();
+        self.knockout = r.knockout;
+        self.group_colors = r.group_colors;
+        if !(self.satin_split_mm > 0.0) {
+            self.satin_split_mm = r.satin_split_mm;
+        }
+        if !(self.auto_underlay_mm > 0.0) {
+            self.auto_underlay_mm = r.auto_underlay_mm;
+        }
+        self.smart_travel = true;
+        self.optimize_order = true;
+        self.trim_jumps = true;
+    }
+
     pub fn recommended() -> Settings {
         Settings {
             knockout: true,
@@ -930,6 +959,32 @@ impl Geometry {
                 [hi[0].max(p[0]), hi[1].max(p[1])],
             )
         }))
+    }
+}
+
+impl StitchSpec {
+    /// A fill as the editor makes it for a new shape: 0.4 mm rows with both kinds of underlay.
+    pub fn fill_default() -> StitchSpec {
+        StitchSpec::Fill {
+            density_mm: 0.4,
+            angle_deg: 0.0,
+            stitch_length_mm: 3.5,
+            underlay: true,
+            underlay_mm: None,
+            underlay_edge: true,
+            outline: false,
+            border_mm: 0.0,
+            border_density_mm: None,
+            border_underlay: false,
+            border_color: None,
+            style: Default::default(),
+            angle_end_deg: None,
+            stagger: Default::default(),
+            density_end_mm: None,
+            inset_mm: 0.0,
+            motif: Default::default(),
+            motif_mm: 5.0,
+        }
     }
 }
 

@@ -3065,3 +3065,63 @@ fn the_startup_update_check_can_be_turned_off() {
     assert!(!h2.app.check_updates_on_start);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn small_text_starts_as_satin_and_large_text_as_a_fill() {
+    let text = |h: f64| Geometry::Text {
+        text: "Hi".into(),
+        x: 0.0,
+        y: 0.0,
+        height_mm: h,
+        font: Default::default(),
+        align: Default::default(),
+        letter_spacing_mm: 0.0,
+        angle_deg: 0.0,
+        kerning: true,
+        mirror: false,
+        font_file: None,
+        path: Vec::new(),
+    };
+    assert!(matches!(
+        crate::edit::new_object(text(10.0), 1).stitch,
+        StitchSpec::Satin { .. }
+    ));
+    assert!(matches!(
+        crate::edit::new_object(text(25.0), 1).stitch,
+        StitchSpec::Fill { .. }
+    ));
+    // The text tool makes 10 mm text, which compiles as satin without warnings.
+    let mut h = Harness::new();
+    h.app.tool = Tool::Text;
+    h.click(h.at([-20.0, 10.0]));
+    assert!(matches!(
+        h.app.project.objects[0].stitch,
+        StitchSpec::Satin { .. }
+    ));
+    assert!(
+        h.app.preview.warnings.is_empty(),
+        "{:?}",
+        h.app.preview.warnings
+    );
+}
+
+#[test]
+fn the_preview_offers_fixes_for_its_warnings() {
+    let mut h = Harness::new();
+    h.app.project = stitched_up_core::Project::from_json(
+        r##"{"objects":[{"geometry":{"type":"rect","x":-20,"y":-20,"width":40,"height":40},
+        "stitch":{"type":"fill"},"color":"#000000"}]}"##,
+    )
+    .unwrap();
+    h.app.recompile();
+    h.frame(vec![]);
+    let fixes = h.app.preview.compiled.as_ref().unwrap().fixes.clone();
+    assert!(!fixes.is_empty(), "{:?}", h.app.preview.warnings);
+    fixes[0].1.apply(&mut h.app.project);
+    h.app.recompile();
+    assert!(
+        h.app.preview.warnings.is_empty(),
+        "{:?}",
+        h.app.preview.warnings
+    );
+}

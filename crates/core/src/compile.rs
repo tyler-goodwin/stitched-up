@@ -24,6 +24,80 @@ pub struct Compiled {
     pub warnings: Vec<String>,
     /// For each thread block, what to do at the machine when it starts, if anything.
     pub steps: Vec<Option<&'static str>>,
+    /// One-click remedies: the index of the warning in `warnings`, and what fixes it.
+    pub fixes: Vec<(usize, Fix)>,
+}
+
+/// A change to the project that deals with one warning.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Fix {
+    /// Turn on underlay for the fill of object `.0`.
+    Underlay(usize),
+    /// Set the row spacing of object `.0` (its satin or fill) to `.1` mm.
+    Spacing(usize, f64),
+    /// Make the satin (or a fill's satin border) of object `.0` this wide (mm).
+    SatinWidth(usize, f64),
+    /// Sew object `.0`, satin text too big for columns, as a fill.
+    FillText(usize),
+    /// Split satin wider than 7 mm into side-by-side columns.
+    SplitSatin,
+    /// Trim long jumps.
+    TrimJumps,
+}
+
+impl Fix {
+    /// The button's label.
+    pub fn label(&self) -> &'static str {
+        match self {
+            Fix::Underlay(_) => "Add underlay",
+            Fix::Spacing(..) => "Use 0.4 mm spacing",
+            Fix::SatinWidth(..) => "Widen to 1.5 mm",
+            Fix::FillText(_) => "Sew as a fill",
+            Fix::SplitSatin => "Split wide satin",
+            Fix::TrimJumps => "Trim long jumps",
+        }
+    }
+
+    pub fn apply(&self, project: &mut Project) {
+        fn object(i: usize, p: &mut Project) -> Option<&mut StitchSpec> {
+            p.objects.get_mut(i).map(|o| &mut o.stitch)
+        }
+        match *self {
+            Fix::Underlay(i) => {
+                if let Some(StitchSpec::Fill { underlay, .. }) = object(i, project) {
+                    *underlay = true;
+                }
+            }
+            Fix::Spacing(i, d) => match object(i, project) {
+                Some(StitchSpec::Fill {
+                    density_mm,
+                    density_end_mm,
+                    ..
+                }) => {
+                    *density_mm = d;
+                    *density_end_mm = None;
+                }
+                Some(
+                    StitchSpec::Satin { density_mm, .. } | StitchSpec::Applique { density_mm, .. },
+                ) => *density_mm = d,
+                _ => {}
+            },
+            Fix::SatinWidth(i, w) => match object(i, project) {
+                Some(
+                    StitchSpec::Satin { width_mm, .. } | StitchSpec::Applique { width_mm, .. },
+                ) => *width_mm = w,
+                Some(StitchSpec::Fill { border_mm, .. }) => *border_mm = w,
+                _ => {}
+            },
+            Fix::FillText(i) => {
+                if let Some(o) = project.objects.get_mut(i) {
+                    o.stitch = StitchSpec::fill_default();
+                }
+            }
+            Fix::SplitSatin => project.settings.satin_split_mm = MAX_SATIN_WIDTH_MM,
+            Fix::TrimJumps => project.settings.trim_jumps = true,
+        }
+    }
 }
 
 impl Compiled {
@@ -267,6 +341,7 @@ pub fn compile(project: &Project) -> Result<Compiled, Error> {
     let hoop: jef::Hoop = project.hoop.into();
     let (hw, hh) = hoop.size_mm();
     let mut warnings = notes;
+    let mut fixes: Vec<(usize, Fix)> = Vec::new();
     let (w, h) = (
         (max_x - min_x) as f64 / UNITS,
         (max_y - min_y) as f64 / UNITS,
@@ -298,6 +373,7 @@ pub fn compile(project: &Project) -> Result<Compiled, Error> {
                 ));
             }
             if satin && *height_mm > MAX_SATIN_TEXT_MM {
+                fixes.push((warnings.len(), Fix::FillText(i)));
                 warnings.push(format!(
                     "object {}: satin text over {MAX_SATIN_TEXT_MM} mm tall has strokes wider than a satin column should be; use a fill",
                     i + 1
@@ -321,11 +397,13 @@ pub fn compile(project: &Project) -> Result<Compiled, Error> {
         };
         if let Some(d) = spacing {
             if d < MIN_DENSITY_MM {
+                fixes.push((warnings.len(), Fix::Spacing(i, 0.4)));
                 warnings.push(format!(
                     "object {}: spacing {d} mm is very dense and may break thread or pucker the fabric",
                     i + 1
                 ));
             } else if d > MAX_DENSITY_MM {
+                fixes.push((warnings.len(), Fix::Spacing(i, 0.4)));
                 warnings.push(format!(
                     "object {}: spacing {d} mm is sparse enough that fabric will show through",
                     i + 1
@@ -342,6 +420,7 @@ pub fn compile(project: &Project) -> Result<Compiled, Error> {
         if let Some(width_mm) = satin_width
             && width_mm < MIN_SATIN_WIDTH_MM
         {
+            fixes.push((warnings.len(), Fix::SatinWidth(i, 1.5)));
             warnings.push(format!(
                 "object {}: satin {width_mm} mm wide is too narrow to cover; its needle holes can cut the fabric and break thread",
                 i + 1
@@ -362,6 +441,7 @@ pub fn compile(project: &Project) -> Result<Compiled, Error> {
                 .sum::<f64>()
                 .abs();
             if area > UNDERLAY_AREA_MM2 {
+                fixes.push((warnings.len(), Fix::Underlay(i)));
                 warnings.push(format!(
                     "object {}: a fill this large ({area:.0} mm²) puckers the fabric without underlay",
                     i + 1
@@ -373,6 +453,7 @@ pub fn compile(project: &Project) -> Result<Compiled, Error> {
             && width_mm > MAX_SATIN_WIDTH_MM
             && !(split > 0.0 && split <= MAX_SATIN_WIDTH_MM)
         {
+            fixes.push((warnings.len(), Fix::SplitSatin));
             warnings.push(format!(
                 "object {}: satin {width_mm} mm wide is likely to snag or sag; consider a fill",
                 i + 1
@@ -381,6 +462,7 @@ pub fn compile(project: &Project) -> Result<Compiled, Error> {
     }
     let loose = loose_jumps(&design, project.settings.trim_threshold_mm * UNITS);
     if loose > 0 {
+        fixes.push((warnings.len(), Fix::TrimJumps));
         warnings.push(format!(
             "{loose} long jump{} leave{} loose thread to cut by hand; turn on trimming long jumps",
             if loose == 1 { "" } else { "s" },
@@ -406,6 +488,7 @@ pub fn compile(project: &Project) -> Result<Compiled, Error> {
         stats,
         warnings,
         steps: blocks.iter().map(|b| b.note).collect(),
+        fixes,
     })
 }
 
@@ -1205,6 +1288,93 @@ mod tests {
                 c.warnings
             );
         }
+    }
+
+    #[test]
+    fn each_fixable_warning_goes_away_when_its_fix_is_applied() {
+        let cases = [
+            // A big fill without underlay.
+            (
+                r#"{"type":"rect","x":-20,"y":-20,"width":40,"height":40}"#,
+                r#"{"type":"fill"}"#,
+                "underlay",
+            ),
+            // Narrow satin.
+            (
+                r#"{"type":"polyline","points":[[0,0],[30,0]]}"#,
+                r#"{"type":"satin","width_mm":0.6}"#,
+                "narrow",
+            ),
+            // Too dense, and too sparse.
+            (
+                r#"{"type":"rect","x":0,"y":0,"width":10,"height":10}"#,
+                r#"{"type":"fill","density_mm":0.15,"underlay":true}"#,
+                "dense",
+            ),
+            (
+                r#"{"type":"rect","x":0,"y":0,"width":10,"height":10}"#,
+                r#"{"type":"fill","density_mm":1.5}"#,
+                "sparse",
+            ),
+            // Wide satin.
+            (
+                r#"{"type":"polyline","points":[[0,0],[30,0]]}"#,
+                r#"{"type":"satin","width_mm":9}"#,
+                "snag",
+            ),
+        ];
+        for (geometry, stitch, word) in cases {
+            let mut p = Project::from_json(&format!(
+                r##"{{"objects":[{{"geometry":{geometry},"stitch":{stitch},"color":"#000000"}}]}}"##
+            ))
+            .unwrap();
+            let c = compile(&p).unwrap();
+            let n = c
+                .warnings
+                .iter()
+                .position(|w| w.contains(word))
+                .unwrap_or_else(|| panic!("{word}: {:?}", c.warnings));
+            let (_, fix) = c
+                .fixes
+                .iter()
+                .find(|(k, _)| *k == n)
+                .unwrap_or_else(|| panic!("{word} has no fix"));
+            fix.apply(&mut p);
+            let after = compile(&p).unwrap().warnings;
+            assert!(!after.iter().any(|w| w.contains(word)), "{word}: {after:?}");
+        }
+        // Loose jumps: two squares far apart, trimming off.
+        let mut p = Project::from_json(
+            r##"{"objects":[
+            {"geometry":{"type":"rect","x":-40,"y":0,"width":5,"height":5},"stitch":{"type":"running"},"color":"#000000"},
+            {"geometry":{"type":"rect","x":30,"y":0,"width":5,"height":5},"stitch":{"type":"running"},"color":"#000000"}]}"##,
+        )
+        .unwrap();
+        let c = compile(&p).unwrap();
+        let (_, fix) = c
+            .fixes
+            .iter()
+            .find(|(_, f)| *f == Fix::TrimJumps)
+            .expect("offered");
+        fix.apply(&mut p);
+        assert!(
+            !compile(&p)
+                .unwrap()
+                .warnings
+                .iter()
+                .any(|w| w.contains("loose"))
+        );
+    }
+
+    #[test]
+    fn older_settings_can_take_the_recommended_ones() {
+        let mut s = Settings::default();
+        assert!(!s.has_recommended());
+        s.satin_split_mm = 5.0;
+        s.adopt_recommended();
+        assert!(s.has_recommended());
+        assert_eq!(s.satin_split_mm, 5.0, "a chosen split stays");
+        assert!(Settings::recommended().has_recommended());
     }
 
     #[test]
