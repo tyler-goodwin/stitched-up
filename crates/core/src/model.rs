@@ -266,6 +266,23 @@ pub struct Settings {
     pub join_gap_mm: f64,
 }
 
+impl Settings {
+    /// What new designs start with. Files that leave a setting out get [`Settings::default`]
+    /// instead, so older files keep sewing the way they did.
+    pub fn recommended() -> Settings {
+        Settings {
+            knockout: true,
+            group_colors: true,
+            satin_split_mm: 7.0,
+            auto_underlay_mm: 3.5,
+            smart_travel: true,
+            optimize_order: true,
+            trim_jumps: true,
+            ..Settings::default()
+        }
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Settings {

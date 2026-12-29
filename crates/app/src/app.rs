@@ -305,17 +305,7 @@ pub fn blank_project() -> Project {
         version: CURRENT_VERSION,
         name: String::new(),
         hoop: HoopSpec::default(),
-        settings: Settings {
-            // New designs save thread by default; files without the field keep the old behavior.
-            knockout: true,
-            group_colors: true,
-            satin_split_mm: 7.0,
-            auto_underlay_mm: 3.5,
-            smart_travel: true,
-            optimize_order: true,
-            trim_jumps: true,
-            ..Settings::default()
-        },
+        settings: Settings::recommended(),
         guides: Vec::new(),
         references: Vec::new(),
         group_parents: Default::default(),

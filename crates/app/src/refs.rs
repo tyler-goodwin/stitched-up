@@ -672,6 +672,11 @@ impl App {
                             });
                             ui.horizontal(|ui| {
                                 ui.checkbox(&mut self.digitize.skip_background, "Skip background");
+                                ui.add_enabled(
+                                    self.digitize.skip_background,
+                                    egui::Checkbox::new(&mut self.digitize.keep_enclosed, "but sew enclosed"),
+                                )
+                                .on_hover_text("Still sew areas of the background color that other colors surround, such as the white of an eye");
                                 ui.checkbox(&mut self.digitize.lines, "Trace lines")
                                     .on_hover_text("Sew thin drawn lines as running or satin stitch instead of fills");
                                 ui.label("min");

@@ -22,7 +22,7 @@ crates/core/   `build.rs` stamps the git commit into `BUILD` (shown by the edito
                DST and PES writers (`formats.rs`, `pec_threads.rs`), the Giga Hoop's
                two-file split (`giga.rs`), other brands' thread charts
                (`threads.rs`).
-crates/cli/    `stitched-up build|threads|inspect|import-svg`.
+crates/cli/    `stitched-up build|threads|inspect|import-svg|digitize`.
 crates/app/    egui desktop editor (`stitched-up-app`). Modules: app (state, files, undo, frame
                loop), canvas (drawing + mouse tools), fonts (fonts installed on this computer), panels (menus, inspector), edit (hit
                testing, object defaults; pure), view (world<->screen math; pure), persist

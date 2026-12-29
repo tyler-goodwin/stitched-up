@@ -77,6 +77,10 @@ cargo run -p stitched-up-cli -- inspect examples/hello.jef
 
 # Convert an SVG drawing to a project
 cargo run -p stitched-up-cli -- import-svg examples/badge.svg -o badge.stitched
+
+# Digitize a picture into fills and lines, 80 mm wide (--keep-enclosed also sews areas of the
+# background color that the artwork surrounds, like the white of an eye)
+cargo run -p stitched-up-cli -- digitize logo.png -o logo.stitched --width 80 --colors 6
 ```
 
 ## Writing designs by hand

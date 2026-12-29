@@ -43,6 +43,34 @@ enum Command {
         #[arg(long, default_value = "110x110")]
         hoop: String,
     },
+    /// Turn a picture (.png or .jpg) into a project of fills and lines
+    Digitize {
+        input: PathBuf,
+        /// Output path (default: the input with a .stitched extension; .json writes plain JSON)
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Width of the design in mm (the height follows the picture)
+        #[arg(long, default_value_t = 80.0)]
+        width: f64,
+        /// The most threads to use
+        #[arg(long, default_value_t = 6)]
+        colors: usize,
+        /// Hoop to put the design in
+        #[arg(long, default_value = "110x110")]
+        hoop: String,
+        /// Sew the background color too
+        #[arg(long)]
+        keep_background: bool,
+        /// Sew areas of the background color that other colors enclose (the white of an eye)
+        #[arg(long)]
+        keep_enclosed: bool,
+        /// Fill thin drawn lines instead of sewing them as running or satin lines
+        #[arg(long)]
+        no_lines: bool,
+        /// Patches smaller than this (mm²) are merged into a neighbor
+        #[arg(long, default_value_t = 4.0)]
+        min_area: f64,
+    },
 }
 
 fn main() -> Result<()> {
@@ -55,7 +83,80 @@ fn main() -> Result<()> {
             output,
             hoop,
         } => import_svg(&input, output, &hoop),
+        Command::Digitize {
+            input,
+            output,
+            width,
+            colors,
+            hoop,
+            keep_background,
+            keep_enclosed,
+            no_lines,
+            min_area,
+        } => {
+            let opts = stitched_up_core::digitize::Options {
+                max_colors: colors,
+                skip_background: !keep_background,
+                keep_enclosed,
+                min_area_mm2: min_area,
+                lines: !no_lines,
+            };
+            digitize(&input, output, width, &hoop, &opts)
+        }
     }
+}
+
+fn digitize(
+    input: &Path,
+    output: Option<PathBuf>,
+    width_mm: f64,
+    hoop: &str,
+    opts: &stitched_up_core::digitize::Options,
+) -> Result<()> {
+    let img = image::open(input)
+        .with_context(|| format!("reading {}", input.display()))?
+        .to_rgba8();
+    anyhow::ensure!(width_mm > 0.0, "--width must be positive");
+    let mut project = Project::from_json(&format!(r#"{{"hoop":"{hoop}","objects":[]}}"#))
+        .with_context(|| format!("unknown hoop '{hoop}'"))?;
+    project.settings = stitched_up_core::model::Settings::recommended();
+    project.objects = stitched_up_core::digitize::digitize(
+        &stitched_up_core::digitize::Picture {
+            rgba: img.as_raw(),
+            width: img.width() as usize,
+            height: img.height() as usize,
+        },
+        width_mm / img.width() as f64,
+        [0.0, 0.0],
+        opts,
+    );
+    anyhow::ensure!(
+        !project.objects.is_empty(),
+        "nothing to stitch was found in the picture"
+    );
+    let n = project.objects.len();
+    let output = output.unwrap_or_else(|| input.with_extension("stitched"));
+    write_project(&output, project)?;
+    println!("wrote {} ({n} objects)", output.display());
+    Ok(())
+}
+
+/// A project is a .stitched file; an explicit .json output writes plain JSON instead (for
+/// hand-editing or scripts).
+fn write_project(output: &Path, project: Project) -> Result<()> {
+    let bytes = if output
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+    {
+        project.to_json()?.into_bytes()
+    } else {
+        stitched_up_core::store::write(&stitched_up_core::store::Container {
+            project,
+            assets: Default::default(),
+        })?
+    };
+    stitched_up_core::store::save_atomic(output, &bytes)
+        .with_context(|| format!("writing {}", output.display()))
 }
 
 fn build(input: &Path, output: Option<PathBuf>, svg: Option<PathBuf>) -> Result<()> {
@@ -167,22 +268,8 @@ fn import_svg(input: &Path, output: Option<PathBuf>, hoop: &str) -> Result<()> {
         .with_context(|| format!("unknown hoop '{hoop}'"))?;
     let (n, warnings) = stitched_up_core::svg::import_into(&mut project, &svg)
         .with_context(|| format!("importing {}", input.display()))?;
-    // A project is a .stitched file; an explicit .json output writes plain JSON instead (for
-    // hand-editing or scripts).
     let output = output.unwrap_or_else(|| input.with_extension("stitched"));
-    let bytes = if output
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("json"))
-    {
-        project.to_json()?.into_bytes()
-    } else {
-        stitched_up_core::store::write(&stitched_up_core::store::Container {
-            project,
-            assets: Default::default(),
-        })?
-    };
-    stitched_up_core::store::save_atomic(&output, &bytes)
-        .with_context(|| format!("writing {}", output.display()))?;
+    write_project(&output, project)?;
     println!("wrote {} ({n} objects)", output.display());
     for w in &warnings {
         eprintln!("warning: {w}");

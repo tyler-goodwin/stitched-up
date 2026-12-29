@@ -105,10 +105,13 @@ Entries are roughly ordered by importance within each section.
 
 ## Images
 
-- **Auto-digitizing.** Outlines follow the cell grid loosely (about one 0.3 mm cell of error).
-  Outlines of a drawing come out as several strokes, broken at junctions. Photos become plain
-  areas of color with no shading or dithering. Every patch has the same fill angle. The background
-  is skipped only when one color covers at least half of the picture's border.
+- **Auto-digitizing.** Outlines are straight segments within about a quarter of a 0.3 mm cell of
+  the picture, so round shapes come out slightly faceted; no curves are fitted. Outlines of a
+  drawing come out as several strokes, broken at junctions. Photos become plain areas of color with
+  no shading or dithering. Fill angles follow each patch's long axis, without regard to its
+  neighbours. The background is skipped only when one color covers at least half of the picture's
+  border, and areas of that color the artwork encloses are either all sewn or all skipped (the
+  white of an eye and the inside of a letter O can't be told apart).
 - **Single-file project container.** The whole file is rewritten on every save and on every
   20-second autosave, embedded pictures and fonts included. No zip64 (4 GiB limit), and it reads
   only what it wrote: a project unzipped and re-zipped with compression won't open. **Revisit if

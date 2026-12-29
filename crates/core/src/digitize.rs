@@ -39,6 +39,9 @@ pub struct Options {
     pub max_colors: usize,
     /// Leave out the color that fills most of the picture's border (usually a plain background).
     pub skip_background: bool,
+    /// With `skip_background`, still sew areas of the background color that other colors
+    /// enclose (the white of an eye). Off, they are left out too (the inside of a letter O).
+    pub keep_enclosed: bool,
     /// Patches smaller than this (mm²) are merged into a neighbor.
     pub min_area_mm2: f64,
     /// Sew long thin marks as lines (running or satin stitch) instead of fills.
@@ -50,6 +53,7 @@ impl Default for Options {
         Options {
             max_colors: 6,
             skip_background: true,
+            keep_enclosed: false,
             min_area_mm2: 4.0,
             lines: true,
         }
@@ -85,10 +89,12 @@ pub fn digitize(pic: &Picture, mm_per_px: f64, center: Pt, opts: &Options) -> Ve
         grid = assign(&colors, &threads, w, h);
     }
     let background = if opts.skip_background {
-        skip_background(&mut grid, w, h)
+        skip_background(&mut grid, w, h, opts.keep_enclosed)
     } else {
         None
     };
+    let reach = (MIN_WIDTH_MM / 2.0 / cell_mm).round() as usize;
+    close_background_gaps(&mut grid, w, h, reach);
     let marks = if opts.lines {
         // First settle the blurred strips along edges, which would break up the lines.
         lift_lines(&mut grid, &colors, background, w, h, cell_mm, true);
@@ -99,7 +105,6 @@ pub fn digitize(pic: &Picture, mm_per_px: f64, center: Pt, opts: &Options) -> Ve
     let min_cells = (opts.min_area_mm2 / (cell_mm * cell_mm)).ceil().max(1.0) as usize;
     // A patch must hold a block about 1 mm across somewhere, or it is a sliver (often the
     // blend along the boundary of two colors) that can't be sewn as fill.
-    let reach = (MIN_WIDTH_MM / 2.0 / cell_mm).round() as usize;
     absorb_specks(&mut grid, w, h, min_cells, reach);
 
     // Where cell-grid vertex (x, y) lands in mm.
@@ -115,16 +120,57 @@ pub fn digitize(pic: &Picture, mm_per_px: f64, center: Pt, opts: &Options) -> Ve
     };
 
     let (labels, sizes) = components(&grid, w, h);
+    // Sewing order: biggest first, so details go on top. `rank[id]` is each patch's place.
+    let mut order: Vec<usize> = (0..sizes.len()).collect();
+    order.sort_by_key(|&id| (std::cmp::Reverse(sizes[id]), id));
+    let mut rank = vec![0; sizes.len()];
+    for (n, &id) in order.iter().enumerate() {
+        rank[id] = n;
+    }
+    let under = (UNDERLAP_MM / cell_mm).round() as usize;
     let mut patches: Vec<(usize, Object)> = Vec::new();
-    for (id, &size) in sizes.iter().enumerate() {
+    for &id in &order {
         let first = labels.iter().position(|&l| l == id).unwrap();
         let color = grid[first];
         if color == NONE {
             continue;
         }
-        let rings: Vec<Vec<Pt>> = trace(&labels, w, h, id)
+        let own: Vec<bool> = labels.iter().map(|&l| l == id).collect();
+        // Run a little under the patches sewn on top, so no fabric shows at the seam when the
+        // thread pulls. Never under the background or what is already sewn.
+        let mut mask = own.clone();
+        let mut front: Vec<usize> = (0..mask.len()).filter(|&i| mask[i]).collect();
+        for _ in 0..under {
+            let mut next = Vec::new();
+            for i in front {
+                let (x, y) = ((i % w) as i64, (i / w) as i64);
+                for (dx, dy) in [
+                    (-1, 0),
+                    (1, 0),
+                    (0, -1),
+                    (0, 1),
+                    (-1, -1),
+                    (1, 1),
+                    (-1, 1),
+                    (1, -1),
+                ] {
+                    let (nx, ny) = (x + dx, y + dy);
+                    if nx < 0 || ny < 0 || nx as usize >= w || ny as usize >= h {
+                        continue;
+                    }
+                    let j = ny as usize * w + nx as usize;
+                    if !mask[j] && grid[j] != NONE && rank[labels[j]] > rank[id] {
+                        mask[j] = true;
+                        next.push(j);
+                    }
+                }
+            }
+            front = next;
+        }
+        let grown: Vec<usize> = mask.iter().map(|&m| usize::from(!m)).collect();
+        let rings: Vec<Vec<Pt>> = trace(&grown, w, h, 0)
             .into_iter()
-            .map(|ring| simplify_ring(&ring, 0.75))
+            .map(|ring| simplify_ring(&edge_midpoints(&ring), 0.75))
             .filter(|r| r.len() >= 3 && area(r).abs() > 0.5)
             .map(|r| r.into_iter().map(to_mm).collect())
             .collect();
@@ -136,20 +182,22 @@ pub fn digitize(pic: &Picture, mm_per_px: f64, center: Pt, opts: &Options) -> Ve
             },
             _ => Geometry::Compound { rings },
         };
+        // A roundish patch has no long axis: alternate, so neighbours tend to differ.
+        let turn = if patches.len().is_multiple_of(2) { 45.0 } else { 135.0 };
+        let angle = row_angle(&own, w).unwrap_or(turn);
         patches.push((
-            size,
+            sizes[id],
             Object {
                 id: None,
                 group: None,
                 pull_mm: None,
                 hidden: false,
                 geometry,
-                stitch: fill(),
+                stitch: fill(angle),
                 color: ColorSpec::Jef { jef: color },
             },
         ));
     }
-    patches.sort_by_key(|(size, _)| std::cmp::Reverse(*size));
     let mut out: Vec<Object> = patches.into_iter().map(|(_, o)| o).collect();
     for (color, cells) in marks {
         out.extend(line_objects(&cells, color, w, h, cell_mm, &to_mm));
@@ -251,9 +299,12 @@ fn lift_lines(
         let area = cells.len() as f64 * cell_mm * cell_mm;
         let length = edges as f64 * cell_mm / 2.0;
         let width = area / length.max(cell_mm);
-        // The tip of a filled shape is thin too, but stubby.
+        // The tip of a filled shape is thin too, but stubby. Counting cell edges makes round
+        // marks look long, so slenderness is judged against the mark's thickest point: a dot is
+        // as thick as it is long, a line stays thin.
         let slender = if attached > 0 { 8.0 } else { 4.0 };
-        let line = length >= MIN_LINE_MM && length >= slender * width;
+        let thickest = thickness(&cells, w, h) as f64 * cell_mm;
+        let line = length >= MIN_LINE_MM && length >= slender * width.max(thickest);
         if width > MAX_LINE_MM || !(line || blends) {
             continue;
         }
@@ -288,10 +339,16 @@ fn lift_lines(
         }
         marks.push((color, mask));
     }
-    // What is under the lines: the nearest other cell, spreading in from both sides.
-    let mut front: Vec<usize> = (0..grid.len()).filter(|&i| !lifted[i]).collect();
-    if front.is_empty() {
-        grid.fill(NONE);
+    // What is under the lines: the nearest colored cell, spreading in from both sides. The
+    // background never spreads, so a fill runs under the whole of its outline and the line, sewn
+    // on top, covers the fill's edge (and nothing depends on which side is scanned first).
+    let mut front: Vec<usize> = (0..grid.len())
+        .filter(|&i| !lifted[i] && grid[i] != NONE)
+        .collect();
+    for i in 0..grid.len() {
+        if lifted[i] {
+            grid[i] = NONE;
+        }
     }
     while !front.is_empty() {
         let mut next = Vec::new();
@@ -307,6 +364,47 @@ fn lift_lines(
         front = next;
     }
     marks
+}
+
+/// How many cells across the thickest part of a mark is: twice the deepest a cell lies inside
+/// it, less one (1 for a line one or two cells wide).
+fn thickness(cells: &[usize], w: usize, h: usize) -> usize {
+    let inside: std::collections::HashSet<usize> = cells.iter().copied().collect();
+    let neighbours = |i: usize| {
+        let (x, y) = ((i % w) as i64, (i / w) as i64);
+        (-1..=1)
+            .flat_map(move |dy| (-1..=1).map(move |dx| (x + dx, y + dy)))
+            .filter(move |&p| p != (x, y))
+            .map(move |(x, y)| {
+                (x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h)
+                    .then(|| y as usize * w + x as usize)
+            })
+    };
+    // Peel the mark from its edge inwards, one ring of cells at a time.
+    let mut depth: HashMap<usize, usize> = HashMap::new();
+    let mut front: Vec<usize> = cells
+        .iter()
+        .copied()
+        .filter(|&i| neighbours(i).any(|j| j.is_none_or(|j| !inside.contains(&j))))
+        .collect();
+    for &i in &front {
+        depth.insert(i, 1);
+    }
+    let mut d = 0;
+    while !front.is_empty() {
+        d += 1;
+        let mut next = Vec::new();
+        for &i in &front {
+            for j in neighbours(i).flatten() {
+                if inside.contains(&j) && !depth.contains_key(&j) {
+                    depth.insert(j, d + 1);
+                    next.push(j);
+                }
+            }
+        }
+        front = next;
+    }
+    (2 * d).saturating_sub(1)
 }
 
 /// Whether `c` lies about on the way from `a` to `b`.
@@ -352,12 +450,28 @@ fn line_objects(
     }
     let rings: Vec<Vec<Pt>> = trace(&labels, w, h, 0)
         .into_iter()
-        .map(|r| simplify_ring(&r, 0.75))
+        .map(|r| simplify_ring(&edge_midpoints(&r), 0.75))
         .filter(|r| r.len() >= 3)
         .map(|r| r.into_iter().map(to_mm).collect())
         .collect();
-    crate::skeleton::satin_strokes(&rings, 0.4, 0.0)
-        .into_iter()
+    let mut strokes = crate::skeleton::satin_strokes(&rings, 0.4, 0.0);
+    // Where a mark is thicker (the diagonals of a ring), thinning can leave two strands side by
+    // side. Keep the longer, and drop any stroke that runs entirely beside one already kept.
+    let length = |c: &[Pt]| c.windows(2).map(|p| dist(p[0], p[1])).sum::<f64>();
+    strokes.sort_by(|a, b| length(&b.center).total_cmp(&length(&a.center)));
+    let near = (2.0 * cell_mm).max(0.6);
+    let mut kept: Vec<crate::skeleton::SatinStroke> = Vec::new();
+    for s in strokes {
+        let beside = kept.iter().any(|k| {
+            s.center
+                .iter()
+                .all(|&p| distance_to_path(p, &k.center) <= near)
+        });
+        if !beside {
+            kept.push(s);
+        }
+    }
+    kept.into_iter()
         .filter_map(|s| {
             let length: f64 = s.center.windows(2).map(|p| dist(p[0], p[1])).sum();
             if length < 1.5 {
@@ -368,7 +482,7 @@ fn line_objects(
             across.sort_by(f64::total_cmp);
             let width = across.get(across.len() / 2).copied().unwrap_or(cell_mm);
             let closed = length > 6.0 && dist(s.center[0], *s.center.last()?) < 2.0 * cell_mm;
-            let mut points = simplify_open(&s.center, cell_mm / 3.0);
+            let mut points = simplify_open(&s.center, cell_mm / 2.0);
             if closed && points.len() > 3 {
                 points.pop();
             }
@@ -402,14 +516,70 @@ fn line_objects(
         .collect()
 }
 
+/// How far `p` is from the polyline `path`.
+fn distance_to_path(p: Pt, path: &[Pt]) -> f64 {
+    let seg = |a: Pt, b: Pt| {
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let len2 = dx * dx + dy * dy;
+        let t = if len2 > 0.0 {
+            (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        dist(p, [a[0] + t * dx, a[1] + t * dy])
+    };
+    match path {
+        [] => f64::INFINITY,
+        [a] => dist(p, *a),
+        _ => path
+            .windows(2)
+            .map(|w| seg(w[0], w[1]))
+            .fold(f64::INFINITY, f64::min),
+    }
+}
+
 fn dist(a: Pt, b: Pt) -> f64 {
     (a[0] - b[0]).hypot(a[1] - b[1])
 }
 
-fn fill() -> StitchSpec {
+/// How far a patch runs under the ones sewn on top of it.
+const UNDERLAP_MM: f64 = 0.4;
+
+/// The direction of a patch's long axis in degrees (rounded to 5, in 0..180), for fill rows to
+/// follow; `None` for a roundish patch, which has none.
+fn row_angle(cells: &[bool], w: usize) -> Option<f64> {
+    let pts: Vec<(f64, f64)> = (0..cells.len())
+        .filter(|&i| cells[i])
+        .map(|i| ((i % w) as f64, (i / w) as f64))
+        .collect();
+    let n = pts.len() as f64;
+    if n < 3.0 {
+        return None;
+    }
+    let (mx, my) = pts
+        .iter()
+        .fold((0.0, 0.0), |a, p| (a.0 + p.0 / n, a.1 + p.1 / n));
+    let (mut sxx, mut syy, mut sxy) = (0.0, 0.0, 0.0);
+    for &(x, y) in &pts {
+        sxx += (x - mx) * (x - mx) / n;
+        syy += (y - my) * (y - my) / n;
+        sxy += (x - mx) * (y - my) / n;
+    }
+    // Eigenvalues of the spread: how long and how wide the patch is.
+    let half = (sxx + syy) / 2.0;
+    let root = (((sxx - syy) / 2.0).powi(2) + sxy * sxy).sqrt();
+    let (long, wide) = (half + root, half - root);
+    if long < 1.7 * wide.max(1e-9) {
+        return None;
+    }
+    let deg = (0.5 * (2.0 * sxy).atan2(sxx - syy)).to_degrees();
+    Some(((deg / 5.0).round() * 5.0).rem_euclid(180.0))
+}
+
+fn fill(angle_deg: f64) -> StitchSpec {
     StitchSpec::Fill {
         density_mm: 0.4,
-        angle_deg: 45.0,
+        angle_deg,
         stitch_length_mm: 3.5,
         underlay: true,
         underlay_mm: None,
@@ -583,8 +753,10 @@ fn assign(colors: &[Option<[u8; 3]>], threads: &[u8], w: usize, h: usize) -> Vec
     pick.iter().map(|p| p.map_or(NONE, |t| threads[t])).collect()
 }
 
-/// Clear the color that covers at least half of the border cells, and say which it was.
-fn skip_background(grid: &mut [u8], w: usize, h: usize) -> Option<u8> {
+/// Clear the color that covers at least half of the border cells, and say which it was. With
+/// `keep_enclosed`, only where it connects to the border: areas of it that other colors enclose
+/// stay.
+fn skip_background(grid: &mut [u8], w: usize, h: usize, keep_enclosed: bool) -> Option<u8> {
     let mut counts: HashMap<u8, usize> = HashMap::new();
     let mut border = 0;
     for y in 0..h {
@@ -599,8 +771,35 @@ fn skip_background(grid: &mut [u8], w: usize, h: usize) -> Option<u8> {
         && c != NONE
         && n * 2 >= border
     {
-        for v in grid.iter_mut().filter(|v| **v == c) {
-            *v = NONE;
+        if !keep_enclosed {
+            for v in grid.iter_mut().filter(|v| **v == c) {
+                *v = NONE;
+            }
+            return Some(c);
+        }
+        let mut front: Vec<usize> = (0..grid.len())
+            .filter(|&i| {
+                let (x, y) = (i % w, i / w);
+                (x == 0 || y == 0 || x + 1 == w || y + 1 == h) && grid[i] == c
+            })
+            .collect();
+        for &i in &front {
+            grid[i] = NONE;
+        }
+        while let Some(i) = front.pop() {
+            let (x, y) = (i % w, i / w);
+            let sides = [
+                (x > 0).then(|| i - 1),
+                (x + 1 < w).then_some(i + 1),
+                (y > 0).then(|| i - w),
+                (y + 1 < h).then_some(i + w),
+            ];
+            for j in sides.into_iter().flatten() {
+                if grid[j] == c {
+                    grid[j] = NONE;
+                    front.push(j);
+                }
+            }
         }
         return Some(c);
     }
@@ -668,10 +867,47 @@ fn thick(labels: &[usize], count: usize, w: usize, h: usize, r: usize) -> Vec<bo
 /// Repaint every patch under `min` cells, or with no square of `2 reach + 1` cells in it, with the
 /// value it borders most, until none is left (or nothing changes).
 fn absorb_specks(grid: &mut [u8], w: usize, h: usize, min: usize, reach: usize) {
+    absorb(grid, w, h, min, reach, false);
+}
+
+/// Close the gaps of skipped background inside the artwork that are too thin to stay open once
+/// sewn (a hairline of white between two areas of blue), before lines are looked for: otherwise
+/// the areas on either side look like thin marks with a seam.
+fn close_background_gaps(grid: &mut [u8], w: usize, h: usize, reach: usize) {
+    absorb(grid, w, h, 0, reach, true);
+}
+
+/// Repaint weak patches (under `min` cells, or with no square of `2 reach + 1` cells) with the
+/// value they border most. With `gaps`, only enclosed background patches that are thin
+/// everywhere count as weak.
+fn absorb(grid: &mut [u8], w: usize, h: usize, min: usize, reach: usize, gaps: bool) {
     for _ in 0..8 {
         let (labels, sizes) = components(grid, w, h);
         let fat = thick(&labels, sizes.len(), w, h, reach);
-        let weak = |l: usize| sizes[l] < min || !fat[l];
+        let mut edge = vec![false; sizes.len()];
+        if gaps {
+            for y in 0..h {
+                for x in 0..w {
+                    if x == 0 || y == 0 || x + 1 == w || y + 1 == h {
+                        edge[labels[y * w + x]] = true;
+                    }
+                }
+            }
+        }
+        let value: Vec<u8> = {
+            let mut v = vec![NONE; sizes.len()];
+            for (i, &l) in labels.iter().enumerate() {
+                v[l] = grid[i];
+            }
+            v
+        };
+        let weak = |l: usize| {
+            if gaps {
+                value[l] == NONE && !edge[l] && !fat[l]
+            } else {
+                sizes[l] < min || !fat[l]
+            }
+        };
         let mut small: Vec<usize> = (0..sizes.len()).filter(|&l| weak(l)).collect();
         if small.is_empty() || sizes.len() == 1 {
             return;
@@ -805,6 +1041,22 @@ fn area(r: &[Pt]) -> f64 {
 }
 
 /// Douglas-Peucker on a closed ring: turns the cell staircase into slanted edges.
+/// The middle of every cell edge along a traced ring. A staircase of cells then lies within half
+/// a cell of the slope it stands for, so simplifying turns it into a straight edge, while a
+/// square corner is cut by only half a cell.
+fn edge_midpoints(ring: &[Pt]) -> Vec<Pt> {
+    let mut out = Vec::new();
+    for (i, &a) in ring.iter().enumerate() {
+        let b = ring[(i + 1) % ring.len()];
+        let steps = dist(a, b).round().max(1.0) as usize;
+        for k in 0..steps {
+            let t = (k as f64 + 0.5) / steps as f64;
+            out.push([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]);
+        }
+    }
+    out
+}
+
 fn simplify_ring(ring: &[Pt], tol: f64) -> Vec<Pt> {
     if ring.len() < 4 {
         return ring.to_vec();
@@ -985,6 +1237,7 @@ mod tests {
         let opts = Options {
             max_colors: 2,
             skip_background: false,
+            keep_enclosed: false,
             min_area_mm2: 4.0,
             lines: true,
         };
@@ -1022,6 +1275,7 @@ mod tests {
         });
         let opts = Options {
             skip_background: false,
+            keep_enclosed: false,
             min_area_mm2: 1.0,
             ..Options::default()
         };
@@ -1096,6 +1350,203 @@ mod tests {
         };
         let objs = digitize(&pic, 0.1, [0.0, 0.0], &off);
         assert!(objs.iter().all(|o| matches!(o.stitch, StitchSpec::Fill { .. })));
+    }
+
+    fn digitize_mm(px: usize, opts: &Options, color: impl Fn(f64, f64) -> [u8; 3]) -> Vec<Object> {
+        // `px` pixels square at 0.1 mm each, centered on the origin; `color` takes mm from the
+        // top left corner.
+        let rgba = painted(px, px, color);
+        let pic = Picture {
+            rgba: &rgba,
+            width: px,
+            height: px,
+        };
+        digitize(&pic, 0.1, [0.0, 0.0], opts)
+    }
+
+    fn jef_of(o: &Object) -> u8 {
+        let ColorSpec::Jef { jef } = o.color else {
+            panic!()
+        };
+        jef
+    }
+
+    #[test]
+    fn enclosed_background_is_sewn_only_when_asked() {
+        // A white eye inside a red ring, on white.
+        let eye = |x: f64, y: f64| {
+            let d = (x - 15.0).hypot(y - 15.0);
+            if d < 6.0 {
+                [255, 255, 255]
+            } else if d < 12.0 {
+                [230, 20, 20]
+            } else {
+                [255, 255, 255]
+            }
+        };
+        let white = jef::palette::nearest([255, 255, 255]);
+        let plain = digitize_mm(300, &Options::default(), eye);
+        assert!(plain.iter().all(|o| jef_of(o) != white), "{plain:?}");
+        let opts = Options {
+            keep_enclosed: true,
+            ..Options::default()
+        };
+        let kept = digitize_mm(300, &opts, eye);
+        let (lo, hi) = bounds(
+            &kept
+                .iter()
+                .find(|o| jef_of(o) == white)
+                .expect("the eye")
+                .geometry,
+        );
+        assert!(
+            hi[0] - lo[0] < 13.0,
+            "only the eye, not the background: {lo:?} {hi:?}"
+        );
+    }
+
+    #[test]
+    fn a_dot_is_a_fill_not_a_line() {
+        // A black dot 2.4 mm across inside a white eye (both sewn) on a yellow face.
+        let opts = Options {
+            keep_enclosed: true,
+            ..Options::default()
+        };
+        let objs = digitize_mm(300, &opts, |x, y| {
+            let d = (x - 15.0).hypot(y - 15.0);
+            if d < 1.2 {
+                [0, 0, 0]
+            } else if d < 4.0 {
+                [255, 255, 255]
+            } else if d < 13.0 {
+                [255, 220, 30]
+            } else {
+                [255, 255, 255]
+            }
+        });
+        let black = jef::palette::nearest([0, 0, 0]);
+        let dot = objs
+            .iter()
+            .find(|o| jef_of(o) == black)
+            .expect("the dot is kept");
+        assert!(matches!(dot.stitch, StitchSpec::Fill { .. }), "{dot:?}");
+    }
+
+    #[test]
+    fn slanted_edges_come_out_straight() {
+        // A square turned 30 degrees: each side is one straight edge, not a staircase.
+        let objs = digitize_mm(300, &Options::default(), |x, y| {
+            let (a, b) = (x - 15.0, y - 15.0);
+            let (c, s) = (30f64.to_radians().cos(), 30f64.to_radians().sin());
+            if (a * c + b * s).abs() < 8.0 && (b * c - a * s).abs() < 8.0 {
+                [20, 40, 200]
+            } else {
+                [255, 255, 255]
+            }
+        });
+        assert_eq!(objs.len(), 1);
+        let ring = &rings(&objs[0].geometry)[0];
+        assert!(ring.len() <= 8, "{} points: {ring:?}", ring.len());
+    }
+
+    #[test]
+    fn lower_patches_run_under_the_ones_on_top() {
+        // A red square on a blue one: the blue's hole is smaller than the red square.
+        let objs = digitize_mm(300, &Options::default(), |x, y| {
+            let inside = |r: f64| (x - 15.0).abs() < r && (y - 15.0).abs() < r;
+            if inside(5.0) {
+                [230, 20, 20]
+            } else if inside(12.0) {
+                [20, 40, 200]
+            } else {
+                [255, 255, 255]
+            }
+        });
+        assert_eq!(objs.len(), 2, "{objs:?}");
+        let (blue, red) = (&objs[0], &objs[1]);
+        assert_eq!(
+            jef_of(blue),
+            jef::palette::nearest([20, 40, 200]),
+            "the bigger one is sewn first"
+        );
+        let hole = rings(&blue.geometry)
+            .into_iter()
+            .map(|r| (area(&r).abs(), r))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .expect("a hole")
+            .0;
+        let top = area(&rings(&red.geometry)[0]).abs();
+        assert!(hole < top - 2.0, "hole {hole} mm² vs red {top} mm²");
+    }
+
+    #[test]
+    fn fill_rows_follow_a_long_patch() {
+        let angle = |vertical: bool| {
+            let objs = digitize_mm(300, &Options::default(), |x, y| {
+                let (a, b) = if vertical { (y, x) } else { (x, y) };
+                if (3.0..27.0).contains(&a) && (12.0..18.0).contains(&b) {
+                    [20, 40, 200]
+                } else {
+                    [255, 255, 255]
+                }
+            });
+            match objs[0].stitch {
+                StitchSpec::Fill { angle_deg, .. } => angle_deg,
+                _ => panic!(),
+            }
+        };
+        assert_eq!(angle(false), 0.0);
+        assert_eq!(angle(true), 90.0);
+    }
+
+    #[test]
+    fn a_hairline_of_background_does_not_split_an_area() {
+        // A blue disc crossed by a white line 0.2 mm wide: one fill, no lines.
+        let objs = digitize_mm(300, &Options::default(), |x, y| {
+            let d = (x - 15.0).hypot(y - 15.0);
+            if d < 12.0 && !(d > 9.0 && d < 9.2) {
+                [20, 40, 200]
+            } else {
+                [255, 255, 255]
+            }
+        });
+        assert_eq!(objs.len(), 1, "{objs:?}");
+        assert!(matches!(objs[0].stitch, StitchSpec::Fill { .. }));
+    }
+
+    #[test]
+    fn a_ring_outline_is_one_closed_line_on_its_fill() {
+        let objs = digitize_mm(400, &Options::default(), |x, y| {
+            let d = (x - 20.0).hypot(y - 20.0);
+            if d < 9.8 {
+                [250, 210, 160]
+            } else if d < 10.2 {
+                [20, 20, 20]
+            } else {
+                [255, 255, 255]
+            }
+        });
+        let lines: Vec<&Object> = objs
+            .iter()
+            .filter(|o| !matches!(o.stitch, StitchSpec::Fill { .. }))
+            .collect();
+        assert_eq!(lines.len(), 1, "no strands beside it: {lines:?}");
+        assert!(matches!(
+            lines[0].geometry,
+            Geometry::Polyline { closed: true, .. }
+        ));
+        // The fill runs under the whole outline, the same on every side.
+        let fill = objs
+            .iter()
+            .find(|o| matches!(o.stitch, StitchSpec::Fill { .. }))
+            .unwrap();
+        let (lo, hi) = bounds(&fill.geometry);
+        for v in [lo[0], lo[1]] {
+            assert!((v + 10.0).abs() < 0.35, "{lo:?} {hi:?}");
+        }
+        for v in [hi[0], hi[1]] {
+            assert!((v - 10.0).abs() < 0.35, "{lo:?} {hi:?}");
+        }
     }
 
     #[test]
