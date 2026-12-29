@@ -2956,3 +2956,112 @@ fn installed_fonts_are_listed_by_their_own_names() {
     assert_eq!(found.len(), 10, "{names:?}");
     assert!(names.iter().any(|n| n.starts_with("Pacifico")), "{names:?}");
 }
+
+/// Releases for the updater tests: no network.
+struct FakeReleases {
+    versions: Vec<&'static str>,
+    install: Result<(), &'static str>,
+    installed: std::sync::Mutex<Vec<String>>,
+}
+
+impl crate::update::Source for FakeReleases {
+    fn versions(&self) -> Result<Vec<String>, String> {
+        Ok(self.versions.iter().map(|s| s.to_string()).collect())
+    }
+    fn install(&self, version: &semver::Version) -> Result<(), String> {
+        self.installed.lock().unwrap().push(version.to_string());
+        self.install.map_err(String::from)
+    }
+}
+
+fn fake_updater(
+    versions: Vec<&'static str>,
+    install: Result<(), &'static str>,
+) -> (crate::update::Updater, std::sync::Arc<FakeReleases>) {
+    let source = std::sync::Arc::new(FakeReleases {
+        versions,
+        install,
+        installed: Default::default(),
+    });
+    (crate::update::Updater::new(source.clone(), false), source)
+}
+
+#[test]
+fn a_newer_release_is_offered_installed_and_ready_to_restart() {
+    use crate::update::Status;
+    let mut h = Harness::new();
+    let (updater, source) = fake_updater(vec!["0.0.1", "99.0.0-beta", "98.1.0"], Ok(()));
+    h.app.updater = updater;
+    h.app.updater.check(false);
+    assert_eq!(
+        h.app.updater.status(),
+        Status::Available(semver::Version::new(98, 1, 0))
+    );
+    assert!(
+        h.app.updater.wants_dialog(),
+        "even an automatic check offers a new version"
+    );
+    h.frame(vec![]);
+    h.app.updater.install();
+    assert_eq!(
+        *source.installed.lock().unwrap(),
+        vec!["98.1.0".to_string()]
+    );
+    assert_eq!(
+        h.app.updater.status(),
+        Status::Installed(semver::Version::new(98, 1, 0))
+    );
+    h.frame(vec![]);
+    // Closing the dialog keeps it closed, and the program is left as it is.
+    h.app.updater.dismissed = true;
+    assert!(!h.app.updater.wants_dialog());
+}
+
+#[test]
+fn an_automatic_check_says_nothing_when_up_to_date_but_a_manual_one_does() {
+    use crate::update::Status;
+    let mut h = Harness::new();
+    let (updater, _) = fake_updater(vec!["0.0.1"], Ok(()));
+    h.app.updater = updater;
+    h.app.updater.check(false);
+    assert_eq!(h.app.updater.status(), Status::UpToDate);
+    assert!(!h.app.updater.wants_dialog());
+    h.app.updater.check(true);
+    assert!(h.app.updater.wants_dialog());
+    h.frame(vec![]);
+}
+
+#[test]
+fn a_failed_install_is_reported_not_swallowed() {
+    use crate::update::Status;
+    let mut h = Harness::new();
+    let (updater, _) = fake_updater(
+        vec!["98.0.0"],
+        Err("The update was not installed: no access"),
+    );
+    h.app.updater = updater;
+    h.app.updater.check(true);
+    h.app.updater.install();
+    assert!(
+        matches!(h.app.updater.status(), Status::InstallFailed(ref e) if e.contains("no access"))
+    );
+    assert!(h.app.updater.wants_dialog());
+    h.frame(vec![]);
+}
+
+#[test]
+fn the_startup_update_check_can_be_turned_off() {
+    let (h, dir) = persistent_harness("update-pref");
+    assert!(h.app.check_updates_on_start, "on by default");
+    h.app
+        .store
+        .as_ref()
+        .unwrap()
+        .save_check_updates(false)
+        .unwrap();
+    let mut h2 = Harness::new();
+    h2.app
+        .enable_persistence(crate::persist::Store::new(dir.clone()));
+    assert!(!h2.app.check_updates_on_start);
+    let _ = std::fs::remove_dir_all(dir);
+}

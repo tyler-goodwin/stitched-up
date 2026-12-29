@@ -455,6 +455,22 @@ impl App {
                         ui.close();
                     }
                 });
+                ui.menu_button("Help", |ui| {
+                    if ui.button("Check for updates").clicked() {
+                        self.updater.check(true);
+                        ui.close();
+                    }
+                    if ui
+                        .checkbox(
+                            &mut self.check_updates_on_start,
+                            "Check for updates at startup",
+                        )
+                        .changed()
+                        && let Some(store) = &self.store
+                    {
+                        let _ = store.save_check_updates(self.check_updates_on_start);
+                    }
+                });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(RichText::new(stitched_up_core::BUILD).weak())
                         .on_hover_text("Version and the git commit it was built from");
@@ -560,6 +576,99 @@ impl App {
         });
         if response.should_close() {
             self.confirm_cancel();
+        }
+    }
+
+    /// Progress and choices of an update: what was found, installing it, restarting into it.
+    pub fn update_dialog(&mut self, ctx: &egui::Context) {
+        use crate::update::Status;
+        if !self.updater.wants_dialog() {
+            return;
+        }
+        let status = self.updater.status();
+        if matches!(status, Status::Checking | Status::Installing(_)) {
+            // Look again soon: the worker thread doesn't wake the window.
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
+        let current = self.updater.current.clone();
+        let mut close = false;
+        let response = egui::Modal::new(egui::Id::unique("update")).show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.heading("Updates");
+            ui.add_space(6.0);
+            match &status {
+                Status::Idle | Status::Checking => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Looking for a newer version...");
+                    });
+                }
+                Status::UpToDate => {
+                    ui.label(format!("You have the latest version ({current})."));
+                    close = ui.button("OK").clicked();
+                }
+                Status::CheckFailed(e) => {
+                    ui.label(format!("Couldn't check for updates: {e}"));
+                    close = ui.button("OK").clicked();
+                }
+                Status::Available(v) => {
+                    ui.label(format!(
+                        "Version {v} is available (you have {current}). Download it and replace this program?"
+                    ));
+                    ui.hyperlink_to("What's new", crate::update::release_page(v));
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Download and install").clicked() {
+                            self.updater.install();
+                        }
+                        close = ui.button("Not now").clicked();
+                    });
+                }
+                Status::Installing(v) => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(format!("Downloading and installing {v}..."));
+                    });
+                }
+                Status::Installed(v) => {
+                    ui.label(format!("Version {v} is installed. Restart to use it."));
+                    if self.modified {
+                        ui.label(RichText::new("Save your changes first: restarting closes this design.").weak());
+                    }
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        let label = if self.modified { "Save and restart" } else { "Restart now" };
+                        if ui.button(label).clicked() {
+                            if self.modified {
+                                self.save();
+                            }
+                            if !self.modified {
+                                if let Some(store) = &self.store {
+                                    store.clear_autosave();
+                                }
+                                let e = crate::update::restart(self.path.as_deref());
+                                self.say(e, true);
+                            }
+                        }
+                        close = ui.button("Later").clicked();
+                    });
+                }
+                Status::InstallFailed(e) => {
+                    ui.label(RichText::new(e).color(ui.visuals().error_fg_color));
+                    ui.hyperlink_to(
+                        "Releases page",
+                        format!(
+                            "https://github.com/{}/{}/releases",
+                            crate::update::REPO_OWNER,
+                            crate::update::REPO_NAME
+                        ),
+                    );
+                    close = ui.button("OK").clicked();
+                }
+            }
+        });
+        if close || response.should_close() {
+            self.updater.dismissed = true;
         }
     }
 

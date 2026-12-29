@@ -28,10 +28,12 @@ crates/app/    egui desktop editor (`stitched-up-app`). Modules: app (state, fil
                testing, object defaults; pure), view (world<->screen math; pure), persist
                (recent files + autosave in the config dir; tests must point it at a scratch
                dir, never the real one), refs (locked JEF/picture reference layers, drag-and-drop),
-               compiler (builds the preview, on a worker thread when slow), tests.
-docs/          project-format.md (every JSON field and default; update it with model.rs) and the README screenshot.
+               compiler (builds the preview, on a worker thread when slow), update (checks GitHub
+               Releases and replaces the exe; tests use a fake `Source`, never the network), tests.
+docs/          project-format.md (every JSON field and default; update it with model.rs), releasing.md
+               (version bump, signing, publishing) and the README screenshot.
 examples/      Sample projects (hello.json is also used by a core test).
-tools/         Python script that cross-checks output with pyembroidery.
+tools/         Python script that cross-checks output with pyembroidery; release.ps1 (build, zip, sign).
 ```
 
 Pipeline: `project JSON -> model::Project -> generate::plan (mm, float) ->

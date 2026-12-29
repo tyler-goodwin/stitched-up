@@ -33,6 +33,8 @@ Change something, then press Ctrl+E to export the stitches.
 - **Tracing:** put a picture or an existing `.jef` behind the design as a reference, crop it by
   its edges, and pick thread colors from it.
 - **Layout:** snapping, guides, rulers, alignment, nested groups, and undo.
+- **Updates:** the editor checks this repository's releases at startup (Help menu to turn it off
+  or check now) and can replace itself with a newer signed build.
 
 Projects save as `.stitched` files. Keep them: a `.jef` holds only stitches and can't be turned
 back into an editable design.
@@ -118,8 +120,9 @@ cargo test --workspace
 | `crates/core` | Project model, stitch generation and compiling |
 | `crates/cli` | The `stitched-up` command |
 | `crates/app` | The desktop editor (egui) |
-| `tools` | Cross-check of output against pyembroidery |
+| `tools` | Cross-check of output against pyembroidery, and the release script |
 
+[docs/releasing.md](docs/releasing.md) covers cutting a release and the signing key.
 [AGENTS.md](AGENTS.md) covers the architecture and conventions, and
 [UNIMPLEMENTED.md](UNIMPLEMENTED.md) lists what is missing.
 

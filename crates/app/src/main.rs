@@ -23,6 +23,7 @@ mod refs;
 mod tess;
 #[cfg(test)]
 mod tests;
+mod update;
 mod view;
 
 use app::{App, Args, ViewMode};

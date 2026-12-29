@@ -306,6 +306,9 @@ pub struct App {
     allow_close: bool,
     quit: bool,
     last_title: String,
+    pub updater: crate::update::Updater,
+    /// Look for a newer release when the program starts.
+    pub check_updates_on_start: bool,
 }
 
 pub fn blank_project() -> Project {
@@ -329,6 +332,9 @@ impl App {
         if let Some(dir) = crate::persist::config_dir() {
             app.enable_persistence(crate::persist::Store::new(dir));
         }
+        if app.check_updates_on_start {
+            app.updater.check(false);
+        }
         app
     }
 
@@ -336,6 +342,7 @@ impl App {
     /// previous session left behind (offered to the user as a recovery prompt).
     pub fn enable_persistence(&mut self, store: crate::persist::Store) {
         self.recent = store.load_recent();
+        self.check_updates_on_start = store.load_check_updates();
         self.recover = store
             .read_autosave()
             .and_then(|(bytes, origin)| {
@@ -475,6 +482,11 @@ impl App {
             allow_close: false,
             quit: false,
             last_title: String::new(),
+            updater: crate::update::Updater::new(
+                std::sync::Arc::new(crate::update::GitHub),
+                true,
+            ),
+            check_updates_on_start: true,
         };
         if let Some(file) = &args.file {
             app.open_path(file);
@@ -1609,6 +1621,7 @@ impl App {
             .show(ui, |ui| self.canvas(ui));
         self.confirm_dialog(&ctx);
         self.recover_dialog(&ctx);
+        self.update_dialog(&ctx);
         if self.quit {
             self.quit = false;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);

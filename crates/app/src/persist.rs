@@ -101,6 +101,22 @@ impl Store {
         Some((json, origin))
     }
 
+    fn prefs_file(&self) -> PathBuf {
+        self.dir.join("settings.txt")
+    }
+
+    /// Check for a newer release at startup (on unless turned off).
+    pub fn load_check_updates(&self) -> bool {
+        std::fs::read_to_string(self.prefs_file())
+            .map(|s| !s.lines().any(|l| l.trim() == "check_updates=false"))
+            .unwrap_or(true)
+    }
+
+    pub fn save_check_updates(&self, on: bool) -> io::Result<()> {
+        std::fs::create_dir_all(&self.dir)?;
+        std::fs::write(self.prefs_file(), format!("check_updates={on}\n"))
+    }
+
     pub fn clear_autosave(&self) {
         let _ = std::fs::remove_file(self.autosave_file());
         let _ = std::fs::remove_file(self.legacy_autosave_file());
@@ -153,6 +169,18 @@ mod tests {
             vec![a],
             "a deleted file drops off the list"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_update_check_is_on_until_turned_off() {
+        let dir = scratch("prefs");
+        let store = Store::new(dir.clone());
+        assert!(store.load_check_updates());
+        store.save_check_updates(false).unwrap();
+        assert!(!store.load_check_updates());
+        store.save_check_updates(true).unwrap();
+        assert!(store.load_check_updates());
         let _ = std::fs::remove_dir_all(dir);
     }
 

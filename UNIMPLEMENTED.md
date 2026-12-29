@@ -96,8 +96,10 @@ Entries are roughly ordered by importance within each section.
   cached, but neither has been measured on a design near 100,000 stitches. The whole stitch layer
   is sent to the GPU every frame, and a change still recompiles everything rather than the object that changed.
 - **Other platforms.** Only built and run on Windows so far.
-- **Releases.** There is no installer and no update check. A build is a zipped exe copied by hand,
-  and the only way to tell builds apart is the commit hash in the menu bar.
+- **Releases.** Updates come from GitHub Releases (`docs/releasing.md`), but releases are built
+  and published by hand on Windows: there is no CI build, no installer, and only one update
+  channel. No release has been published yet, so the download and in-place replacement have not
+  been tried against a real release (signing and verification have been checked locally).
 - **Web build.** The core has no native dependencies and egui can target WASM, but neither has
   been tried (file dialogs and the screenshot tool would need web equivalents).
 
