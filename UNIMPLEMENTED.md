@@ -90,8 +90,7 @@ Entries are roughly ordered by importance within each section.
 
 ## Application
 
-- **Canvas editing.** A rotated rectangle becomes a polyline, there is no distance read-out while
-  dragging, guides are straight horizontal or vertical lines only, and
+- **Canvas editing.** A rotated rectangle becomes a polyline, guides are straight horizontal or vertical lines only, and
   measurements are not kept in the project.
 - **Large designs.** Compiling moves to a worker thread when it is slow and the drawn stitches are
   cached, but neither has been measured on a design near 100,000 stitches. The whole stitch layer

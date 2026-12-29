@@ -229,6 +229,8 @@ pub struct App {
     pub handle_drag: Option<(crate::edit::Handle, stitched_up_core::model::Geometry)>,
     /// The node of the selected curve last clicked or dragged (counted through all its paths).
     pub node: Option<usize>,
+    /// While dragging: how far the selection has moved, or its size, and where the pointer is.
+    pub readout: Option<(String, egui::Pos2)>,
     /// A group-box handle being dragged: the handle and each selected object's original shape.
     pub group_resize: Option<(
         crate::edit::Handle,
@@ -447,6 +449,7 @@ impl App {
             drag: Drag::None,
             handle_drag: None,
             node: None,
+            readout: None,
             group_resize: None,
             assets: Default::default(),
             ref_cache: Default::default(),

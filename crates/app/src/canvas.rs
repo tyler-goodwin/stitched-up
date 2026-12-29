@@ -415,6 +415,9 @@ impl App {
                     {
                         let to = world_at_view(self.view, rect, p);
                         obj.geometry = edit::apply_handle(&original, handle, snap_to(to));
+                        self.readout = obj.geometry.bounds().map(|(lo, hi)| {
+                            (format!("{:.1} x {:.1} mm", hi[0] - lo[0], hi[1] - lo[1]), p)
+                        });
                     }
                 }
                 Drag::Move => {
@@ -443,6 +446,11 @@ impl App {
                             g.translate(d[0], d[1]);
                             self.project.objects[*i].geometry = g;
                         }
+                        let dist = d[0].hypot(d[1]);
+                        self.readout = Some((
+                            format!("moved {dist:.1} mm  (x {:+.1}, y {:+.1})", d[0], d[1]),
+                            p,
+                        ));
                     }
                 }
                 _ => {}
@@ -482,6 +490,7 @@ impl App {
             self.group_resize = None;
             self.group_rotate = None;
             self.move_drag = None;
+            self.readout = None;
         }
 
         if response.clicked_by(PointerButton::Primary)
@@ -890,6 +899,7 @@ impl App {
         self.paint_creation(painter, rect);
         self.paint_snap_hits(painter, rect);
         self.paint_measure(painter, rect);
+        self.paint_readout(painter);
         self.paint_rulers(painter, rect);
 
         if let Some(msg) = &self.preview.error {
@@ -1282,6 +1292,21 @@ impl App {
             };
             painter.line_segment(seg, stroke);
         }
+    }
+
+    /// The distance or size being dragged, beside the pointer.
+    fn paint_readout(&self, painter: &egui::Painter) {
+        let Some((text, at)) = &self.readout else {
+            return;
+        };
+        let galley = painter.layout_no_wrap(
+            text.clone(),
+            egui::FontId::proportional(12.0),
+            Color32::WHITE,
+        );
+        let bg = Rect::from_min_size(*at + vec2(16.0, 14.0), galley.size() + vec2(8.0, 4.0));
+        painter.rect_filled(bg, 3.0, Color32::from_rgba_unmultiplied(20, 20, 20, 220));
+        painter.galley(bg.min + vec2(4.0, 2.0), galley, Color32::WHITE);
     }
 
     fn paint_measure(&self, painter: &egui::Painter, rect: Rect) {

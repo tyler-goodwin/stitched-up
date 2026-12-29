@@ -3196,3 +3196,28 @@ fn a_clicked_curve_node_can_be_made_a_corner() {
     h.click(h.at([55.0, 50.0]));
     assert_eq!(h.app.node, None);
 }
+
+#[test]
+fn dragging_shows_how_far_the_selection_has_moved() {
+    let mut h = Harness::new();
+    h.app.tool = Tool::Rect;
+    h.drag(h.at([-10.0, -10.0]), h.at([10.0, 10.0]));
+    let (from, to) = (h.at([0.0, 0.0]), h.at([10.0, 0.0]));
+    h.frame(vec![Event::PointerMoved(from)]);
+    h.button(from, PointerButton::Primary, true);
+    for k in 1..=5 {
+        h.frame(vec![Event::PointerMoved(
+            from + (to - from) * (k as f32 / 5.0),
+        )]);
+    }
+    let text = h
+        .app
+        .readout
+        .as_ref()
+        .map(|r| r.0.clone())
+        .unwrap_or_default();
+    assert!(text.contains("moved 10.0 mm"), "{text}");
+    h.button(to, PointerButton::Primary, false);
+    h.frame(vec![]);
+    assert!(h.app.readout.is_none(), "gone when the drag ends");
+}
