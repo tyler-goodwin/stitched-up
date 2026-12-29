@@ -161,6 +161,22 @@ trademarks of their owners: don't name anything so it implies endorsement.
 
 Commit directly on `main`. Do not create feature branches.
 
+## Releases
+
+**Never build, publish or copy a release unless the user asks for one in that conversation.** A
+request for one release is not permission for later ones. There is no CI and no nightly build:
+releases are made by hand. Do **suggest** one at the end of a piece of work that changed the
+editor (for example "Want me to cut a release?"), then wait for the answer.
+
+- **GitHub release** (what the editor's updater downloads; full steps in `docs/releasing.md`): bump
+  the workspace version in `Cargo.toml`, commit, run `powershell -File tools/release.ps1` (needs a
+  clean tree; builds, zips into `dist/`, signs and verifies), then tag `vX.Y.Z`, push the tag and
+  `gh release create` with the zip. Never rename the zip: its signature covers the file name.
+- The signing key is `%USERPROFILE%\.stitched-up-release\signing.key`. Never print, copy, move or
+  commit it; only `release.ps1` reads it.
+- Don't claim the updater works against a real release until one has been published and
+  installed through it.
+
 ## Style
 
 Plain Rust, edition 2024, no `unsafe`. Add a test with every behavior change; generator
