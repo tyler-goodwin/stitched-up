@@ -37,8 +37,9 @@ Entries are roughly ordered by importance within each section.
 - **Fill styles.** Rows that turn from one angle to another do so in strips about 2.5 mm wide.
   Spirals break into several where the shape pinches. Motifs are five fixed patterns, cut at the
   edge of the shape rather than fitted to it, and can't be drawn by the user.
-- **Overlap knockout.** Only dense fills cover, and only fills are cut: not satin, borders or
-  underlay edges. There is no per-object control.
+- **Overlap knockout.** Dense fills and satin cover, but a fill's satin border doesn't count beyond
+  the fill's own outline, and only fills are cut: not satin, borders or underlay edges. There is
+  no per-object control.
 - **Stitch-density safety.** Warnings use fixed guesses (satin under 1 mm, dense fills over
   900 mm² without underlay, more than 6 needle holes within 0.3 mm among them), and nothing checks
   stitch length, many short stitches or several objects piled on each other. Pile-ups and small text have no one-click fix

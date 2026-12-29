@@ -941,6 +941,39 @@ mod tests {
     }
 
     #[test]
+    fn a_satin_line_over_a_fill_cuts_it_too() {
+        // A 4 mm satin bar across the middle of the square.
+        let bar = r##"{"geometry":{"type":"polyline","points":[[-25,0],[25,0]]},
+            "stitch":{"type":"satin","width_mm":4},"color":{"jef":2}}"##;
+        let off = stacked(false, bar, "");
+        let on = stacked(true, bar, "");
+        let under = |c: &Compiled| {
+            first_block(c)
+                .into_iter()
+                .filter(|p| p[1].abs() < 1.6)
+                .count()
+        };
+        assert!(
+            under(&off) > 20,
+            "without knockout the fill runs under the bar"
+        );
+        assert_eq!(
+            under(&on),
+            0,
+            "half the bar less the 0.3 mm overlap is kept clear"
+        );
+        // Still reaching in under its edges.
+        assert!(
+            first_block(&on)
+                .iter()
+                .any(|p| (1.7..2.0).contains(&p[1].abs()))
+        );
+        // A sparse satin hides nothing.
+        let sparse = bar.replace(r#""width_mm":4"#, r#""width_mm":4,"density_mm":1.2"#);
+        assert!(under(&stacked(true, &sparse, "")) > 20);
+    }
+
+    #[test]
     fn the_overlap_margin_is_a_setting() {
         let tight = stacked(true, TOP_FILL, r#","knockout_overlap_mm":0"#);
         let none: Vec<_> = first_block(&tight)
@@ -983,15 +1016,30 @@ mod tests {
     }
 
     #[test]
-    fn only_later_fills_cut_not_satin_running_or_earlier_objects() {
-        let satin = r##"{"geometry":{"type":"rect","x":-10,"y":-10,"width":20,"height":20},
-            "stitch":{"type":"satin"},"color":{"jef":2}}"##;
-        let off = stacked(false, satin, "");
-        let on = stacked(true, satin, "");
+    fn only_later_fills_and_satin_cut_not_running_or_earlier_objects() {
+        let outline = |stitch: &str| {
+            format!(
+                r##"{{"geometry":{{"type":"rect","x":-10,"y":-10,"width":20,"height":20}},
+                "stitch":{stitch},"color":{{"jef":2}}}}"##
+            )
+        };
+        let running = outline(r#"{"type":"running"}"#);
         assert_eq!(
-            on.stats.stitches, off.stats.stitches,
-            "a satin outline does not cover"
+            stacked(true, &running, "").stats.stitches,
+            stacked(false, &running, "").stats.stitches,
+            "a running outline does not cover"
         );
+        let satin = outline(r#"{"type":"satin","width_mm":3}"#);
+        // Points of the bottom fill well inside the satin band along the square's edge.
+        let in_band = |c: &Compiled| {
+            first_block(c)
+                .into_iter()
+                .filter(|p| (p[0].abs().max(p[1].abs()) - 10.0).abs() < 1.0)
+                .count()
+        };
+        let (off, on) = (in_band(&stacked(false, &satin, "")), in_band(&stacked(true, &satin, "")));
+        // A few are left where the needle travels across to the part inside the outline.
+        assert!(on * 10 < off, "a satin outline does cover: {on} of {off} left");
         // Order matters: a small fill *under* a big one is cut, but a big fill under a small one
         // only loses what the small one covers (checked above); a lone fill is never cut.
         let lone = compile(&Project::from_json(r##"{"settings":{"knockout":true},"objects":[

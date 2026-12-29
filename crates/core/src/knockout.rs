@@ -6,15 +6,16 @@
 //! fill runs a little way under the top one and fabric cannot show through at the seam when the
 //! thread pulls.
 //!
-//! Only fills cover (a satin or running stitch is a thin band and saves little), and only fills
-//! are cut. Borders and outlines are not cut; they trace the full original edge.
+//! Dense fills and satin columns cover (a running stitch is too thin to save anything), and only
+//! fills are cut. Borders and outlines are not cut; they trace the full original edge.
 
 use i_overlay::core::fill_rule::FillRule;
 use i_overlay::core::overlay_rule::OverlayRule;
 use i_overlay::float::simplify::SimplifyShape;
 use i_overlay::float::single::SingleFloatOverlay;
 use i_overlay::mesh::float::outline::offset::OutlineOffset;
-use i_overlay::mesh::float::style::OutlineStyle;
+use i_overlay::mesh::float::stroke::offset::StrokeOffset;
+use i_overlay::mesh::float::style::{OutlineStyle, StrokeStyle};
 
 type Pt = [f64; 2];
 /// Shapes: each is an outer contour followed by its holes.
@@ -40,6 +41,20 @@ pub fn union_nonzero(rings: &[Vec<Pt>]) -> Vec<Vec<Pt>> {
         return Vec::new();
     }
     flatten(&contours.simplify_shape(FillRule::NonZero))
+}
+
+/// The area within `width / 2` mm of any of `paths` (each closed back to its start if its flag
+/// is set).
+pub fn bands(paths: &[(&[Pt], bool)], width: f64) -> Shapes {
+    if !(width > 0.0) {
+        return Vec::new();
+    }
+    let each: Vec<Shapes> = paths
+        .iter()
+        .filter(|(p, _)| p.len() >= 2)
+        .map(|(p, closed)| p.to_vec().stroke(StrokeStyle::new(width), *closed))
+        .collect();
+    union_all(&each.iter().collect::<Vec<_>>())
 }
 
 /// `shapes` pulled in by `by` mm on every side (a no-op for `by <= 0`).

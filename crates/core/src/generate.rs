@@ -69,7 +69,7 @@ fn sewn_area(o: &crate::model::Object) -> Option<(Pt, Pt)> {
     Some(([lo[0] - grow, lo[1] - grow], [hi[0] + grow, hi[1] + grow]))
 }
 
-/// Whether a fill is dense enough all over to hide what is under it.
+/// Whether a fill or satin is dense enough all over to hide what is under it.
 fn hides(s: &StitchSpec) -> bool {
     matches!(
         *s,
@@ -80,7 +80,7 @@ fn hides(s: &StitchSpec) -> bool {
             ..
         } if style != FillStyle::Motif
             && density_mm.max(density_end_mm.unwrap_or(0.0)) <= COVER_DENSITY_MM
-    )
+    ) || matches!(*s, StitchSpec::Satin { density_mm, .. } if density_mm <= COVER_DENSITY_MM)
 }
 
 /// Rows further apart than this let the fabric (or a fill below) show through.
@@ -157,15 +157,28 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
             .iter()
             .enumerate()
             .map(|(i, o)| {
-                if o.hidden || !matches!(o.stitch, StitchSpec::Fill { .. }) {
+                if o.hidden {
                     return None;
                 }
-                let pts: Vec<Vec<Pt>> = rings(i, &o.geometry)
-                    .ok()?
-                    .into_iter()
-                    .map(|r| r.pts)
-                    .collect();
-                let region = crate::knockout::region(&pts);
+                let rings = rings(i, &o.geometry).ok()?;
+                let pts: Vec<Vec<Pt>> = rings.iter().map(|r| r.pts.clone()).collect();
+                let region = match o.stitch {
+                    StitchSpec::Fill { .. } => crate::knockout::region(&pts),
+                    // Lettering and two-rail satin fill their outline.
+                    StitchSpec::Satin { .. }
+                        if matches!(o.geometry, Geometry::Text { .. } | Geometry::Rails { .. }) =>
+                    {
+                        crate::knockout::region(&pts)
+                    }
+                    StitchSpec::Satin { width_mm, .. } => crate::knockout::bands(
+                        &rings
+                            .iter()
+                            .map(|r| (&r.pts[..], r.closed))
+                            .collect::<Vec<_>>(),
+                        width_mm,
+                    ),
+                    _ => return None,
+                };
                 Some(Cover {
                     bbox: crate::knockout::bbox(&pts)?,
                     shrunk: crate::knockout::shrink(&region, st.knockout_overlap_mm),
@@ -229,7 +242,9 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
         let rings = rings(i, &obj.geometry)?;
         // The part of a fill still visible after later fills are sewn over it.
         let mut visible: Option<Vec<Ring>> = None;
-        if let Some(Some(me)) = covers.get(i) {
+        if let Some(Some(me)) = covers.get(i)
+            && matches!(obj.stitch, StitchSpec::Fill { .. })
+        {
             let later: Vec<&Vec<Vec<Vec<Pt>>>> = covers[i + 1..]
                 .iter()
                 .zip(&project.objects[i + 1..])

@@ -188,7 +188,7 @@ out, so older files keep sewing the same way. Where the two differ, both default
 
 | Field | Default | In new designs | Meaning |
 |---|---|---|---|
-| `knockout` | `false` | `true` | Skip the part of a fill that later fills cover |
+| `knockout` | `false` | `true` | Skip the part of a fill that later dense fills or satin cover |
 | `knockout_overlap_mm` | `0.3` | | How far a fill still runs under the one covering it |
 | `group_colors` | `false` | `true` | Sew same-colored objects together when they can't overlap |
 | `smart_travel` | `false` | `true` | Sew along outlines instead of jumping, start objects near the needle, and join an object's underlay, fill and border with travel hidden under them |
