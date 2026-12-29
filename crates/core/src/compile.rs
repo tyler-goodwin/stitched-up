@@ -43,6 +43,8 @@ pub enum Fix {
     SplitSatin,
     /// Trim long jumps.
     TrimJumps,
+    /// Skip the parts of fills that later fills and satin cover.
+    Knockout,
 }
 
 impl Fix {
@@ -55,6 +57,7 @@ impl Fix {
             Fix::FillText(_) => "Sew as a fill",
             Fix::SplitSatin => "Split wide satin",
             Fix::TrimJumps => "Trim long jumps",
+            Fix::Knockout => "Skip fill under fills",
         }
     }
 
@@ -96,6 +99,7 @@ impl Fix {
             }
             Fix::SplitSatin => project.settings.satin_split_mm = MAX_SATIN_WIDTH_MM,
             Fix::TrimJumps => project.settings.trim_jumps = true,
+            Fix::Knockout => project.settings.knockout = true,
         }
     }
 }
@@ -131,6 +135,52 @@ const MAX_STITCHES: usize = 100_000;
 /// More needle holes than this within `CROWD_RADIUS_MM` of each other is a pile-up worth a warning.
 const CROWD_MAX: usize = 6;
 const CROWD_RADIUS_MM: f64 = 0.3;
+
+/// This many fills or satins sewn over the same spot make a stiff, heavy patch that is hard to
+/// sew through.
+const STACK_MAX: usize = 3;
+/// Side of the squares (mm) that stacking is counted in, and how much of it is worth a warning.
+const STACK_CELL_MM: f64 = 1.0;
+const STACK_AREA_MM2: f64 = 4.0;
+
+/// The area (mm²) where more than `STACK_MAX` fills or satins are sewn on top of each other.
+fn stacked_area(blocks: &[Block], project: &Project) -> f64 {
+    use std::collections::{HashMap, HashSet};
+    let mut cells: HashMap<usize, HashSet<(i64, i64)>> = HashMap::new();
+    for run in blocks.iter().flat_map(|b| &b.runs) {
+        let dense = project.objects.get(run.object).is_some_and(|o| {
+            matches!(
+                o.stitch,
+                StitchSpec::Fill { .. } | StitchSpec::Satin { .. } | StitchSpec::Applique { .. }
+            )
+        });
+        if !dense {
+            continue;
+        }
+        let set = cells.entry(run.object).or_default();
+        for w in run.pts.windows(2) {
+            let steps = ((w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]) / (STACK_CELL_MM / 2.0))
+                .ceil()
+                .max(1.0) as usize;
+            for k in 0..=steps {
+                let t = k as f64 / steps as f64;
+                let p = [
+                    w[0][0] + (w[1][0] - w[0][0]) * t,
+                    w[0][1] + (w[1][1] - w[0][1]) * t,
+                ];
+                set.insert((
+                    (p[0] / STACK_CELL_MM).floor() as i64,
+                    (p[1] / STACK_CELL_MM).floor() as i64,
+                ));
+            }
+        }
+    }
+    let mut count: HashMap<(i64, i64), usize> = HashMap::new();
+    for c in cells.values().flatten() {
+        *count.entry(*c).or_default() += 1;
+    }
+    count.values().filter(|&&n| n > STACK_MAX).count() as f64 * STACK_CELL_MM * STACK_CELL_MM
+}
 
 /// Places where needle holes pile up, across the whole design. Holes of one thread block only:
 /// different threads in the same spot are usually meant (a border over a fill). A hole pierced
@@ -474,6 +524,16 @@ pub fn compile(project: &Project) -> Result<Compiled, Error> {
         warnings.push(format!(
             "{crowded} spot{} where more than {CROWD_MAX} needle holes land within {CROWD_RADIUS_MM} mm, which can cut the fabric and break thread",
             if crowded == 1 { "" } else { "s" },
+        ));
+    }
+    let stacked = stacked_area(&blocks, project);
+    if stacked >= STACK_AREA_MM2 {
+        if !project.settings.knockout {
+            fixes.push((warnings.len(), Fix::Knockout));
+        }
+        warnings.push(format!(
+            "about {stacked:.0} mm² where more than {STACK_MAX} fills or satins are sewn on top of each other, which makes a stiff patch that is hard to sew through{}",
+            if project.settings.knockout { "" } else { "; skipping fill under fills would help" },
         ));
     }
     if design.stitch_count() > MAX_STITCHES {
@@ -971,6 +1031,60 @@ mod tests {
         // A sparse satin hides nothing.
         let sparse = bar.replace(r#""width_mm":4"#, r#""width_mm":4,"density_mm":1.2"#);
         assert!(under(&stacked(true, &sparse, "")) > 20);
+    }
+
+    #[test]
+    fn objects_piled_on_each_other_are_reported_and_knockout_fixes_it() {
+        let square = |size: f64, jef: u8| {
+            format!(
+                r##"{{"geometry":{{"type":"rect","x":{x},"y":{x},"width":{size},"height":{size}}},"stitch":{{"type":"fill"}},"color":{{"jef":{jef}}}}}"##,
+                x = -size / 2.0
+            )
+        };
+        let mut project = Project::from_json(&format!(
+            r#"{{"settings":{{"knockout":false}},"objects":[{},{},{},{}]}}"#,
+            square(40.0, 1),
+            square(30.0, 2),
+            square(20.0, 3),
+            square(10.0, 4)
+        ))
+        .unwrap();
+        let c = compile(&project).unwrap();
+        let (k, fix) = c
+            .fixes
+            .iter()
+            .find(|(_, f)| *f == Fix::Knockout)
+            .expect("a fix is offered");
+        assert!(
+            c.warnings[*k].contains("on top of each other"),
+            "{:?}",
+            c.warnings
+        );
+        fix.apply(&mut project);
+        let fixed = compile(&project).unwrap();
+        assert!(
+            !fixed
+                .warnings
+                .iter()
+                .any(|w| w.contains("on top of each other")),
+            "{:?}",
+            fixed.warnings
+        );
+        // Three layers are fine.
+        let three = Project::from_json(&format!(
+            r#"{{"settings":{{"knockout":false}},"objects":[{},{},{}]}}"#,
+            square(40.0, 1),
+            square(30.0, 2),
+            square(20.0, 3)
+        ))
+        .unwrap();
+        assert!(
+            !compile(&three)
+                .unwrap()
+                .warnings
+                .iter()
+                .any(|w| w.contains("on top of each other"))
+        );
     }
 
     #[test]
