@@ -31,7 +31,8 @@ Entries are roughly ordered by importance within each section.
   length and shape are a reasonable guess, and a machine that adds its own locks on trim may
   double up.
 - **Trim encoding.** A JEF trim is written as three zero-length jumps (`80 02 00 00`). The count
-  may be machine-dependent.
+  may be machine-dependent. The loose-thread warning assumes the machine leaves untrimmed jumps
+  alone; a machine set to cut long jumps by itself would make it a false alarm.
 
 ## Stitch generation
 
@@ -57,14 +58,20 @@ Entries are roughly ordered by importance within each section.
   spiral and motif fills ignore it. Nothing is tuned to any fabric.
 - **Travel and order.** Breaks between rows that don't touch one outline still jump, as do detours
   over 30 mm. Object order is a greedy nearest-first pass that keeps the order of anything whose
-  bounding boxes could overlap, so it is not the shortest possible.
+  bounding boxes could overlap, so it is not the shortest possible. The layers of one object (fill
+  underlay, fill, border underlay, border) are joined by jumps even with `smart_travel`, so a
+  bordered fill trims, or leaves loose thread, two or more times on its own; travel could run
+  under the layer that comes next instead.
 - **Fill styles.** Rows that turn from one angle to another do so in strips about 2.5 mm wide.
   Spirals break into several where the shape pinches. Motifs are five fixed patterns, cut at the
   edge of the shape rather than fitted to it, and can't be drawn by the user.
 - **Overlap knockout.** Only dense fills cover, and only fills are cut: not satin, borders or
   underlay edges. There is no per-object control.
-- **Stitch-density safety.** Warnings use fixed guesses, and nothing checks stitch length or
-  several objects piled on each other.
+- **Stitch-density safety.** Warnings use fixed guesses (satin under 1 mm, dense fills over
+  900 mm² without underlay among them), and nothing checks stitch length, many short stitches, needle
+  holes piled in one spot (satin lettering puts up to 8 in a 0.5 mm square where strokes meet)
+  or several objects piled on each other. The warnings only describe the problem: there is no
+  button to fix it.
 - **Cross-stitch and sequins.** Cross-stitch can't be filled from a picture. Sequins are only
   placement points joined by ordinary thread: no known JEF command feeds a sequin attachment.
 - **Appliqué.** The stops between its steps are color changes, since JEF writes no separate stop.
@@ -85,6 +92,10 @@ Entries are roughly ordered by importance within each section.
   the original hex. No other brand's chart is bundled.
 - **Project format migration.** `version` is checked, but only version 1 exists and there is
   no migration path.
+- **Older projects keep older defaults.** A file saved before a setting existed loads with it off
+  (no smart travel, shortest order, trimming or auto underlay), so it sews worse than the same
+  design started today, and nothing offers to switch the new defaults on. New text is filled
+  whatever its height, even where satin would suit small lettering better.
 
 ## Import and export
 
@@ -116,6 +127,8 @@ Entries are roughly ordered by importance within each section.
   cached, but neither has been measured on a design near 100,000 stitches. The whole stitch layer
   is sent to the GPU every frame, and a change still recompiles everything rather than the object that changed.
 - **Other platforms.** Only built and run on Windows so far.
+- **Releases.** There is no installer and no update check. A build is a zipped exe copied by hand,
+  and the only way to tell builds apart is the commit hash in the menu bar.
 - **Web build.** The core has no native dependencies and egui can target WASM, but neither has
   been tried (file dialogs and the screenshot tool would need web equivalents).
 
