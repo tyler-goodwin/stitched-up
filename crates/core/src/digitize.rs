@@ -477,18 +477,28 @@ fn line_objects(
             kept.push(s);
         }
     }
-    kept.into_iter()
-        .filter_map(|s| {
-            let length: f64 = s.center.windows(2).map(|p| dist(p[0], p[1])).sum();
-            if length < 1.5 {
-                return None;
-            }
+    let strands: Vec<Strand> = kept
+        .into_iter()
+        .map(|s| {
             // Needle points alternate sides, so the middle value of their spacing is the width.
             let mut across: Vec<f64> = s.zigzag.windows(2).map(|p| dist(p[0], p[1])).collect();
             across.sort_by(f64::total_cmp);
             let width = across.get(across.len() / 2).copied().unwrap_or(cell_mm);
-            let closed = length > 6.0 && dist(s.center[0], *s.center.last()?) < 2.0 * cell_mm;
-            let mut points = simplify_open(&s.center, cell_mm / 2.0);
+            Strand {
+                pts: s.center,
+                width,
+            }
+        })
+        .collect();
+    join_strands(strands, (3.0 * cell_mm).max(0.9))
+        .into_iter()
+        .filter_map(|Strand { pts, width }| {
+            let length: f64 = pts.windows(2).map(|p| dist(p[0], p[1])).sum();
+            if length < 1.5 {
+                return None;
+            }
+            let closed = length > 6.0 && dist(pts[0], *pts.last()?) < 2.0 * cell_mm;
+            let mut points = simplify_open(&pts, cell_mm / 2.0);
             if closed && points.len() > 3 {
                 points.pop();
             }
@@ -520,6 +530,91 @@ fn line_objects(
             })
         })
         .collect()
+}
+
+/// A traced line through a mark, and how wide the mark is.
+struct Strand {
+    pts: Vec<Pt>,
+    width: f64,
+}
+
+/// Thinning breaks a drawn line wherever another meets it. Join the pieces again: two ends that
+/// meet with nothing else there always join; where three or more meet, the two that carry on
+/// most nearly straight join (if they turn by less than 45 degrees), so a line crossing another
+/// stays one line. Lines only join others of the same kind (satin or running).
+fn join_strands(mut strands: Vec<Strand>, reach: f64) -> Vec<Strand> {
+    let satin = |s: &Strand| s.width >= MIN_SATIN_MM;
+    loop {
+        // (strand, at its end?, point, outward direction)
+        let ends: Vec<(usize, bool, Pt, Pt)> = strands
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.pts.len() >= 2)
+            .flat_map(|(i, s)| [(i, false), (i, true)].map(|(i, last)| (i, last, s)))
+            .map(|(i, last, s)| {
+                let pts: Vec<Pt> = if last {
+                    s.pts.iter().rev().copied().collect()
+                } else {
+                    s.pts.clone()
+                };
+                // The direction over the last millimetre or so, pointing out of the strand.
+                let mut far = pts[pts.len() - 1];
+                let mut run = 0.0;
+                for w in pts.windows(2) {
+                    run += dist(w[0], w[1]);
+                    if run >= 1.0 {
+                        far = w[1];
+                        break;
+                    }
+                }
+                let (dx, dy) = (pts[0][0] - far[0], pts[0][1] - far[1]);
+                let len = dx.hypot(dy).max(1e-9);
+                (i, last, pts[0], [dx / len, dy / len])
+            })
+            .collect();
+        let crowd = |p: Pt| ends.iter().filter(|e| dist(e.2, p) <= reach).count();
+        let mut best: Option<(f64, usize, usize)> = None;
+        for (a, ea) in ends.iter().enumerate() {
+            for (b, eb) in ends.iter().enumerate().skip(a + 1) {
+                if ea.0 == eb.0
+                    || dist(ea.2, eb.2) > reach
+                    || satin(&strands[ea.0]) != satin(&strands[eb.0])
+                {
+                    continue;
+                }
+                // Pointing at each other: -1 when they carry straight on.
+                let facing = ea.3[0] * eb.3[0] + ea.3[1] * eb.3[1];
+                let alone = crowd(ea.2) == 2 && crowd(eb.2) == 2;
+                if !alone && facing > -std::f64::consts::FRAC_1_SQRT_2 {
+                    continue;
+                }
+                if best.is_none_or(|b| facing < b.0) {
+                    best = Some((facing, a, b));
+                }
+            }
+        }
+        let Some((_, a, b)) = best else {
+            return strands;
+        };
+        let ((i, i_last, ..), (j, j_last, ..)) = (ends[a], ends[b]);
+        let mut second = std::mem::take(&mut strands[j].pts);
+        let second_width = strands[j].width;
+        let first = &mut strands[i];
+        // `first` should end where `second` starts.
+        if !i_last {
+            first.pts.reverse();
+        }
+        if j_last {
+            second.reverse();
+        }
+        let (l1, l2) = (
+            first.pts.windows(2).map(|w| dist(w[0], w[1])).sum::<f64>(),
+            second.windows(2).map(|w| dist(w[0], w[1])).sum::<f64>(),
+        );
+        first.width = (first.width * l1 + second_width * l2) / (l1 + l2).max(1e-9);
+        first.pts.extend(second);
+        strands.remove(j);
+    }
 }
 
 /// How far `p` is from the polyline `path`.
@@ -1523,6 +1618,50 @@ mod tests {
             hi[0] - lo[0] < 13.0,
             "only the eye, not the background: {lo:?} {hi:?}"
         );
+    }
+
+    fn drawn_lines(color: impl Fn(f64, f64) -> [u8; 3]) -> Vec<Vec<Pt>> {
+        digitize_mm(400, &Options::default(), color)
+            .into_iter()
+            .filter(|o| !matches!(o.stitch, StitchSpec::Fill { .. }))
+            .map(|o| o.geometry.to_points().0)
+            .collect()
+    }
+
+    #[test]
+    fn crossing_lines_stay_whole() {
+        // A plus sign drawn in 0.6 mm black lines: two lines, not four pieces.
+        let lines = drawn_lines(|x, y| {
+            let (a, b) = ((x - 20.0).abs(), (y - 20.0).abs());
+            if (a < 0.3 && b < 15.0) || (b < 0.3 && a < 15.0) {
+                [0, 0, 0]
+            } else {
+                [255, 255, 255]
+            }
+        });
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        for l in &lines {
+            let span = dist(l[0], *l.last().unwrap());
+            assert!(span > 27.0, "each crosses the whole sign: {span}");
+        }
+    }
+
+    #[test]
+    fn a_line_turning_a_corner_stays_whole_and_a_t_keeps_its_stem() {
+        // An L, and separately a T: the L is one line, the T's bar is one and its stem another.
+        let lines = drawn_lines(|x, y| {
+            let l = (x - 5.0).abs() < 0.3 && (5.0..18.0).contains(&y)
+                || (y - 18.0).abs() < 0.3 && (5.0..18.0).contains(&x);
+            let t = (y - 5.0).abs() < 0.3 && (22.0..36.0).contains(&x)
+                || (x - 29.0).abs() < 0.3 && (5.0..18.0).contains(&y);
+            if l || t { [0, 0, 0] } else { [255, 255, 255] }
+        });
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        let bar = lines
+            .iter()
+            .find(|l| l.iter().all(|p| (p[1] + 15.0).abs() < 0.6))
+            .expect("the T's bar is one straight line");
+        assert!(dist(bar[0], *bar.last().unwrap()) > 12.0);
     }
 
     #[test]
