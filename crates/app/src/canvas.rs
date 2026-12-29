@@ -341,7 +341,10 @@ impl App {
         if response.dragged_by(PointerButton::Primary) {
             match self.drag {
                 Drag::Pan => self.view.pan_px(response.drag_delta()),
-                d @ (Drag::RefMove { .. } | Drag::RefScale { .. } | Drag::RefRotate { .. }) => {
+                d @ (Drag::RefMove { .. }
+                | Drag::RefScale { .. }
+                | Drag::RefRotate { .. }
+                | Drag::RefCrop { .. }) => {
                     if let Some(p) = response.interact_pointer_pos() {
                         let step = ui.input(|i| i.modifiers.shift).then_some(15.0);
                         let to = world_at_view(self.view, rect, p);
@@ -480,6 +483,10 @@ impl App {
             && !(self.show_rulers && ruler_hit(rect, p).is_some())
         {
             let w = world_at(self, p);
+            if self.picking_color {
+                self.pick_color_at(w);
+                return;
+            }
             // A click off the reference being adjusted ends adjusting it.
             if self.ref_adjust.is_some() && self.ref_grab(rect, p).is_none() {
                 self.ref_adjust = None;

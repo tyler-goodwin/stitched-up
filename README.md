@@ -30,7 +30,8 @@ Change something, then press Ctrl+E to export the stitches.
   stitch.
 - **Threads:** Janome colors, with the closest match in Brother's chart or one you load.
 - **Artwork:** import an SVG as editable shapes, or turn a PNG or JPEG into fills and lines.
-- **Tracing:** put a picture or an existing `.jef` behind the design as a reference.
+- **Tracing:** put a picture or an existing `.jef` behind the design as a reference, crop it by
+  its edges, and pick thread colors from it.
 - **Layout:** snapping, guides, rulers, alignment, nested groups, and undo.
 
 Projects save as `.stitched` files. Keep them: a `.jef` holds only stitches and can't be turned

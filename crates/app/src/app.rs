@@ -105,6 +105,12 @@ pub enum Drag {
         grab_dist: f64,
         start_scale: f64,
     },
+    /// Moving one edge of picture reference `idx` to crop it: `side` is 0 left, 1 top, 2 right,
+    /// 3 bottom (as in `Reference::crop`).
+    RefCrop {
+        idx: usize,
+        side: usize,
+    },
 }
 
 /// State of a drag on the rotate handle.
@@ -241,6 +247,8 @@ pub struct App {
     pub ref_cache: crate::refs::RefCache,
     /// The reference layer being moved and sized on the canvas, if any.
     pub ref_adjust: Option<usize>,
+    /// The next click on a picture reference picks its thread color.
+    pub picking_color: bool,
     /// Settings for turning a picture into stitches.
     pub digitize: stitched_up_core::digitize::Options,
     /// A picture reference to digitize at the start of the next frame.
@@ -432,6 +440,7 @@ impl App {
             assets: Default::default(),
             ref_cache: Default::default(),
             ref_adjust: None,
+            picking_color: false,
             digitize: Default::default(),
             pending_digitize: None,
             grab_offset: [0.0; 2],
@@ -1044,6 +1053,7 @@ impl App {
                 self.leave_group();
             }
             self.ref_adjust = None;
+            self.picking_color = false;
             self.pending.clear();
             self.tool = Tool::Select;
         }

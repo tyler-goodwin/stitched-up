@@ -80,9 +80,9 @@ Entries are roughly ordered by importance within each section.
   - Masks are all or nothing: areas lighter than middle gray show.
   - CSS is only tag, `.class` and `#id` selectors, compounds and comma lists.
   - Colors snap to the nearest Janome thread without reducing their number.
-- **Reference layers.** A JEF reference can't become editable objects, and there is no
-  pick-a-color eyedropper. Cropping is by percentages in the panel, not by dragging. Pictures over
-  2048 px are shrunk for display only. No test drives a real OS file drop.
+- **Reference layers.** A JEF reference can't become editable objects. Picking a color takes the
+  nearest Janome thread, and a picture can only be cropped to a rectangle. Pictures over 2048 px
+  are shrunk for display only. No test drives a real OS file drop.
 - **Other formats.** Nothing but JEF can be read, and only JEF, DST and PES are written.
 - **Giga Hoop.** Only JEF exports are split into the two positions, and the place of the cut can't be
   chosen. No alignment marks are added. The stitch player shows the design before it is split.

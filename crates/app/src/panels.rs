@@ -465,6 +465,9 @@ impl App {
 
     /// What the active drawing tool expects next, shown in the status bar.
     pub fn tool_hint(&self) -> Option<String> {
+        if self.picking_color {
+            return Some("Click the picture to pick its thread color (Esc cancels).".into());
+        }
         match self.tool {
             Tool::Select if !self.extra.is_empty() => {
                 Some("Drag to move the group, or a handle to resize it. Shift+click to add or remove objects.".into())

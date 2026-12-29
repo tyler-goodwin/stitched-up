@@ -2623,6 +2623,92 @@ fn a_reference_turns_by_its_handle_and_crops() {
     assert!(blue(h.at([11.0, -3.0])) && !blue(h.at([-11.0, -3.0])));
 }
 
+/// A 40 x 20 px picture, red on the left half and blue on the right, as a reference 40 x 20 mm
+/// centered on the origin.
+fn add_two_color_reference(h: &mut Harness) {
+    let img = image::RgbImage::from_fn(40, 20, |x, _| {
+        image::Rgb(if x < 20 { [220, 20, 20] } else { [20, 40, 210] })
+    });
+    let mut out = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+    add_picture_reference(h, &out.into_inner());
+    let r = &mut h.app.project.references[0];
+    (r.x_mm, r.y_mm, r.scale) = (0.0, 0.0, 1.0);
+}
+
+#[test]
+fn a_picture_reference_crops_by_dragging_its_edges() {
+    let mut h = Harness::new();
+    h.app.snap = false;
+    add_two_color_reference(&mut h);
+    h.app.ref_adjust = Some(0);
+    h.frame(vec![]);
+    // The left edge's handle is at its middle; pull it a quarter of the way in.
+    h.drag(h.at([-20.0, 0.0]), h.at([-10.0, 0.0]));
+    let r = &h.app.project.references[0];
+    assert!((r.crop[0] - 0.25).abs() < 0.02, "{:?}", r.crop);
+    assert_eq!(
+        (r.x_mm, r.scale),
+        (0.0, 1.0),
+        "cropping doesn't move or size it"
+    );
+    let (lo, _) = h.app.ref_box(0).unwrap();
+    assert!((lo[0] + 10.0).abs() < 0.5, "{lo:?}");
+    // The bottom edge can't pass the top: something always shows.
+    h.drag(h.at([5.0, 10.0]), h.at([5.0, -30.0]));
+    let c = h.app.project.references[0].crop;
+    assert!(c[3] > 0.9 && c[1] + c[3] <= 0.95 + 1e-9, "{c:?}");
+    h.app.undo();
+    h.frame(vec![]);
+    assert!(
+        h.app.project.references[0].crop[3] < 1e-9,
+        "one undo step per drag"
+    );
+
+    // Turned a quarter clockwise, the picture's left edge is at the top.
+    let r = &mut h.app.project.references[0];
+    (r.angle_deg, r.crop) = (90.0, [0.0; 4]);
+    h.frame(vec![]);
+    h.drag(h.at([0.0, -20.0]), h.at([0.0, -10.0]));
+    let c = h.app.project.references[0].crop;
+    assert!((c[0] - 0.25).abs() < 0.02, "{c:?}");
+}
+
+#[test]
+fn a_color_is_picked_from_a_picture_reference() {
+    let mut h = Harness::new();
+    add_two_color_reference(&mut h);
+    h.frame(vec![]);
+    let (red, blue) = (
+        jef::palette::nearest([220, 20, 20]),
+        jef::palette::nearest([20, 40, 210]),
+    );
+    // With nothing selected it sets the color for new shapes, and the mode ends.
+    h.app.picking_color = true;
+    h.frame(vec![]);
+    assert!(h.app.tool_hint().unwrap().contains("pick"));
+    h.click(h.at([10.0, 0.0]));
+    assert_eq!(h.app.color, blue);
+    assert!(!h.app.picking_color);
+    // With an object selected it recolors that, and the click doesn't change the selection.
+    make_rect(&mut h, [30.0, 30.0], [40.0, 40.0]);
+    let i = h.app.project.objects.len() - 1;
+    h.app.select_set(vec![i]);
+    h.app.picking_color = true;
+    h.frame(vec![]);
+    h.click(h.at([-10.0, 0.0]));
+    assert_eq!(h.app.project.objects[i].color.resolve().ok(), Some(red));
+    assert_eq!(h.app.selected, Some(i));
+    // A click off the picture picks nothing; Esc leaves the mode.
+    h.app.picking_color = true;
+    h.frame(vec![]);
+    h.click(h.at([0.0, -40.0]));
+    assert_eq!(h.app.project.objects[i].color.resolve().ok(), Some(red));
+    h.app.picking_color = true;
+    h.key(Key::Escape);
+    assert!(!h.app.picking_color);
+}
+
 #[test]
 fn a_giga_hoop_design_exports_as_two_numbered_files() {
     let dir = scratch("giga");

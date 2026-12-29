@@ -105,6 +105,54 @@ fn place(r: &Reference, p: [f64; 2]) -> [f64; 2] {
     [r.x_mm + x * c - y * s, r.y_mm + x * s + y * c]
 }
 
+/// Where a point on the hoop (mm) lies in the reference's own coordinates: the inverse of
+/// [`place`].
+fn unplace(r: &Reference, p: [f64; 2]) -> [f64; 2] {
+    let (s, c) = r.angle_deg.to_radians().sin_cos();
+    let (x, y) = (p[0] - r.x_mm, p[1] - r.y_mm);
+    let k = if r.scale.abs() > 1e-12 { r.scale } else { 1.0 };
+    [(x * c + y * s) / k, (-x * s + y * c) / k]
+}
+
+/// The middle of each edge of a reference's corners (top left, top right, bottom right, bottom
+/// left), in crop order: left, top, right, bottom.
+fn edge_middles(c: &[[f64; 2]; 4]) -> [[f64; 2]; 4] {
+    let mid = |a: [f64; 2], b: [f64; 2]| [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
+    [
+        mid(c[3], c[0]),
+        mid(c[0], c[1]),
+        mid(c[1], c[2]),
+        mid(c[2], c[3]),
+    ]
+}
+
+/// The average color of the opaque pixels within `r` pixels of (`x`, `y`), so a pick on an
+/// anti-aliased edge or a noisy photo isn't thrown off by one pixel. `None` if outside the
+/// picture or transparent.
+fn average_around(img: &image::RgbaImage, x: f64, y: f64, r: i64) -> Option<[u8; 3]> {
+    let (w, h) = (i64::from(img.width()), i64::from(img.height()));
+    let (cx, cy) = (x.floor() as i64, y.floor() as i64);
+    if cx < 0 || cy < 0 || cx >= w || cy >= h {
+        return None;
+    }
+    let (mut sum, mut n) = ([0u64; 3], 0u64);
+    for py in (cy - r).max(0)..=(cy + r).min(h - 1) {
+        for px in (cx - r).max(0)..=(cx + r).min(w - 1) {
+            let p = img.get_pixel(px as u32, py as u32).0;
+            if p[3] >= 128 {
+                for k in 0..3 {
+                    sum[k] += u64::from(p[k]);
+                }
+                n += 1;
+            }
+        }
+    }
+    (n > 0).then(|| sum.map(|v| (v / n) as u8))
+}
+
+/// The least of a picture that cropping leaves showing, as a fraction of each side.
+const MIN_SHOWN: f64 = 0.05;
+
 /// The crop fractions made safe: each within the picture, leaving something to show.
 fn crop_of(r: &Reference) -> [f64; 4] {
     let c = r
@@ -198,6 +246,13 @@ impl App {
         let r = &self.project.references[idx];
         let center = [(c[0][0] + c[2][0]) / 2.0, (c[0][1] + c[2][1]) / 2.0];
         let w = self.view.to_world(rect, s);
+        if r.kind == ReferenceKind::Image {
+            for (side, m) in edge_middles(&c).into_iter().enumerate() {
+                if self.view.to_screen(rect, m).distance(s) <= REF_HANDLE_PX {
+                    return Some(Drag::RefCrop { idx, side });
+                }
+            }
+        }
         for corner in c {
             if self.view.to_screen(rect, corner).distance(s) <= REF_HANDLE_PX {
                 return Some(Drag::RefScale {
@@ -269,6 +324,29 @@ impl App {
                 let deg = step.map_or(deg, |s| (deg / s).round() * s);
                 self.rotate_reference(idx, deg);
             }
+            Drag::RefCrop { idx, side } => {
+                let Some(size) = self
+                    .project
+                    .references
+                    .get(idx)
+                    .and_then(|r| self.ref_cache.images.get(&r.asset))
+                    .map(|img| img.size)
+                else {
+                    return;
+                };
+                let r = &mut self.project.references[idx];
+                let local = unplace(r, to);
+                // The pointer as a fraction across the whole picture, 0 at its left or top.
+                let f = [
+                    local[0] / size[0] as f64 + 0.5,
+                    local[1] / size[1] as f64 + 0.5,
+                ];
+                let mut crop = crop_of(r);
+                let (axis, far) = (side % 2, (side + 2) % 4);
+                let v = if side < 2 { f[axis] } else { 1.0 - f[axis] };
+                crop[side] = v.clamp(0.0, (1.0 - MIN_SHOWN - crop[far]).max(0.0));
+                r.crop = crop;
+            }
             _ => {}
         }
     }
@@ -288,6 +366,74 @@ impl App {
         }
         for c in c {
             painter.rect_filled(Rect::from_center_size(c, egui::vec2(9.0, 9.0)), 1.0, accent);
+        }
+        let picture = self
+            .ref_adjust
+            .and_then(|i| self.project.references.get(i))
+            .is_some_and(|r| r.kind == ReferenceKind::Image);
+        if picture {
+            // Crop handles: a short bar along the middle of each edge.
+            for (k, m) in edge_middles(&c.map(|p| [f64::from(p.x), f64::from(p.y)]))
+                .into_iter()
+                .enumerate()
+            {
+                let (a, b) = [(c[3], c[0]), (c[0], c[1]), (c[1], c[2]), (c[2], c[3])][k];
+                let along = (b - a).normalized() * 7.0;
+                let m = pos2(m[0] as f32, m[1] as f32);
+                painter.line_segment([m - along, m + along], Stroke::new(4.0, accent));
+            }
+        }
+    }
+
+    /// Pick the thread color of the picture under `w` (mm): for the selected objects, or for new
+    /// shapes when nothing is selected.
+    pub fn pick_color_at(&mut self, w: [f64; 2]) {
+        self.picking_color = false;
+        let hit = (0..self.project.references.len()).rev().find(|&i| {
+            let r = &self.project.references[i];
+            r.visible
+                && r.kind == ReferenceKind::Image
+                && self
+                    .ref_corners(i)
+                    .is_some_and(|c| crate::edit::point_in_polygon(w, &c))
+        });
+        let Some(i) = hit else {
+            self.say("Click on a picture to pick its color", true);
+            return;
+        };
+        let r = &self.project.references[i];
+        let Some(img) = self
+            .assets
+            .get(&r.asset)
+            .and_then(|b| image::load_from_memory(b).ok())
+            .map(|img| img.to_rgba8())
+        else {
+            self.say("The picture's file is missing or unreadable", true);
+            return;
+        };
+        let local = unplace(r, w);
+        let (pw, ph) = (img.width() as f64, img.height() as f64);
+        let (cx, cy) = (local[0] + pw / 2.0, local[1] + ph / 2.0);
+        let Some(rgb) = average_around(&img, cx, cy, 2) else {
+            self.say("That part of the picture is transparent", true);
+            return;
+        };
+        let index = jef::palette::nearest(rgb);
+        let name = jef::palette::color(index)
+            .map_or(String::new(), |c| format!("{} ({})", c.name, c.code));
+        let targets = self.all_selected();
+        if targets.is_empty() {
+            self.color = index;
+            self.say(format!("New shapes will use {name}"), false);
+        } else {
+            for &t in &targets {
+                self.project.objects[t].color =
+                    stitched_up_core::model::ColorSpec::Jef { jef: index };
+            }
+            self.say(
+                format!("Recolored {} objects to {name}", targets.len()),
+                false,
+            );
         }
     }
 
@@ -610,7 +756,7 @@ impl App {
                                                 .add(
                                                     egui::DragValue::new(&mut pct)
                                                         .speed(0.5)
-                                                        .range(0.0..=90.0)
+                                                        .range(0.0..=(1.0 - MIN_SHOWN) * 100.0)
                                                         .suffix("%"),
                                                 )
                                                 .changed()
@@ -653,6 +799,14 @@ impl App {
                             }
                         });
                         if r.kind == ReferenceKind::Image && present {
+                            let on = self.picking_color;
+                            if ui
+                                .selectable_label(on, "Pick color")
+                                .on_hover_text("Click the picture to use its color for the selected objects, or for new shapes")
+                                .clicked()
+                            {
+                                self.picking_color = !on;
+                            }
                             ui.horizontal(|ui| {
                                 if ui
                                     .button("Digitize")
