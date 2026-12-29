@@ -1482,7 +1482,7 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "jef"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "thiserror 2.0.21",
 ]
@@ -2936,7 +2936,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "stitched-up-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "eframe",
  "image",
@@ -2950,7 +2950,7 @@ dependencies = [
 
 [[package]]
 name = "stitched-up-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2961,7 +2961,7 @@ dependencies = [
 
 [[package]]
 name = "stitched-up-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "i_overlay",
  "jef",
