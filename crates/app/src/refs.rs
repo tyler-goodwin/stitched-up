@@ -63,9 +63,7 @@ fn decode_jef(bytes: &[u8]) -> Option<JefRef> {
     let jef = jef::read(bytes).ok()?;
     let paths = stitched_up_core::preview::paths(&jef.design)
         .into_iter()
-        .map(|p| {
-            crate::compiler::draw_path(&jef.design, p)
-        })
+        .map(|p| crate::compiler::draw_path(&jef.design, p))
         .collect::<Vec<DrawPath>>();
     let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
     for p in &paths {
@@ -155,9 +153,13 @@ const MIN_SHOWN: f64 = 0.05;
 
 /// The crop fractions made safe: each within the picture, leaving something to show.
 fn crop_of(r: &Reference) -> [f64; 4] {
-    let c = r
-        .crop
-        .map(|v| if v.is_finite() { v.clamp(0.0, 0.95) } else { 0.0 });
+    let c = r.crop.map(|v| {
+        if v.is_finite() {
+            v.clamp(0.0, 0.95)
+        } else {
+            0.0
+        }
+    });
     let fit = |a: f64, b: f64| if a + b > 0.95 { 0.95 / (a + b) } else { 1.0 };
     let (kx, ky) = (fit(c[0], c[2]), fit(c[1], c[3]));
     [c[0] * kx, c[1] * ky, c[2] * kx, c[3] * ky]
@@ -198,12 +200,15 @@ impl App {
     #[cfg(test)]
     pub fn ref_box(&self, i: usize) -> Option<([f64; 2], [f64; 2])> {
         let c = self.ref_corners(i)?;
-        Some(c.iter().fold(([f64::MAX; 2], [f64::MIN; 2]), |(lo, hi), p| {
-            (
-                [lo[0].min(p[0]), lo[1].min(p[1])],
-                [hi[0].max(p[0]), hi[1].max(p[1])],
-            )
-        }))
+        Some(
+            c.iter()
+                .fold(([f64::MAX; 2], [f64::MIN; 2]), |(lo, hi), p| {
+                    (
+                        [lo[0].min(p[0]), lo[1].min(p[1])],
+                        [hi[0].max(p[0]), hi[1].max(p[1])],
+                    )
+                }),
+        )
     }
 
     /// Change reference `i` with `f`, then shift it so its middle stays where it was.
@@ -444,7 +449,10 @@ impl App {
             FileKind::Jef => ReferenceKind::Jef,
             FileKind::Image => ReferenceKind::Image,
             _ => {
-                self.say(format!("{} can't be used as a reference", path.display()), true);
+                self.say(
+                    format!("{} can't be used as a reference", path.display()),
+                    true,
+                );
                 return;
             }
         };
@@ -458,21 +466,30 @@ impl App {
         let scale = match kind {
             ReferenceKind::Jef => {
                 if decode_jef(&bytes).is_none() {
-                    self.say(format!("{} is not a readable JEF file", path.display()), true);
+                    self.say(
+                        format!("{} is not a readable JEF file", path.display()),
+                        true,
+                    );
                     return;
                 }
                 1.0
             }
             ReferenceKind::Image => {
                 let Some((_, size)) = decode_image(&bytes) else {
-                    self.say(format!("{} is not a readable picture", path.display()), true);
+                    self.say(
+                        format!("{} is not a readable picture", path.display()),
+                        true,
+                    );
                     return;
                 };
                 let (hw, hh) = self.project.hoop_size();
                 (0.8 * hw / size[0] as f64).min(0.8 * hh / size[1] as f64)
             }
         };
-        let ext = path.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
+        let ext = path
+            .extension()
+            .map(|e| e.to_string_lossy().into_owned())
+            .unwrap_or_default();
         let asset = stitched_up_core::store::asset_name(&bytes, &ext);
         self.assets.insert(asset.clone(), bytes);
         self.project.references.push(Reference {
@@ -574,12 +591,16 @@ impl App {
                     let place = |p: Pos2| place(r, [f64::from(p.x), f64::from(p.y)]);
                     for path in &jef.paths {
                         let (lo, hi) = (place(path.lo), place(path.hi));
-                        let off = hi[0] < vlo[0] || lo[0] > vhi[0] || hi[1] < vlo[1] || lo[1] > vhi[1];
+                        let off =
+                            hi[0] < vlo[0] || lo[0] > vhi[0] || hi[1] < vlo[1] || lo[1] > vhi[1];
                         if off && r.angle_deg == 0.0 {
                             continue;
                         }
-                        let pts: Vec<Pos2> =
-                            path.pts.iter().map(|&p| v.to_screen(rect, place(p))).collect();
+                        let pts: Vec<Pos2> = path
+                            .pts
+                            .iter()
+                            .map(|&p| v.to_screen(rect, place(p)))
+                            .collect();
                         let c = path.color;
                         painter.add(egui::Shape::line(
                             pts,

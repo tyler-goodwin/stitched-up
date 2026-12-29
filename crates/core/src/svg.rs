@@ -584,11 +584,19 @@ impl Style {
     /// The thread color of the fill, if there is one to sew. Thread can't be see-through, so a
     /// faint color becomes a paler one.
     fn fill_color(&self, backdrop: u8) -> Option<String> {
-        faded(self.fill.as_ref()?, self.fill_alpha * self.opacity, backdrop)
+        faded(
+            self.fill.as_ref()?,
+            self.fill_alpha * self.opacity,
+            backdrop,
+        )
     }
 
     fn stroke_color(&self, backdrop: u8) -> Option<String> {
-        faded(self.stroke.as_ref()?, self.stroke_alpha * self.opacity, backdrop)
+        faded(
+            self.stroke.as_ref()?,
+            self.stroke_alpha * self.opacity,
+            backdrop,
+        )
     }
 }
 
@@ -597,9 +605,8 @@ fn faded(color: &str, alpha: f64, backdrop: u8) -> Option<String> {
     if alpha < MIN_ALPHA {
         return None;
     }
-    let mix = channels(color).map(|v| {
-        (f64::from(v) * alpha + f64::from(backdrop) * (1.0 - alpha)).round() as u8
-    });
+    let mix = channels(color)
+        .map(|v| (f64::from(v) * alpha + f64::from(backdrop) * (1.0 - alpha)).round() as u8);
     Some(hex(mix))
 }
 
@@ -672,7 +679,11 @@ impl Selector {
     fn parse(s: &str) -> Option<Selector> {
         let s = s.trim();
         if s.is_empty() || s.contains(|c: char| c.is_whitespace() || ">+~:[()*".contains(c)) {
-            return if s == "*" { Some(Selector::default()) } else { None };
+            return if s == "*" {
+                Some(Selector::default())
+            } else {
+                None
+            };
         }
         let mut sel = Selector::default();
         let mut cur = String::new();
@@ -702,7 +713,10 @@ impl Selector {
 
     fn matches(&self, n: &Node) -> bool {
         self.tag.as_deref().is_none_or(|t| n.tag_name().name() == t)
-            && self.id.as_deref().is_none_or(|i| n.attribute("id") == Some(i))
+            && self
+                .id
+                .as_deref()
+                .is_none_or(|i| n.attribute("id") == Some(i))
             && self.classes.iter().all(|c| {
                 n.attribute("class")
                     .is_some_and(|v| v.split_whitespace().any(|x| x == c))
@@ -783,7 +797,12 @@ fn parse_css(text: &str) -> (Vec<Rule>, usize) {
         let decls: Vec<(String, String)> = body
             .split(';')
             .filter_map(|d| d.split_once(':'))
-            .map(|(k, v)| (k.trim().to_string(), v.replace("!important", "").trim().to_string()))
+            .map(|(k, v)| {
+                (
+                    k.trim().to_string(),
+                    v.replace("!important", "").trim().to_string(),
+                )
+            })
             .filter(|(k, _)| !k.is_empty())
             .collect();
         for sel in selectors.split(',') {
@@ -997,7 +1016,11 @@ enum Purpose {
 impl Ctx<'_, '_> {
     /// The gray that faint colors fade to: white fabric, or a mask's black.
     fn backdrop(&self) -> u8 {
-        if self.purpose == Purpose::Mask { 0 } else { 255 }
+        if self.purpose == Purpose::Mask {
+            0
+        } else {
+            255
+        }
     }
 }
 
@@ -1212,7 +1235,10 @@ fn walk(cx: &mut Ctx, node: Node, parent_ctm: &Affine, parent_style: &Style, dep
             style.opacity *= ratio(&v);
         }
     }
-    if let Some(v) = cx.prop(&node, "font-size").and_then(|v| parse_length_user(&v)) {
+    if let Some(v) = cx
+        .prop(&node, "font-size")
+        .and_then(|v| parse_length_user(&v))
+    {
         style.font_size = v;
     }
     if let Some(v) = cx.prop(&node, "font-weight") {
@@ -1684,7 +1710,12 @@ fn gradient_fill(
     let backdrop = cx.backdrop();
     let stops: Vec<(f64, [u8; 3])> = gradient_stops(cx, id)
         .into_iter()
-        .map(|(at, c)| (at, faded(&hex(c), alpha, backdrop).map_or(c, |c| channels(&c))))
+        .map(|(at, c)| {
+            (
+                at,
+                faded(&hex(c), alpha, backdrop).map_or(c, |c| channels(&c)),
+            )
+        })
         .collect();
     let Some((&(_, first), &(_, last))) = stops.first().zip(stops.last()) else {
         return Vec::new();
@@ -1713,7 +1744,10 @@ fn gradient_fill(
     let mut out = Vec::new();
     let piece = |clip: &[Vec<Pt>]| knockout::combine(rings, clip, Combine::Both);
 
-    if chain.first().is_some_and(|g| g.has_tag_name("radialGradient")) {
+    if chain
+        .first()
+        .is_some_and(|g| g.has_tag_name("radialGradient"))
+    {
         let (cx0, cy0, r) = (number("cx", 0.5), number("cy", 0.5), number("r", 0.5));
         let oval = |t: f64| -> Vec<Pt> {
             (0..72)
@@ -1749,7 +1783,13 @@ fn gradient_fill(
         for (k, &(to, c)) in plan.iter().enumerate() {
             let mut clip = Vec::new();
             if k == outermost {
-                clip.push(quad(mid, [0.0, 1.0], -2.0 * reach, 2.0 * reach, 2.0 * reach));
+                clip.push(quad(
+                    mid,
+                    [0.0, 1.0],
+                    -2.0 * reach,
+                    2.0 * reach,
+                    2.0 * reach,
+                ));
             } else {
                 clip.push(oval(to));
             }
@@ -1865,7 +1905,8 @@ fn parse_dashes(v: &str) -> Vec<f64> {
         return Vec::new();
     }
     let mut d: Vec<f64> = Numbers::new(&v.replace("px", "")).collect();
-    if d.is_empty() || d.iter().any(|x| !x.is_finite() || *x < 0.0) || d.iter().sum::<f64>() <= 0.0 {
+    if d.is_empty() || d.iter().any(|x| !x.is_finite() || *x < 0.0) || d.iter().sum::<f64>() <= 0.0
+    {
         return Vec::new();
     }
     if d.len() % 2 == 1 {
@@ -1904,7 +1945,10 @@ fn dashed(pts: &[Pt], closed: bool, dash: &[f64], offset: f64) -> Vec<(Vec<Pt>, 
         while len - at > left {
             at += left;
             let t = at / len;
-            let p = [w[0][0] + (w[1][0] - w[0][0]) * t, w[0][1] + (w[1][1] - w[0][1]) * t];
+            let p = [
+                w[0][0] + (w[1][0] - w[0][0]) * t,
+                w[0][1] + (w[1][1] - w[0][1]) * t,
+            ];
             if on {
                 current.push(p);
                 out.push((std::mem::take(&mut current), false));
@@ -2041,7 +2085,12 @@ fn shape(cx: &mut Ctx, node: Node, tag: &str, ctm: &Affine, style: &Style) {
 
     // Axis-aligned rectangles and circles stay as editable rects/ellipses.
     let fill = style.fill_color(cx.backdrop());
-    if fill.is_some() && style.gradient.is_none() && ctm.is_axis_aligned() && ctm.0[0] > 0.0 && ctm.0[3] > 0.0 {
+    if fill.is_some()
+        && style.gradient.is_none()
+        && ctm.is_axis_aligned()
+        && ctm.0[0] > 0.0
+        && ctm.0[3] > 0.0
+    {
         let simple = match tag {
             "rect" if node.attribute("rx").is_none() && node.attribute("ry").is_none() => {
                 let (x, y, w, h) = (
@@ -2118,7 +2167,9 @@ fn shape(cx: &mut Ctx, node: Node, tag: &str, ctm: &Affine, style: &Style) {
             };
             let (a, b) = (sizes(&rings), sizes(&merged));
             as_drawn = a.len() == b.len()
-                && a.iter().zip(&b).all(|(a, b)| (a - b).abs() < 0.01 * a + 0.01);
+                && a.iter()
+                    .zip(&b)
+                    .all(|(a, b)| (a - b).abs() < 0.01 * a + 0.01);
             rings = merged;
         }
         let gradient = style
@@ -2227,12 +2278,12 @@ fn stroke_stitch(width_mm: f64) -> StitchSpec {
         }
     } else {
         StitchSpec::Running {
-        length_mm: 2.5,
-        centerline: false,
-        style: Default::default(),
-        motif: Default::default(),
-        motif_mm: 5.0,
-    }
+            length_mm: 2.5,
+            centerline: false,
+            style: Default::default(),
+            motif: Default::default(),
+            motif_mm: 5.0,
+        }
     }
 }
 
@@ -2303,9 +2354,10 @@ fn map_points(g: &mut Geometry, f: impl Fn(Pt) -> Pt + Copy) {
         Geometry::Polyline { points, .. } => points.iter_mut().for_each(|p| *p = f(*p)),
         Geometry::Compound { rings } => rings.iter_mut().flatten().for_each(|p| *p = f(*p)),
         Geometry::Curve { .. } => g.map_curve_points(f),
-        Geometry::Rails { left, right } => {
-            left.iter_mut().chain(right.iter_mut()).for_each(|p| *p = f(*p))
-        }
+        Geometry::Rails { left, right } => left
+            .iter_mut()
+            .chain(right.iter_mut())
+            .for_each(|p| *p = f(*p)),
         Geometry::Rect {
             x,
             y,
@@ -2836,7 +2888,11 @@ mod tests {
         );
         let r = import_ok(&svg);
         assert_eq!(color_of(&r, 0), "#000000");
-        assert!(r.warnings.iter().any(|w| w.contains("CSS rule")), "{:?}", r.warnings);
+        assert!(
+            r.warnings.iter().any(|w| w.contains("CSS rule")),
+            "{:?}",
+            r.warnings
+        );
     }
 
     #[test]
@@ -2874,7 +2930,10 @@ mod tests {
         let sheet = import_ok(&format!(
             r##"{HEAD}<style>.eo {{ fill-rule: evenodd }}</style><path class="eo" d="{path}"/></svg>"##
         ));
-        assert!(matches!(sheet.objects[0].geometry, Geometry::Compound { .. }));
+        assert!(matches!(
+            sheet.objects[0].geometry,
+            Geometry::Compound { .. }
+        ));
     }
 
     #[test]
@@ -2898,7 +2957,10 @@ mod tests {
         let Geometry::Polyline { points, .. } = &r.objects[0].geometry else {
             panic!()
         };
-        assert!((dist(points[0], points[1]) - 2.0).abs() < 1e-6, "{points:?}");
+        assert!(
+            (dist(points[0], points[1]) - 2.0).abs() < 1e-6,
+            "{points:?}"
+        );
         // none and zero patterns stay solid; an odd list repeats.
         assert!(parse_dashes("none").is_empty() && parse_dashes("0 0").is_empty());
         assert_eq!(parse_dashes("3 1 2"), vec![3.0, 1.0, 2.0, 3.0, 1.0, 2.0]);
@@ -2945,7 +3007,10 @@ mod tests {
             .collect();
         assert_eq!(texts.len(), 2, "{texts:?}");
         let (t, x, y, h, align, font) = texts[0];
-        assert_eq!((t, align, font), ("Hi there", Align::Center, Font::SansBold));
+        assert_eq!(
+            (t, align, font),
+            ("Hi there", Align::Center, Font::SansBold)
+        );
         assert!(near(x, 0.0, 1e-6) && near(y, -10.0, 1e-6), "{x} {y}");
         assert!(near(h, 14.4, 0.01), "{h}");
         let (t, x, y, h, ..) = texts[1];
@@ -3040,7 +3105,12 @@ mod tests {
             .objects
             .iter()
             .map(|o| {
-                let mut a: Vec<f64> = o.geometry.rings().iter().map(|r| area(&r.0).abs()).collect();
+                let mut a: Vec<f64> = o
+                    .geometry
+                    .rings()
+                    .iter()
+                    .map(|r| area(&r.0).abs())
+                    .collect();
                 a.sort_by(f64::total_cmp);
                 a.pop().unwrap() - a.iter().sum::<f64>()
             })

@@ -207,7 +207,11 @@ fn font_data(spec: &TextSpec) -> FontData {
 fn kerning(face: &Face, left: GlyphId, right: GlyphId) -> f64 {
     let mut total = 0.0;
     if let Some(kern) = face.tables().kern {
-        for sub in kern.subtables.into_iter().filter(|s| s.horizontal && !s.variable) {
+        for sub in kern
+            .subtables
+            .into_iter()
+            .filter(|s| s.horizontal && !s.variable)
+        {
             total += sub.glyphs_kerning(left, right).map_or(0.0, f64::from);
         }
     }
@@ -443,7 +447,11 @@ fn lay_out(spec: &TextSpec) -> Vec<Vec<Pt>> {
                     (true, Some(a), Some(b)) => kerning(&face, a, b),
                     _ => 0.0,
                 };
-                (id, (adv + kern) * scale + spec.letter_spacing_mm, adv * scale)
+                (
+                    id,
+                    (adv + kern) * scale + spec.letter_spacing_mm,
+                    adv * scale,
+                )
             })
             .collect();
         let width: f64 = glyphs.iter().map(|g| g.1).sum::<f64>() - spec.letter_spacing_mm;
@@ -700,12 +708,18 @@ mod tests {
         s.path = &line;
         let straight = layout(&s);
         let (lo, hi) = bbox(&straight);
-        assert!(lo[1] > -11.0 && hi[1] < 1.0, "glyphs stand on a straight path: {lo:?} {hi:?}");
+        assert!(
+            lo[1] > -11.0 && hi[1] < 1.0,
+            "glyphs stand on a straight path: {lo:?} {hi:?}"
+        );
         // A path going straight down turns the text a quarter turn clockwise.
         let down = [[0.0, 0.0], [0.0, 100.0]];
         s.path = &down;
         let (lo, hi) = bbox(&layout(&s));
-        assert!(hi[1] - lo[1] > 20.0 && hi[0] - lo[0] < 12.0, "{lo:?} {hi:?}");
+        assert!(
+            hi[1] - lo[1] > 20.0 && hi[0] - lo[0] < 12.0,
+            "{lo:?} {hi:?}"
+        );
         // On a corner path the letters at either end point different ways.
         let bend = [[0.0, 0.0], [20.0, 0.0], [20.0, 40.0]];
         let mut s = spec("HHHHH");
@@ -719,7 +733,10 @@ mod tests {
         };
         let (fw, fh) = spread(first);
         let (lw, lh) = spread(last);
-        assert!(fh > fw * 0.9 && lw > lh * 0.9, "first upright {fw}x{fh}, last turned {lw}x{lh}");
+        assert!(
+            fh > fw * 0.9 && lw > lh * 0.9,
+            "first upright {fw}x{fh}, last turned {lw}x{lh}"
+        );
         // Center alignment puts the middle of the text at the middle of the path.
         let mut s = spec("HHH");
         s.path = &line;
@@ -734,7 +751,10 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let good = dir.join("copy.ttf");
         std::fs::copy(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/assets/fonts/DejaVuSerif-Bold.ttf"),
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/assets/fonts/DejaVuSerif-Bold.ttf"
+            ),
             &good,
         )
         .unwrap();

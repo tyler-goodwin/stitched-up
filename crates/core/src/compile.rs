@@ -265,8 +265,7 @@ pub(crate) fn assemble(blocks: &[Block], settings: &Settings) -> Design {
 
             let d = ((start.0 - at.0) as f64).hypot((start.1 - at.1) as f64);
             // A short gap within one thread can be sewn across.
-            let bridged =
-                start != at && d <= join && matches!(ops.last(), Some(Op::Stitch { .. }));
+            let bridged = start != at && d <= join && matches!(ops.last(), Some(Op::Stitch { .. }));
             if bridged {
                 ops.push(Op::Stitch {
                     x: start.0,
@@ -408,7 +407,12 @@ pub fn compile(project: &Project) -> Result<Compiled, Error> {
             min_x as f64 / UNITS, max_x as f64 / UNITS, min_y as f64 / UNITS, max_y as f64 / UNITS, project.hoop_label()
         ));
     }
-    for (i, obj) in project.objects.iter().enumerate().filter(|(_, o)| !o.hidden) {
+    for (i, obj) in project
+        .objects
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| !o.hidden)
+    {
         if let Geometry::Text { height_mm, .. } = &obj.geometry {
             let (filled, satin) = (
                 matches!(obj.stitch, StitchSpec::Fill { .. }),
@@ -431,7 +435,12 @@ pub fn compile(project: &Project) -> Result<Compiled, Error> {
             }
         }
     }
-    for (i, obj) in project.objects.iter().enumerate().filter(|(_, o)| !o.hidden) {
+    for (i, obj) in project
+        .objects
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| !o.hidden)
+    {
         let spacing = match obj.stitch {
             // A fill that fades out is judged by its dense end.
             StitchSpec::Fill {
@@ -439,11 +448,12 @@ pub fn compile(project: &Project) -> Result<Compiled, Error> {
                 density_end_mm,
                 ..
             } => Some(density_mm.min(density_end_mm.unwrap_or(density_mm))),
-            StitchSpec::Satin { density_mm, .. }
-            | StitchSpec::Applique { density_mm, .. } => Some(density_mm),
-            StitchSpec::Running { .. }
-            | StitchSpec::Cross { .. }
-            | StitchSpec::Sequins { .. } => None,
+            StitchSpec::Satin { density_mm, .. } | StitchSpec::Applique { density_mm, .. } => {
+                Some(density_mm)
+            }
+            StitchSpec::Running { .. } | StitchSpec::Cross { .. } | StitchSpec::Sequins { .. } => {
+                None
+            }
         };
         if let Some(d) = spacing {
             if d < MIN_DENSITY_MM {
@@ -1151,9 +1161,15 @@ mod tests {
                 .filter(|p| (p[0].abs().max(p[1].abs()) - 10.0).abs() < 1.0)
                 .count()
         };
-        let (off, on) = (in_band(&stacked(false, &satin, "")), in_band(&stacked(true, &satin, "")));
+        let (off, on) = (
+            in_band(&stacked(false, &satin, "")),
+            in_band(&stacked(true, &satin, "")),
+        );
         // A few are left where the needle travels across to the part inside the outline.
-        assert!(on * 10 < off, "a satin outline does cover: {on} of {off} left");
+        assert!(
+            on * 10 < off,
+            "a satin outline does cover: {on} of {off} left"
+        );
         // Order matters: a small fill *under* a big one is cut, but a big fill under a small one
         // only loses what the small one covers (checked above); a lone fill is never cut.
         let lone = compile(&Project::from_json(r##"{"settings":{"knockout":true},"objects":[
@@ -1714,7 +1730,11 @@ mod tests {
         )
         .unwrap();
         let c = compile(&cross).unwrap();
-        assert!(c.stats.stitches > 200 && c.warnings.is_empty(), "{:?}", c.warnings);
+        assert!(
+            c.stats.stitches > 200 && c.warnings.is_empty(),
+            "{:?}",
+            c.warnings
+        );
     }
 
     #[test]
@@ -1763,10 +1783,7 @@ mod tests {
             "{:?}",
             c.warnings
         );
-        assert!(matches!(
-            compile(&project([true, true])),
-            Err(Error::Empty)
-        ));
+        assert!(matches!(compile(&project([true, true])), Err(Error::Empty)));
         // The flag is only written when set.
         assert!(
             !project([false, false])
@@ -1781,8 +1798,7 @@ mod tests {
         use crate::model::HoopSpec;
         for hoop in HoopSpec::ALL {
             let (w, h) = jef::Hoop::from(hoop).size_mm();
-            let p =
-                Project::from_json(&format!(r#"{{"hoop":"{w}x{h}","objects":[]}}"#)).unwrap();
+            let p = Project::from_json(&format!(r#"{{"hoop":"{w}x{h}","objects":[]}}"#)).unwrap();
             assert_eq!(p.hoop, hoop);
         }
     }

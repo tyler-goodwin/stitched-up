@@ -236,7 +236,11 @@ fn fill_seam(project: &Project) -> f64 {
                     .map(|(a, b)| a[1] + (b[1] - a[1]) * (x - a[0]) / (b[0] - a[0]))
                     .collect();
                 ys.sort_by(f64::total_cmp);
-                ys.as_chunks::<2>().0.iter().map(|y| y[1] - y[0]).sum::<f64>()
+                ys.as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|y| y[1] - y[0])
+                    .sum::<f64>()
             })
             .sum()
     };
@@ -250,7 +254,12 @@ fn fill_seam(project: &Project) -> f64 {
     // A little is added for distance from the middle, so near ties stay central.
     (-20..=20)
         .map(f64::from)
-        .map(|x| (x, height_at(x + 0.013) + 0.05 * x.abs() + 1000.0 * caught(x)))
+        .map(|x| {
+            (
+                x,
+                height_at(x + 0.013) + 0.05 * x.abs() + 1000.0 * caught(x),
+            )
+        })
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map_or(0.0, |b| b.0)
 }
@@ -275,8 +284,16 @@ fn cut_fills(project: &Project, seam: f64) -> Project {
             };
             if too_wide(b) {
                 let far = 1.0e4;
-                right.extend(knockout::clip_box(&part, [seam - PAST_MM, -far], [far, far]));
-                left.extend(knockout::clip_box(&part, [-far, -far], [seam + PAST_MM, far]));
+                right.extend(knockout::clip_box(
+                    &part,
+                    [seam - PAST_MM, -far],
+                    [far, far],
+                ));
+                left.extend(knockout::clip_box(
+                    &part,
+                    [-far, -far],
+                    [seam + PAST_MM, far],
+                ));
             } else if b.0[0] >= seam {
                 right.extend(part);
             } else if b.1[0] <= SHARED_MM {

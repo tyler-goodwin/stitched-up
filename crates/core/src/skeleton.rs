@@ -434,10 +434,7 @@ impl Router {
             cells.push(from[cells[cells.len() - 1]]);
         }
         cells.reverse();
-        let pts: Vec<Pt> = cells
-            .iter()
-            .map(|&c| g.center(c % g.w, c / g.w))
-            .collect();
+        let pts: Vec<Pt> = cells.iter().map(|&c| g.center(c % g.w, c / g.w)).collect();
         let len: f64 = pts
             .windows(2)
             .map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))
@@ -577,7 +574,10 @@ fn corners(center: &[Pt], step: f64) -> Vec<usize> {
     }
     let turn = |i: usize| {
         let (a, b, c) = (center[i - m], center[i], center[i + m]);
-        let (u, v) = (unit([b[0] - a[0], b[1] - a[1]]), unit([c[0] - b[0], c[1] - b[1]]));
+        let (u, v) = (
+            unit([b[0] - a[0], b[1] - a[1]]),
+            unit([c[0] - b[0], c[1] - b[1]]),
+        );
         (u[0] * v[0] + u[1] * v[1]).clamp(-1.0, 1.0).acos()
     };
     let lo = m.max(min_piece);
@@ -587,8 +587,13 @@ fn corners(center: &[Pt], step: f64) -> Vec<usize> {
     while i <= hi {
         if turn(i) > CORNER_TURN {
             // The sharpest point of this bend.
-            let end = (i..=hi).take_while(|&j| turn(j) > CORNER_TURN).last().unwrap_or(i);
-            let best = (i..=end).max_by(|&a, &b| turn(a).total_cmp(&turn(b))).unwrap();
+            let end = (i..=hi)
+                .take_while(|&j| turn(j) > CORNER_TURN)
+                .last()
+                .unwrap_or(i);
+            let best = (i..=end)
+                .max_by(|&a, &b| turn(a).total_cmp(&turn(b)))
+                .unwrap();
             if cuts.last().is_none_or(|&c| best >= c + min_piece) {
                 cuts.push(best);
             }
@@ -618,10 +623,7 @@ fn stroke(
         let (up, down) = (reach(grid, p, [0.0, -1.0]), reach(grid, p, [0.0, 1.0]));
         return Some(SatinStroke {
             center: vec![p],
-            zigzag: vec![
-                [p[0], p[1] - up - over],
-                [p[0], p[1] + down + over],
-            ],
+            zigzag: vec![[p[0], p[1] - up - over], [p[0], p[1] + down + over]],
         });
     }
     // Smoothed tangent: the chord over a window around each sample.
@@ -715,7 +717,11 @@ fn stroke(
     // The padding moved the ends: hold the direction over the same stretch of the old ones.
     let (lo, hi) = (
         if joined[0] { held + head } else { 0 },
-        if joined[1] { n_pts - 1 - (held + tail).min(n_pts - 1) } else { n_pts - 1 },
+        if joined[1] {
+            n_pts - 1 - (held + tail).min(n_pts - 1)
+        } else {
+            n_pts - 1
+        },
     );
     for (i, &p) in center.iter().enumerate() {
         let t = {
@@ -755,7 +761,12 @@ fn stroke(
         .filter(|(_, k)| **k)
         .map(|(p, _)| *p)
         .collect();
-    let zig: Vec<Pt> = zig.iter().zip(&keep).filter(|(_, k)| **k).map(|(z, _)| *z).collect();
+    let zig: Vec<Pt> = zig
+        .iter()
+        .zip(&keep)
+        .filter(|(_, k)| **k)
+        .map(|(z, _)| *z)
+        .collect();
     if zig.is_empty() {
         return None;
     }
@@ -913,11 +924,20 @@ mod tests {
             "stitch":{"type":"satin"},"color":"#000000"}]}"##,
         )
         .unwrap();
-        let w: Vec<Vec<Pt>> = p.objects[0].geometry.rings().into_iter().map(|(r, _)| r).collect();
+        let w: Vec<Vec<Pt>> = p.objects[0]
+            .geometry
+            .rings()
+            .into_iter()
+            .map(|(r, _)| r)
+            .collect();
         let strokes = satin_strokes(&w, 0.4, 0.0);
         let all: Vec<Pt> = strokes.iter().flat_map(|s| s.zigzag.clone()).collect();
         assert_eq!(crate::crowd::crowded_spots(&all, 0.3, 5), 0);
-        assert!(strokes.len() >= 4, "each arm is its own column: {}", strokes.len());
+        assert!(
+            strokes.len() >= 4,
+            "each arm is its own column: {}",
+            strokes.len()
+        );
         assert_within(&w, &strokes, 0.4);
     }
 

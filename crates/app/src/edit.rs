@@ -1,9 +1,9 @@
 //! Editing helpers that don't depend on the UI: hit testing and object creation.
 
-use stitched_up_core::{Combine, combine_areas};
 use stitched_up_core::model::{
     ColorSpec, CurvePath, Geometry, Guide, GuideAxis, Node, Object, Project, StitchSpec,
 };
+use stitched_up_core::{Combine, combine_areas};
 
 /// Even-odd point-in-polygon test.
 pub fn point_in_polygon(p: [f64; 2], poly: &[[f64; 2]]) -> bool {
@@ -84,8 +84,7 @@ pub fn expand_groups(project: &Project, indices: &[usize], entered: Option<u32>)
         .collect();
     (0..project.objects.len())
         .filter(|i| {
-            indices.contains(i)
-                || group_chain(project, *i).iter().any(|g| units.contains(g))
+            indices.contains(i) || group_chain(project, *i).iter().any(|g| units.contains(g))
         })
         .collect()
 }
@@ -118,7 +117,9 @@ pub fn ungroup(project: &mut Project, indices: &[usize], entered: Option<u32>) {
         for o in project.objects.iter_mut().filter(|o| o.group == Some(g)) {
             o.group = outer;
         }
-        project.group_parents.retain(|_, p| *p != g || outer.is_some());
+        project
+            .group_parents
+            .retain(|_, p| *p != g || outer.is_some());
         if let Some(outer) = outer {
             for p in project.group_parents.values_mut().filter(|p| **p == g) {
                 *p = outer;
@@ -266,7 +267,11 @@ fn spacing_offset(
     let mut gaps = Vec::new();
     for (i, a) in others.iter().enumerate() {
         for b in &others[i + 1..] {
-            let (first, second) = if a.0[axis] <= b.0[axis] { (a, b) } else { (b, a) };
+            let (first, second) = if a.0[axis] <= b.0[axis] {
+                (a, b)
+            } else {
+                (b, a)
+            };
             let gap = second.0[axis] - first.1[axis];
             if gap > 0.1 && first.0[cross] < second.1[cross] && first.1[cross] > second.0[cross] {
                 gaps.push(gap);
@@ -927,7 +932,10 @@ pub enum Handle {
     Out(usize),
     /// A side or corner of the bounding box. `sx`/`sy` say which sides move: -1 left/top,
     /// 1 right/bottom, 0 neither (so `(1, 0)` is the right edge and `(-1, -1)` the top-left corner).
-    Edge { sx: i8, sy: i8 },
+    Edge {
+        sx: i8,
+        sy: i8,
+    },
 }
 
 /// Smallest size a handle drag may shrink a shape to.
@@ -1038,9 +1046,8 @@ pub fn apply_handle(original: &Geometry, handle: Handle, to: [f64; 2]) -> Geomet
                 if let (Some(m), Some(o)) = (*moved, *other) {
                     let (a, b) = ([m[0] - at[0], m[1] - at[1]], [o[0] - at[0], o[1] - at[1]]);
                     let (la, lb) = (a[0].hypot(a[1]), b[0].hypot(b[1]));
-                    let smooth = la > 1e-6
-                        && lb > 1e-6
-                        && (a[0] * b[0] + a[1] * b[1]) / (la * lb) < -0.999;
+                    let smooth =
+                        la > 1e-6 && lb > 1e-6 && (a[0] * b[0] + a[1] * b[1]) / (la * lb) < -0.999;
                     let t = [to[0] - at[0], to[1] - at[1]];
                     let lt = t[0].hypot(t[1]);
                     if smooth && lt > 1e-6 {
@@ -1768,17 +1775,49 @@ mod tests {
             mm: 50.0,
         }];
         // A 10-wide box at x 0..10 dragged +39.8: its right edge (49.8) is 0.2 from the line.
-        let (d, hits) = snap_move([0.0, 0.0], [10.0, 4.0], [39.8, 0.0], &targets, &[], None, 0.5);
+        let (d, hits) = snap_move(
+            [0.0, 0.0],
+            [10.0, 4.0],
+            [39.8, 0.0],
+            &targets,
+            &[],
+            None,
+            0.5,
+        );
         assert!((d[0] - 40.0).abs() < 1e-9, "{d:?}");
         assert_eq!(hits, vec![targets[0]]);
         // Its middle can snap too: middle would be 44.8, line at 50 is 5.2 away -> no hit.
-        let (d, hits) = snap_move([0.0, 0.0], [10.0, 4.0], [39.0, 0.0], &targets, &[], None, 0.5);
+        let (d, hits) = snap_move(
+            [0.0, 0.0],
+            [10.0, 4.0],
+            [39.0, 0.0],
+            &targets,
+            &[],
+            None,
+            0.5,
+        );
         assert_eq!(d[0], 39.0);
         assert!(hits.is_empty());
-        let (d, _) = snap_move([0.0, 0.0], [10.0, 4.0], [44.7, 0.0], &targets, &[], None, 0.5);
+        let (d, _) = snap_move(
+            [0.0, 0.0],
+            [10.0, 4.0],
+            [44.7, 0.0],
+            &targets,
+            &[],
+            None,
+            0.5,
+        );
         assert!((d[0] - 45.0).abs() < 1e-9, "middle on the line: {d:?}");
         // With nothing near, the top-left corner goes to the grid.
-        let (d, _) = snap_move([1.0, 1.0], [11.0, 5.0], [3.2, 6.9], &[], &[], Some(5.0), 0.5);
+        let (d, _) = snap_move(
+            [1.0, 1.0],
+            [11.0, 5.0],
+            [3.2, 6.9],
+            &[],
+            &[],
+            Some(5.0),
+            0.5,
+        );
         // Corner (4.2, 7.9) goes to the grid at (5, 10), so the move is (4, 9).
         assert!(
             (d[0] - 4.0).abs() < 1e-9 && (d[1] - 9.0).abs() < 1e-9,
@@ -1888,7 +1927,15 @@ mod tests {
         assert!((d[0] - 32.0).abs() < 1e-9, "{d:?}");
         assert!(!hits.is_empty());
         // And to the left of the first box.
-        let (d, _) = snap_move([0.0, 0.0], [4.0, 5.0], [-10.2, 0.0], &[], &others, None, 0.5);
+        let (d, _) = snap_move(
+            [0.0, 0.0],
+            [4.0, 5.0],
+            [-10.2, 0.0],
+            &[],
+            &others,
+            None,
+            0.5,
+        );
         assert!((d[0] + 10.0).abs() < 1e-9, "{d:?}");
         // Far from any matching gap nothing changes.
         let (d, hits) = snap_move([0.0, 0.0], [4.0, 5.0], [30.0, 0.0], &[], &others, None, 0.5);
@@ -1898,7 +1945,15 @@ mod tests {
         let (d, _) = snap_move([0.0, 0.0], [4.0, 5.0], [18.3, 0.0], &[], &wide, None, 0.5);
         assert!((d[0] - 18.0).abs() < 1e-9, "{d:?}");
         // A box in another row isn't a neighbor.
-        let (d, _) = snap_move([0.0, 0.0], [4.0, 5.0], [35.8, 20.0], &[], &others, None, 0.5);
+        let (d, _) = snap_move(
+            [0.0, 0.0],
+            [4.0, 5.0],
+            [35.8, 20.0],
+            &[],
+            &others,
+            None,
+            0.5,
+        );
         assert!((d[0] - 35.8).abs() < 1e-9);
     }
 
@@ -1914,12 +1969,12 @@ mod tests {
                 closed: false,
             },
             stitch: StitchSpec::Running {
-        length_mm: 2.5,
-        centerline: false,
-        style: Default::default(),
-        motif: Default::default(),
-        motif_mm: 5.0,
-    },
+                length_mm: 2.5,
+                centerline: false,
+                style: Default::default(),
+                motif: Default::default(),
+                motif_mm: 5.0,
+            },
             color: ColorSpec::Jef { jef: 1 },
         };
         let mut p = Project::from_json("{\"objects\":[]}").unwrap();
@@ -1935,7 +1990,10 @@ mod tests {
             points: vec![[0.0, 5.0], [10.0, 5.0]],
             closed: true,
         };
-        assert!(two_rail_from(&p, 0, 1).is_none(), "closed shapes aren't rails");
+        assert!(
+            two_rail_from(&p, 0, 1).is_none(),
+            "closed shapes aren't rails"
+        );
         assert!(two_rail_from(&p, 0, 7).is_none());
     }
 
@@ -1977,10 +2035,15 @@ mod tests {
             color: ColorSpec::Jef { jef: 1 },
         });
         let g = text_on_line(&p, 1, 2).unwrap();
-        let Geometry::Text { path, .. } = &g else { panic!() };
+        let Geometry::Text { path, .. } = &g else {
+            panic!()
+        };
         assert_eq!(path.len(), 2);
         let (lo, _) = g.bounds().unwrap();
-        assert!(lo[1] > 10.0 && lo[1] < 25.0, "the text now sits on the line: {lo:?}");
+        assert!(
+            lo[1] > 10.0 && lo[1] < 25.0,
+            "the text now sits on the line: {lo:?}"
+        );
         assert!(text_on_line(&p, 0, 2).is_none(), "a rectangle isn't text");
         assert!(text_on_line(&p, 1, 0).is_none(), "a rectangle isn't a path");
     }
@@ -1999,7 +2062,10 @@ mod tests {
 
     #[test]
     fn rotating_a_group_turns_every_member_about_the_pivot() {
-        let originals = vec![(0, rect(10.0, -1.0, 2.0, 2.0)), (3, rect(-12.0, -1.0, 2.0, 2.0))];
+        let originals = vec![
+            (0, rect(10.0, -1.0, 2.0, 2.0)),
+            (3, rect(-12.0, -1.0, 2.0, 2.0)),
+        ];
         let out = rotate_group(&originals, 90.0, [0.0, 0.0]);
         assert_eq!(out.len(), 2);
         assert_eq!(out[1].0, 3);
@@ -2096,13 +2162,21 @@ mod tests {
             .collect();
         let hoop = ([-55.0, -55.0], [55.0, 55.0]);
         align_to_area(&mut p, &[0, 1], Arrange::AlignLeft, hoop);
-        let b: Vec<_> = (0..2).map(|i| p.objects[i].geometry.bounds().unwrap()).collect();
-        assert!((b[0].0[0].min(b[1].0[0]) + 55.0).abs() < 1e-9, "left edge on the hoop");
+        let b: Vec<_> = (0..2)
+            .map(|i| p.objects[i].geometry.bounds().unwrap())
+            .collect();
+        assert!(
+            (b[0].0[0].min(b[1].0[0]) + 55.0).abs() < 1e-9,
+            "left edge on the hoop"
+        );
         // Relative positions are kept.
         assert!(((b[1].0[0] - b[0].0[0]) - (before[1].0[0] - before[0].0[0])).abs() < 1e-9);
         align_to_area(&mut p, &[0], Arrange::AlignMiddle, hoop);
         let (lo, hi) = p.objects[0].geometry.bounds().unwrap();
-        assert!(((lo[1] + hi[1]) / 2.0).abs() < 1e-9, "a single object centers on the hoop");
+        assert!(
+            ((lo[1] + hi[1]) / 2.0).abs() < 1e-9,
+            "a single object centers on the hoop"
+        );
     }
 
     #[test]

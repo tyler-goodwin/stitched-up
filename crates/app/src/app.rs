@@ -348,13 +348,11 @@ impl App {
     pub fn enable_persistence(&mut self, store: crate::persist::Store) {
         self.recent = store.load_recent();
         self.check_updates_on_start = store.load_check_updates();
-        self.recover = store
-            .read_autosave()
-            .and_then(|(bytes, origin)| {
-                stitched_up_core::store::open(&bytes)
-                    .ok()
-                    .map(|c| (c, origin))
-            });
+        self.recover = store.read_autosave().and_then(|(bytes, origin)| {
+            stitched_up_core::store::open(&bytes)
+                .ok()
+                .map(|c| (c, origin))
+        });
         self.store = Some(store);
     }
 
@@ -489,10 +487,7 @@ impl App {
             allow_close: false,
             quit: false,
             last_title: String::new(),
-            updater: crate::update::Updater::new(
-                std::sync::Arc::new(crate::update::GitHub),
-                true,
-            ),
+            updater: crate::update::Updater::new(std::sync::Arc::new(crate::update::GitHub), true),
             check_updates_on_start: true,
         };
         if let Some(file) = &args.file {
@@ -804,10 +799,15 @@ impl App {
             .references
             .iter()
             .map(|r| r.asset.as_str())
-            .chain(self.project.objects.iter().filter_map(|o| match &o.geometry {
-                Geometry::Text { font_file, .. } => font_file.as_deref(),
-                _ => None,
-            }))
+            .chain(
+                self.project
+                    .objects
+                    .iter()
+                    .filter_map(|o| match &o.geometry {
+                        Geometry::Text { font_file, .. } => font_file.as_deref(),
+                        _ => None,
+                    }),
+            )
             .collect();
         stitched_up_core::store::write(&stitched_up_core::store::Container {
             project: self.project.clone(),
@@ -1619,7 +1619,11 @@ impl App {
             self.digitize_reference(i);
         }
         let dropped: Vec<PathBuf> = ctx.input(|i| {
-            i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect()
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .collect()
         });
         if !dropped.is_empty() {
             self.handle_dropped(dropped);

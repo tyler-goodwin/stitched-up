@@ -189,7 +189,11 @@ pub fn digitize(pic: &Picture, mm_per_px: f64, center: Pt, opts: &Options) -> Ve
         }
         let geometry = Geometry::Curve { paths };
         // A roundish patch has no long axis: alternate, so neighbours tend to differ.
-        let turn = if patches.len().is_multiple_of(2) { 45.0 } else { 135.0 };
+        let turn = if patches.len().is_multiple_of(2) {
+            45.0
+        } else {
+            135.0
+        };
         let angle = row_angle(&own, w).unwrap_or(turn);
         patches.push((
             sizes[id],
@@ -265,7 +269,8 @@ fn lift_lines(
     let wide = wide_cells(grid, w, h, cell_mm);
     let around = |i: usize| {
         let (x, y) = ((i % w) as i64, (i / w) as i64);
-        (-1..=1).flat_map(move |dy| (-1..=1).map(move |dx| (x + dx, y + dy)))
+        (-1..=1)
+            .flat_map(move |dy| (-1..=1).map(move |dx| (x + dx, y + dy)))
             .filter(move |&p| p != (x, y))
             .filter(move |&(x, y)| x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h)
             .map(move |(x, y)| y as usize * w + x as usize)
@@ -524,7 +529,10 @@ fn line_objects(
                 group: None,
                 pull_mm: None,
                 hidden: false,
-                geometry: Geometry::Polyline { closed: closed && points.len() > 2, points },
+                geometry: Geometry::Polyline {
+                    closed: closed && points.len() > 2,
+                    points,
+                },
                 stitch,
                 color: ColorSpec::Jef { jef: color },
             })
@@ -743,7 +751,9 @@ fn sharpen(colors: &[Option<[u8; 3]>], w: usize, h: usize) -> Vec<Option<[u8; 3]
     const EDGE: i64 = 60 * 60 * 2304;
     let get = |x: i64, y: i64| {
         let inside = x >= 0 && y >= 0 && x < w as i64 && y < h as i64;
-        inside.then(|| colors[y as usize * w + x as usize]).flatten()
+        inside
+            .then(|| colors[y as usize * w + x as usize])
+            .flatten()
     };
     (0..colors.len())
         .map(|i| {
@@ -781,7 +791,12 @@ fn choose_threads(colors: &[Option<[u8; 3]>], max: usize) -> Vec<u8> {
         .collect();
     bins.sort_unstable();
     let all: Vec<(u8, Vec<i64>)> = jef::palette::entries()
-        .map(|(i, _)| (i, bins.iter().map(|b| b.0 * color_dist(b.1, rgb(i))).collect()))
+        .map(|(i, _)| {
+            (
+                i,
+                bins.iter().map(|b| b.0 * color_dist(b.1, rgb(i))).collect(),
+            )
+        })
         .collect();
     // Start with the best single thread and keep adding the one that helps most.
     let mut best = vec![i64::MAX / 4; bins.len()];
@@ -852,7 +867,9 @@ fn assign(colors: &[Option<[u8; 3]>], threads: &[u8], w: usize, h: usize) -> Vec
             break;
         }
     }
-    pick.iter().map(|p| p.map_or(NONE, |t| threads[t])).collect()
+    pick.iter()
+        .map(|p| p.map_or(NONE, |t| threads[t]))
+        .collect()
 }
 
 /// Clear the color that covers at least half of the border cells, and say which it was. With
@@ -1074,7 +1091,11 @@ fn absorb(grid: &mut [u8], w: usize, h: usize, min: usize, reach: usize, gaps: b
 /// outside and one per hole, the patch always on the right (+y down).
 fn trace(labels: &[usize], w: usize, h: usize, id: usize) -> Vec<Vec<Pt>> {
     let inside = |x: i64, y: i64| {
-        x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h && labels[y as usize * w + x as usize] == id
+        x >= 0
+            && y >= 0
+            && (x as usize) < w
+            && (y as usize) < h
+            && labels[y as usize * w + x as usize] == id
     };
     // Directed edges keyed by their start vertex; direction as (dx, dy).
     let mut out: HashMap<(i64, i64), Vec<(i64, i64)>> = HashMap::new();
@@ -1174,9 +1195,15 @@ fn fit_ring(ring: &[Pt]) -> Option<CurvePath> {
     // How sharply the outline turns at each point, over a few cells so the staircase of the
     // pixels doesn't count.
     let turn = |i: usize| {
-        let (a, p, b) = (ring[(i + n - TURN_SPAN % n) % n], ring[i], ring[(i + TURN_SPAN) % n]);
+        let (a, p, b) = (
+            ring[(i + n - TURN_SPAN % n) % n],
+            ring[i],
+            ring[(i + TURN_SPAN) % n],
+        );
         let (u, v) = ([p[0] - a[0], p[1] - a[1]], [b[0] - p[0], b[1] - p[1]]);
-        (u[0] * v[1] - u[1] * v[0]).atan2(u[0] * v[0] + u[1] * v[1]).abs()
+        (u[0] * v[1] - u[1] * v[0])
+            .atan2(u[0] * v[0] + u[1] * v[1])
+            .abs()
     };
     let turns: Vec<f64> = (0..n).map(turn).collect();
     let corner: Vec<bool> = (0..n)
@@ -1235,7 +1262,9 @@ fn fit_ring(ring: &[Pt]) -> Option<CurvePath> {
         .map(|i| {
             let (a, p, b) = (pts[(i + m - 1) % m], pts[i], pts[(i + 1) % m]);
             let (u, v) = ([p[0] - a[0], p[1] - a[1]], [b[0] - p[0], b[1] - p[1]]);
-            (u[0] * v[1] - u[1] * v[0]).atan2(u[0] * v[0] + u[1] * v[1]).abs()
+            (u[0] * v[1] - u[1] * v[0])
+                .atan2(u[0] * v[0] + u[1] * v[1])
+                .abs()
         })
         .collect();
     // Segment i, from point i to the next, is straight unless the outline between them bows out
@@ -1383,11 +1412,16 @@ mod tests {
         assert_eq!(objs.len(), 1, "the white background is skipped");
         let o = &objs[0];
         assert!(matches!(o.stitch, StitchSpec::Fill { .. }));
-        let ColorSpec::Jef { jef } = o.color else { panic!() };
+        let ColorSpec::Jef { jef } = o.color else {
+            panic!()
+        };
         assert_eq!(jef, jef::palette::nearest([230, 20, 20]));
         let (lo, hi) = bounds(&o.geometry);
         for (got, want) in [(lo, [-15.0, -15.0]), (hi, [5.0, 5.0])] {
-            assert!((got[0] - want[0]).abs() < 0.6 && (got[1] - want[1]).abs() < 0.6, "{lo:?} {hi:?}");
+            assert!(
+                (got[0] - want[0]).abs() < 0.6 && (got[1] - want[1]).abs() < 0.6,
+                "{lo:?} {hi:?}"
+            );
         }
         // Clean straight edges collapse to the four corners.
         assert_eq!(rings(&o.geometry)[0].len(), 4);
@@ -1413,10 +1447,16 @@ mod tests {
             Geometry::Curve { paths } => assert_eq!(paths.len(), 2),
             g => panic!("{g:?}"),
         }
-        assert!(matches!(&objs[1].geometry, Geometry::Curve { paths } if paths.len() == 1 && paths[0].closed));
+        assert!(
+            matches!(&objs[1].geometry, Geometry::Curve { paths } if paths.len() == 1 && paths[0].closed)
+        );
         // The donut's area is about pi (50² - 25²) px² at 0.25 mm² each.
         let want = std::f64::consts::PI * (50.0f64.powi(2) - 25.0f64.powi(2)) * 0.25;
-        let got: f64 = rings(&objs[0].geometry).iter().map(|r| area(r)).sum::<f64>().abs();
+        let got: f64 = rings(&objs[0].geometry)
+            .iter()
+            .map(|r| area(r))
+            .sum::<f64>()
+            .abs();
         assert!((got - want).abs() / want < 0.08, "{got} vs {want}");
         // With an even-odd fill the hole is really empty: its center isn't inside.
         let rings = rings(&objs[0].geometry);
@@ -1467,13 +1507,23 @@ mod tests {
         assert!(colors.len() <= 2, "{colors:?}");
         // No patch is smaller than the minimum area (the black noise is gone).
         for o in &objs {
-            let a: f64 = rings(&o.geometry).iter().map(|r| area(r)).sum::<f64>().abs();
+            let a: f64 = rings(&o.geometry)
+                .iter()
+                .map(|r| area(r))
+                .sum::<f64>()
+                .abs();
             assert!(a >= 3.0, "a {a} mm² patch survived");
         }
         // Everything is covered: patches add up to the whole picture (40 x 20 mm).
         let total: f64 = objs
             .iter()
-            .map(|o| rings(&o.geometry).iter().map(|r| area(r)).sum::<f64>().abs())
+            .map(|o| {
+                rings(&o.geometry)
+                    .iter()
+                    .map(|r| area(r))
+                    .sum::<f64>()
+                    .abs()
+            })
             .sum();
         assert!((total - 800.0).abs() < 25.0, "{total}");
     }
@@ -1564,7 +1614,10 @@ mod tests {
             ..Options::default()
         };
         let objs = digitize(&pic, 0.1, [0.0, 0.0], &off);
-        assert!(objs.iter().all(|o| matches!(o.stitch, StitchSpec::Fill { .. })));
+        assert!(
+            objs.iter()
+                .all(|o| matches!(o.stitch, StitchSpec::Fill { .. }))
+        );
     }
 
     fn digitize_mm(px: usize, opts: &Options, color: impl Fn(f64, f64) -> [u8; 3]) -> Vec<Object> {
@@ -1706,7 +1759,9 @@ mod tests {
         let nodes = &paths[0].nodes;
         assert!(nodes.len() < 40, "{} nodes", nodes.len());
         assert!(
-            nodes.iter().all(|n| n.handle_in.is_some() && n.handle_out.is_some()),
+            nodes
+                .iter()
+                .all(|n| n.handle_in.is_some() && n.handle_out.is_some()),
             "no corners on a circle: {nodes:?}"
         );
         // It runs close to the circle all the way round.
@@ -1738,7 +1793,10 @@ mod tests {
         for (i, a) in nodes.iter().enumerate() {
             let b = &nodes[(i + 1) % nodes.len()];
             if (a.at[0] - b.at[0]).hypot(a.at[1] - b.at[1]) > 3.0 {
-                assert!(a.handle_out.is_none() && b.handle_in.is_none(), "{a:?} {b:?}");
+                assert!(
+                    a.handle_out.is_none() && b.handle_in.is_none(),
+                    "{a:?} {b:?}"
+                );
             }
         }
     }
@@ -1854,7 +1912,9 @@ mod tests {
             let d = (x - 22.0).hypot(y - 28.0);
             let mut c = mix([255.0, 220.0, 40.0], [0.0; 3], d - 18.0);
             c = mix(c, [255.0; 3], d - 19.4);
-            let off = ((x - y - 25.0).abs() / 2f64.sqrt() - 0.6).max(38.0 - x).max(x - 47.0);
+            let off = ((x - y - 25.0).abs() / 2f64.sqrt() - 0.6)
+                .max(38.0 - x)
+                .max(x - 47.0);
             mix([30.0, 90.0, 200.0], c, off).map(|v| v as u8)
         });
         let pic = Picture {
@@ -1868,7 +1928,11 @@ mod tests {
             .filter_map(|o| o.color.resolve().ok())
             .map(rgb)
             .any(|[r, _, b]| b > 120 && b > r.saturating_add(60));
-        assert!(blue, "{:?}", objs.iter().map(|o| &o.color).collect::<Vec<_>>());
+        assert!(
+            blue,
+            "{:?}",
+            objs.iter().map(|o| &o.color).collect::<Vec<_>>()
+        );
     }
 
     #[test]
@@ -1888,7 +1952,10 @@ mod tests {
             ..Options::default()
         };
         let objs = digitize(&pic, 0.1, [0.0, 0.0], &opts);
-        assert!(objs.iter().all(|o| matches!(o.stitch, StitchSpec::Fill { .. })));
+        assert!(
+            objs.iter()
+                .all(|o| matches!(o.stitch, StitchSpec::Fill { .. }))
+        );
     }
 
     #[test]

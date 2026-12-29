@@ -1152,8 +1152,14 @@ fn a_recovered_project_keeps_its_reference_files() {
     h2.frame(vec![]);
     assert_eq!(h2.app.project.references.len(), 1);
     let asset = h2.app.project.references[0].asset.clone();
-    assert!(h2.app.assets.contains_key(&asset), "the picture came back too");
-    assert!(h2.app.ref_cache.images.contains_key(&asset), "and it is drawn");
+    assert!(
+        h2.app.assets.contains_key(&asset),
+        "the picture came back too"
+    );
+    assert!(
+        h2.app.ref_cache.images.contains_key(&asset),
+        "and it is drawn"
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -1541,7 +1547,8 @@ fn aligning_to_the_hoop_works_for_a_single_object() {
     let mut h = Harness::new();
     three_rects(&mut h);
     h.app.select_set(vec![1]);
-    h.app.align_selected_to_hoop(crate::edit::Arrange::AlignRight);
+    h.app
+        .align_selected_to_hoop(crate::edit::Arrange::AlignRight);
     h.frame(vec![]);
     let (_, hi) = h.app.project.objects[1].geometry.bounds().unwrap();
     let (_, hoop_hi) = h.app.hoop_box();
@@ -1572,7 +1579,11 @@ fn dragging_the_rotate_handle_turns_a_multi_selection_as_one_undo_step() {
     assert_eq!(h.app.project.objects.len(), 3);
     h.app.undo();
     h.frame(vec![]);
-    assert_eq!(left_edges(&h.app), vec![-40, -10, 20], "one undo restores all");
+    assert_eq!(
+        left_edges(&h.app),
+        vec![-40, -10, 20],
+        "one undo restores all"
+    );
 }
 
 #[test]
@@ -1589,16 +1600,22 @@ fn two_open_lines_combine_into_a_two_rail_satin() {
             closed: false,
         },
         stitch: stitched_up_core::model::StitchSpec::Running {
-        length_mm: 2.5,
-        centerline: false,
-        style: Default::default(),
-        motif: Default::default(),
-        motif_mm: 5.0,
-    },
+            length_mm: 2.5,
+            centerline: false,
+            style: Default::default(),
+            motif: Default::default(),
+            motif_mm: 5.0,
+        },
         color: stitched_up_core::model::ColorSpec::Jef { jef: 1 },
     };
-    h.app.project.objects.push(line(vec![[-20.0, -10.0], [20.0, -10.0]]));
-    h.app.project.objects.push(line(vec![[-20.0, 10.0], [20.0, 10.0]]));
+    h.app
+        .project
+        .objects
+        .push(line(vec![[-20.0, -10.0], [20.0, -10.0]]));
+    h.app
+        .project
+        .objects
+        .push(line(vec![[-20.0, 10.0], [20.0, 10.0]]));
     h.frame(vec![]);
     h.app.select_set(vec![0, 1]);
     h.app.make_two_rail();
@@ -1664,8 +1681,14 @@ fn every_project_saves_as_stitched_and_reopens_with_its_files() {
     assert!(!asked.exists() && saved.exists());
     h.app.open_path(&plain);
     h.app.save(); // Ctrl+S on a project opened from .json
-    assert_eq!(h.app.path.as_deref(), Some(dir.join("plain.stitched").as_path()));
-    assert!(std::fs::read(&plain).unwrap().starts_with(b"{"), "the .json is left alone");
+    assert_eq!(
+        h.app.path.as_deref(),
+        Some(dir.join("plain.stitched").as_path())
+    );
+    assert!(
+        std::fs::read(&plain).unwrap().starts_with(b"{"),
+        "the .json is left alone"
+    );
     h.app.open_path(&saved);
     assert_eq!(h.app.path.as_deref(), Some(saved.as_path()));
     assert!(std::fs::read(&saved).unwrap().starts_with(b"PK"));
@@ -2095,7 +2118,11 @@ fn dropped_files_open_import_or_become_reference_layers() {
     let r = &h.app.project.references[0];
     let (hw, _) = jef::Hoop::from(h.app.project.hoop).size_mm();
     assert!(40.0 * r.scale <= hw, "{}", r.scale);
-    assert_eq!(h.app.project.objects.len(), 1, "references are not design objects");
+    assert_eq!(
+        h.app.project.objects.len(),
+        1,
+        "references are not design objects"
+    );
 
     // They are drawn, behind the design, and a click on one doesn't select anything.
     let out = h.runner.frame(&mut h.app, vec![]);
@@ -2130,18 +2157,21 @@ fn reference_picture_pixels_show_on_the_canvas_and_hide_with_visibility() {
     let bytes = tiny_png([0, 0, 255]);
     let asset = stitched_up_core::store::asset_name(&bytes, "png");
     h.app.assets.insert(asset.clone(), bytes);
-    h.app.project.references.push(stitched_up_core::model::Reference {
-        name: "blue".into(),
-        kind: stitched_up_core::model::ReferenceKind::Image,
-        asset,
-        x_mm: 0.0,
-        y_mm: 0.0,
-        scale: 2.0,
-        opacity: 1.0,
-        visible: true,
-        angle_deg: 0.0,
-        crop: [0.0; 4],
-    });
+    h.app
+        .project
+        .references
+        .push(stitched_up_core::model::Reference {
+            name: "blue".into(),
+            kind: stitched_up_core::model::ReferenceKind::Image,
+            asset,
+            x_mm: 0.0,
+            y_mm: 0.0,
+            scale: 2.0,
+            opacity: 1.0,
+            visible: true,
+            angle_deg: 0.0,
+            crop: [0.0; 4],
+        });
     h.app.show_center = false; // it would cover the pixel looked at
     h.frame(vec![]);
     let centre = |h: &mut Harness| {
@@ -2163,18 +2193,21 @@ fn an_adjusted_reference_moves_by_dragging_and_scales_by_a_corner() {
     let bytes = tiny_png([0, 0, 255]); // 40 x 20 px
     let asset = stitched_up_core::store::asset_name(&bytes, "png");
     h.app.assets.insert(asset.clone(), bytes);
-    h.app.project.references.push(stitched_up_core::model::Reference {
-        name: "blue".into(),
-        kind: stitched_up_core::model::ReferenceKind::Image,
-        asset,
-        x_mm: 0.0,
-        y_mm: 0.0,
-        scale: 1.0, // 40 x 20 mm
-        opacity: 1.0,
-        visible: true,
-        angle_deg: 0.0,
-        crop: [0.0; 4],
-    });
+    h.app
+        .project
+        .references
+        .push(stitched_up_core::model::Reference {
+            name: "blue".into(),
+            kind: stitched_up_core::model::ReferenceKind::Image,
+            asset,
+            x_mm: 0.0,
+            y_mm: 0.0,
+            scale: 1.0, // 40 x 20 mm
+            opacity: 1.0,
+            visible: true,
+            angle_deg: 0.0,
+            crop: [0.0; 4],
+        });
     h.frame(vec![]);
     // Locked: a drag over it is an ordinary marquee and leaves it alone.
     h.drag(h.at([0.0, 0.0]), h.at([10.0, 5.0]));
@@ -2184,14 +2217,20 @@ fn an_adjusted_reference_moves_by_dragging_and_scales_by_a_corner() {
     h.frame(vec![]);
     h.drag(h.at([0.0, 0.0]), h.at([10.0, 5.0]));
     let r = &h.app.project.references[0];
-    assert!((r.x_mm - 10.0).abs() < 0.3 && (r.y_mm - 5.0).abs() < 0.3, "{r:?}");
+    assert!(
+        (r.x_mm - 10.0).abs() < 0.3 && (r.y_mm - 5.0).abs() < 0.3,
+        "{r:?}"
+    );
     assert!(h.app.ref_adjust.is_some(), "a drag doesn't end adjusting");
 
     // Its bottom-right corner is now at (30, 15); pulling it out to twice the distance from
     // the center doubles the size and keeps the center.
     let (lo, hi) = h.app.ref_box(0).unwrap();
     let c = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
-    h.drag(h.at(hi), h.at([c[0] + 2.0 * (hi[0] - c[0]), c[1] + 2.0 * (hi[1] - c[1])]));
+    h.drag(
+        h.at(hi),
+        h.at([c[0] + 2.0 * (hi[0] - c[0]), c[1] + 2.0 * (hi[1] - c[1])]),
+    );
     let r = &h.app.project.references[0];
     assert!((r.scale - 2.0).abs() < 0.05, "{r:?}");
     let (lo2, hi2) = h.app.ref_box(0).unwrap();
@@ -2217,18 +2256,21 @@ fn a_jef_reference_scales_about_its_middle() {
     let bytes = tiny_jef(); // stitches from (0,0) to (20,20) mm
     let asset = stitched_up_core::store::asset_name(&bytes, "jef");
     h.app.assets.insert(asset.clone(), bytes);
-    h.app.project.references.push(stitched_up_core::model::Reference {
-        name: "d".into(),
-        kind: stitched_up_core::model::ReferenceKind::Jef,
-        asset,
-        x_mm: 0.0,
-        y_mm: 0.0,
-        scale: 1.0,
-        opacity: 1.0,
-        visible: true,
-        angle_deg: 0.0,
-        crop: [0.0; 4],
-    });
+    h.app
+        .project
+        .references
+        .push(stitched_up_core::model::Reference {
+            name: "d".into(),
+            kind: stitched_up_core::model::ReferenceKind::Jef,
+            asset,
+            x_mm: 0.0,
+            y_mm: 0.0,
+            scale: 1.0,
+            opacity: 1.0,
+            visible: true,
+            angle_deg: 0.0,
+            crop: [0.0; 4],
+        });
     h.frame(vec![]);
     let (lo, hi) = h.app.ref_box(0).unwrap();
     assert_eq!((lo, hi), ([0.0, 0.0], [20.0, 20.0]));
@@ -2251,18 +2293,21 @@ fn a_picture_reference_digitizes_into_selected_fill_objects() {
     let bytes = bytes.into_inner();
     let asset = stitched_up_core::store::asset_name(&bytes, "png");
     h.app.assets.insert(asset.clone(), bytes);
-    h.app.project.references.push(stitched_up_core::model::Reference {
-        name: "logo".into(),
-        kind: stitched_up_core::model::ReferenceKind::Image,
-        asset,
-        x_mm: 5.0,
-        y_mm: 0.0,
-        scale: 1.0,
-        opacity: 0.5,
-        visible: true,
-        angle_deg: 0.0,
-        crop: [0.0; 4],
-    });
+    h.app
+        .project
+        .references
+        .push(stitched_up_core::model::Reference {
+            name: "logo".into(),
+            kind: stitched_up_core::model::ReferenceKind::Image,
+            asset,
+            x_mm: 5.0,
+            y_mm: 0.0,
+            scale: 1.0,
+            opacity: 0.5,
+            visible: true,
+            angle_deg: 0.0,
+            crop: [0.0; 4],
+        });
     h.frame(vec![]);
     h.app.pending_digitize = Some(0);
     h.frame(vec![]);
@@ -2270,11 +2315,24 @@ fn a_picture_reference_digitizes_into_selected_fill_objects() {
     assert_eq!(h.app.all_selected(), vec![0]);
     // It sits where the red block is drawn: x 5-20+10 .. 5-20+30, y -10+5 .. -10+15.
     let (pts, _) = h.app.project.objects[0].geometry.to_points();
-    let (minx, maxx) = pts.iter().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p[0]), b.max(p[0])));
-    let (miny, maxy) = pts.iter().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p[1]), b.max(p[1])));
-    assert!((minx + 5.0).abs() < 0.6 && (maxx - 15.0).abs() < 0.6, "{minx} {maxx}");
-    assert!((miny + 5.0).abs() < 0.6 && (maxy - 5.0).abs() < 0.6, "{miny} {maxy}");
-    assert!(h.app.preview.compiled.is_some(), "and it compiles to stitches");
+    let (minx, maxx) = pts
+        .iter()
+        .fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p[0]), b.max(p[0])));
+    let (miny, maxy) = pts
+        .iter()
+        .fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p[1]), b.max(p[1])));
+    assert!(
+        (minx + 5.0).abs() < 0.6 && (maxx - 15.0).abs() < 0.6,
+        "{minx} {maxx}"
+    );
+    assert!(
+        (miny + 5.0).abs() < 0.6 && (maxy - 5.0).abs() < 0.6,
+        "{miny} {maxy}"
+    );
+    assert!(
+        h.app.preview.compiled.is_some(),
+        "and it compiles to stitches"
+    );
     // One undo removes them all.
     h.app.undo();
     h.frame(vec![]);
@@ -2304,10 +2362,7 @@ fn add_rect(h: &mut Harness, x: f64, y: f64) {
         width: 10.0,
         height: 10.0,
     };
-    h.app
-        .project
-        .objects
-        .push(crate::edit::new_object(g, 10));
+    h.app.project.objects.push(crate::edit::new_object(g, 10));
 }
 
 #[test]
@@ -2370,7 +2425,13 @@ fn a_slow_design_compiles_in_the_background_and_catches_up() {
         }
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
-    let stats = got.expect("a result").result.expect("it compiles").unwrap().0.stats;
+    let stats = got
+        .expect("a result")
+        .result
+        .expect("it compiles")
+        .unwrap()
+        .0
+        .stats;
     assert!(
         (stats.width_mm - 14.0).abs() < 0.3,
         "the newest version wins: {}",
@@ -2566,7 +2627,10 @@ fn a_font_file_travels_inside_the_project() {
     .unwrap();
     let mut h = Harness::new();
     let text = r#"{"type":"text","text":"Hi","x":0,"y":0,"height_mm":12}"#;
-    h.app.project.objects.push(object_from(text, r#"{"type":"fill"}"#));
+    h.app
+        .project
+        .objects
+        .push(object_from(text, r#"{"type":"fill"}"#));
     h.app.use_font_file(0, &font);
     h.frame(vec![]);
     let Geometry::Text {
@@ -2582,7 +2646,13 @@ fn a_font_file_travels_inside_the_project() {
     std::fs::remove_file(&font).unwrap();
     let c = stitched_up_core::store::open(&std::fs::read(&file).unwrap()).unwrap();
     assert!(c.assets.contains_key(&name));
-    assert!(stitched_up_core::compile(&c.project).unwrap().stats.stitches > 20);
+    assert!(
+        stitched_up_core::compile(&c.project)
+            .unwrap()
+            .stats
+            .stitches
+            > 20
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -22,9 +22,10 @@ pub fn triangulate(rings: &[Vec<Pt>]) -> Vec<[Pt; 3]> {
         }
         let mut members = vec![ring];
         // Absorb every part this one's box touches; growing may reach further parts.
-        while let Some(k) = parts.iter().position(|(l, h, _)| {
-            l[0] <= hi[0] && h[0] >= lo[0] && l[1] <= hi[1] && h[1] >= lo[1]
-        }) {
+        while let Some(k) = parts
+            .iter()
+            .position(|(l, h, _)| l[0] <= hi[0] && h[0] >= lo[0] && l[1] <= hi[1] && h[1] >= lo[1])
+        {
             let (l, h, more) = parts.swap_remove(k);
             lo = [lo[0].min(l[0]), lo[1].min(l[1])];
             hi = [hi[0].max(h[0]), hi[1].max(h[1])];

@@ -437,28 +437,28 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
                         .collect();
                     order_runs(lines)
                 } else {
-                let mut here = at.filter(|_| smart);
-                let mut runs = Vec::new();
-                // An object's own pull setting grows its closed outlines, so a line around a
-                // compensated fill still meets its edge.
-                let grown = obj
-                    .pull_mm
-                    .filter(|&p| p != 0.0 && rings.iter().all(|r| r.closed && r.pts.len() >= 3))
-                    .map(|p| offset_rings(&rings, p))
-                    .filter(|g| !g.is_empty());
-                for r in grown.as_deref().unwrap_or(&rings) {
-                    let r = match here {
-                        Some(h) => orient(r, h),
-                        None => Ring {
-                            pts: r.pts.clone(),
-                            closed: r.closed,
-                        },
-                    };
-                    let run = sew(&r);
-                    here = run.last().copied().filter(|_| smart);
-                    runs.push(run);
-                }
-                runs
+                    let mut here = at.filter(|_| smart);
+                    let mut runs = Vec::new();
+                    // An object's own pull setting grows its closed outlines, so a line around a
+                    // compensated fill still meets its edge.
+                    let grown = obj
+                        .pull_mm
+                        .filter(|&p| p != 0.0 && rings.iter().all(|r| r.closed && r.pts.len() >= 3))
+                        .map(|p| offset_rings(&rings, p))
+                        .filter(|g| !g.is_empty());
+                    for r in grown.as_deref().unwrap_or(&rings) {
+                        let r = match here {
+                            Some(h) => orient(r, h),
+                            None => Ring {
+                                pts: r.pts.clone(),
+                                closed: r.closed,
+                            },
+                        };
+                        let run = sew(&r);
+                        here = run.last().copied().filter(|_| smart);
+                        runs.push(run);
+                    }
+                    runs
                 }
             }
             StitchSpec::Satin {
@@ -618,7 +618,8 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
                 let inset: Option<Vec<Ring>> = (st.knockout && border_mm > 0.0 && cut_back > 0.0)
                     .then(|| {
                         let pts: Vec<Vec<Pt>> = target.iter().map(|r| r.pts.clone()).collect();
-                        let region = crate::knockout::shrink(&crate::knockout::region(&pts), cut_back);
+                        let region =
+                            crate::knockout::shrink(&crate::knockout::region(&pts), cut_back);
                         crate::knockout::rings_of(&region)
                             .into_iter()
                             .map(|pts| Ring { pts, closed: true })
@@ -1068,7 +1069,10 @@ fn rings(index: usize, g: &Geometry) -> Result<Vec<Ring>, Error> {
         }
         Geometry::Rails { left, right } => {
             if left.len() < 2 || right.len() < 2 {
-                return invalid(index, "a two-rail shape needs at least 2 points on each rail");
+                return invalid(
+                    index,
+                    "a two-rail shape needs at least 2 points on each rail",
+                );
             }
             if !left.iter().chain(right.iter()).all(|p| finite(p)) {
                 return invalid(index, "two-rail shape has a non-finite coordinate");
@@ -1294,7 +1298,11 @@ fn edge_path(rings: &[Ring], from: Pt, to: Pt, max: f64) -> Option<Vec<Pt>> {
             back = fwd.clone();
         }
         let length = |p: &[Pt]| p.windows(2).map(|w| dist(w[0], w[1])).sum::<f64>();
-        let path = if length(&fwd) <= length(&back) { fwd } else { back };
+        let path = if length(&fwd) <= length(&back) {
+            fwd
+        } else {
+            back
+        };
         let total = length(&path) + da + db;
         if total <= max && best.as_ref().is_none_or(|(t, _)| total < *t) {
             best = Some((total, path));
@@ -1394,7 +1402,9 @@ fn join_along_edges(runs: Vec<Vec<Pt>>, rings: &[Ring], max: f64) -> Vec<Vec<Pt>
 fn orient(r: &Ring, from: Pt) -> Ring {
     let mut pts = r.pts.clone();
     if r.closed {
-        if let Some(k) = (0..pts.len()).min_by(|&a, &b| dist(pts[a], from).total_cmp(&dist(pts[b], from))) {
+        if let Some(k) =
+            (0..pts.len()).min_by(|&a, &b| dist(pts[a], from).total_cmp(&dist(pts[b], from)))
+        {
             pts.rotate_left(k);
         }
     } else if let (Some(&first), Some(&last)) = (pts.first(), pts.last())
@@ -1468,10 +1478,12 @@ fn rotate_rings(rings: &[Ring], t: f64) -> Vec<Ring> {
 fn motif_fill(rings: &[Ring], angle_deg: f64, motif: Motif, size: f64) -> Vec<Vec<Pt>> {
     let t = angle_deg.to_radians();
     let turned = rotate_rings(rings, -t);
-    let (lo, hi) = turned.iter().flat_map(|r| &r.pts).fold(
-        (f64::INFINITY, f64::NEG_INFINITY),
-        |(lo, hi), p| (lo.min(p[1]), hi.max(p[1])),
-    );
+    let (lo, hi) = turned
+        .iter()
+        .flat_map(|r| &r.pts)
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
+            (lo.min(p[1]), hi.max(p[1]))
+        });
     let mut out: Vec<Vec<Pt>> = Vec::new();
     if !(hi > lo) {
         return out;
@@ -1677,7 +1689,11 @@ fn satin(r: &Ring, width: f64, density: f64) -> Vec<Pt> {
 /// It is the path's curvature (1/radius) at that point.
 fn curvature(tangents: &[Pt], step: f64, closed: bool) -> Vec<f64> {
     let n = tangents.len();
-    let period = if closed { n.saturating_sub(1).max(1) } else { n };
+    let period = if closed {
+        n.saturating_sub(1).max(1)
+    } else {
+        n
+    };
     (0..n)
         .map(|i| {
             let (prev, next) = if closed {
@@ -1933,7 +1949,11 @@ fn along(pts: &[Pt], cum: &[f64], t: f64) -> Pt {
     let d = t.clamp(0.0, 1.0) * total;
     let k = cum.partition_point(|&c| c < d).clamp(1, pts.len() - 1);
     let seg = cum[k] - cum[k - 1];
-    let f = if seg < 1e-12 { 0.0 } else { (d - cum[k - 1]) / seg };
+    let f = if seg < 1e-12 {
+        0.0
+    } else {
+        (d - cum[k - 1]) / seg
+    };
     [
         pts[k - 1][0] + (pts[k][0] - pts[k - 1][0]) * f,
         pts[k - 1][1] + (pts[k][1] - pts[k - 1][1]) * f,
@@ -1980,7 +2000,10 @@ fn two_rail_satin(left: &[Pt], right: &[Pt], density: f64, pull: f64) -> Vec<Pt>
             if pull == 0.0 || d < 1e-9 {
                 p
             } else {
-                [p[0] + (p[0] - q[0]) / d * pull, p[1] + (p[1] - q[1]) / d * pull]
+                [
+                    p[0] + (p[0] - q[0]) / d * pull,
+                    p[1] + (p[1] - q[1]) / d * pull,
+                ]
             }
         })
         .collect()
@@ -2140,7 +2163,11 @@ fn contour_runs(rings: &[Ring], density: f64, length: f64) -> Vec<Vec<Pt>> {
         let (pick, start) = left
             .iter()
             .enumerate()
-            .flat_map(|(n, r)| r.iter().enumerate().map(move |(k, p)| (n, k, dist(*p, target))))
+            .flat_map(|(n, r)| {
+                r.iter()
+                    .enumerate()
+                    .map(move |(k, p)| (n, k, dist(*p, target)))
+            })
             .min_by(|a, b| a.2.total_cmp(&b.2))
             .map(|(n, k, _)| (n, k))
             .unwrap();
@@ -2240,7 +2267,9 @@ fn fill_pulled(
             rows[r0].ivs[i0].used = true;
             let Interval { a, b, .. } = rows[r0].ivs[i0];
             let mut run = Vec::new();
-            push_interval(&mut run, rows[r0].y, rows[r0].k, a, b, true, stitch_len, stagger);
+            push_interval(
+                &mut run, rows[r0].y, rows[r0].k, a, b, true, stitch_len, stagger,
+            );
             let (mut ca, mut cb, mut end_x, mut r) = (a, b, b, r0);
             while r + 1 < rows.len() {
                 // Next row's unused interval that overlaps this one, nearest to where we are.
@@ -2754,10 +2783,17 @@ mod tests {
 
     #[test]
     fn contour_fill_winds_inward_in_one_path_and_avoids_holes() {
-        let runs = runs_of(RING30, r#"{"type":"fill","style":"contour","density_mm":0.5}"#);
+        let runs = runs_of(
+            RING30,
+            r#"{"type":"fill","style":"contour","density_mm":0.5}"#,
+        );
         let pts: usize = runs.iter().map(|r| r.len()).sum();
         assert!(pts > 400, "{pts}");
-        assert!(runs.len() <= 6, "loops are linked, not separate jumps: {}", runs.len());
+        assert!(
+            runs.len() <= 6,
+            "loops are linked, not separate jumps: {}",
+            runs.len()
+        );
         for p in runs.iter().flatten() {
             let in_outer = p[0] > -0.01 && p[0] < 30.01 && p[1] > -0.01 && p[1] < 30.01;
             let in_hole = p[0] > 10.0 + 0.1 && p[0] < 20.0 - 0.1 && p[1] > 10.1 && p[1] < 19.9;
@@ -2765,7 +2801,11 @@ mod tests {
         }
         // The loops are concentric: stitches reach well inside the band between outline and hole.
         let near_outer_edge = runs.iter().flatten().filter(|p| p[0] < 0.5).count();
-        let mid_band = runs.iter().flatten().filter(|p| (p[0] - 5.0).abs() < 0.3).count();
+        let mid_band = runs
+            .iter()
+            .flatten()
+            .filter(|p| (p[0] - 5.0).abs() < 0.3)
+            .count();
         assert!(near_outer_edge > 0 && mid_band > 0);
     }
 
@@ -2784,7 +2824,10 @@ mod tests {
         let turning = runs_of(BOX30, r#"{"type":"fill","angle_deg":0,"angle_end_deg":60}"#);
         // Every stitch stays in the box (with a hair of tolerance).
         for p in turning.iter().flatten() {
-            assert!(p[0] > -0.05 && p[0] < 30.05 && p[1] > -0.05 && p[1] < 20.05, "{p:?}");
+            assert!(
+                p[0] > -0.05 && p[0] < 30.05 && p[1] > -0.05 && p[1] < 20.05,
+                "{p:?}"
+            );
         }
         let slope = |runs: &[Vec<Pt>], lo: f64, hi: f64| -> f64 {
             // Mean absolute direction (degrees from horizontal) of long stitches in a y-band.
@@ -2801,7 +2844,10 @@ mod tests {
         };
         assert!(slope(&plain, 0.0, 20.0) < 1.0);
         let (a, b) = (slope(&turning, 0.0, 6.0), slope(&turning, 14.0, 20.0));
-        assert!((a - b).abs() > 8.0, "angles should differ across the shape: {a} vs {b}");
+        assert!(
+            (a - b).abs() > 8.0,
+            "angles should differ across the shape: {a} vs {b}"
+        );
         let (np, nt): (usize, usize) = (
             plain.iter().map(|r| r.len()).sum(),
             turning.iter().map(|r| r.len()).sum(),
@@ -2813,7 +2859,11 @@ mod tests {
     fn stagger_sets_how_needle_drops_line_up_between_rows() {
         let xs_of_row = |stitch: &str, k: usize| -> Vec<i64> {
             let runs = runs_of(BOX30, stitch);
-            let mut rows: Vec<f64> = runs.iter().flatten().map(|p| (p[1] * 100.0).round() / 100.0).collect();
+            let mut rows: Vec<f64> = runs
+                .iter()
+                .flatten()
+                .map(|p| (p[1] * 100.0).round() / 100.0)
+                .collect();
             rows.sort_by(f64::total_cmp);
             rows.dedup();
             let y = rows[k];
@@ -2828,7 +2878,11 @@ mod tests {
         };
         let aligned = r#"{"type":"fill","stagger":"aligned"}"#;
         let (a, b) = (xs_of_row(aligned, 3), xs_of_row(aligned, 4));
-        assert_eq!(a[1..a.len() - 1], b[1..b.len() - 1], "aligned drops share x positions");
+        assert_eq!(
+            a[1..a.len() - 1],
+            b[1..b.len() - 1],
+            "aligned drops share x positions"
+        );
         let thirds = r#"{"type":"fill"}"#;
         let (a, b) = (xs_of_row(thirds, 3), xs_of_row(thirds, 4));
         assert_ne!(a[1..a.len() - 1], b[1..b.len() - 1]);
@@ -2841,7 +2895,9 @@ mod tests {
         )
         .unwrap();
         let json = p.to_json().unwrap();
-        assert!(!json.contains("style") && !json.contains("stagger") && !json.contains("angle_end"));
+        assert!(
+            !json.contains("style") && !json.contains("stagger") && !json.contains("angle_end")
+        );
     }
 
     fn min_same_side_gap(pts: &[Pt]) -> f64 {
@@ -2941,7 +2997,9 @@ mod tests {
         assert!(gap >= 0.4 * 0.45, "needle holes crowd on the inside: {gap}");
         // The straight parts still reach the full width on both sides.
         let ys: Vec<f64> = pts.iter().filter(|p| p[0] < 10.0).map(|p| p[1]).collect();
-        assert!(ys.iter().any(|y| (y - 3.0).abs() < 1e-6) && ys.iter().any(|y| (y + 3.0).abs() < 1e-6));
+        assert!(
+            ys.iter().any(|y| (y - 3.0).abs() < 1e-6) && ys.iter().any(|y| (y + 3.0).abs() < 1e-6)
+        );
     }
 
     #[test]
@@ -2970,7 +3028,8 @@ mod tests {
         assert!(spans.iter().all(|s| (s.1 - s.0 - 5.0).abs() < 1e-6));
     }
 
-    const RAILS: &str = r#"{"type":"rails","left":[[0,0],[10,0],[20,5]],"right":[[0,8],[10,8],[20,16]]}"#;
+    const RAILS: &str =
+        r#"{"type":"rails","left":[[0,0],[10,0],[20,5]],"right":[[0,8],[10,8],[20,16]]}"#;
 
     #[test]
     fn two_rail_satin_zigzags_from_one_rail_to_the_other() {
@@ -2980,23 +3039,44 @@ mod tests {
         assert!(pts.len() > 80, "{}", pts.len());
         // Points alternate between the rails: on the first stretch, y = 0 then y = 8.
         let start: Vec<f64> = pts.iter().take(6).map(|p| p[1]).collect();
-        assert!(start.iter().step_by(2).all(|y| y.abs() < 0.5) || start.iter().step_by(2).all(|y| (y - 8.0).abs() < 0.5), "{start:?}");
+        assert!(
+            start.iter().step_by(2).all(|y| y.abs() < 0.5)
+                || start.iter().step_by(2).all(|y| (y - 8.0).abs() < 0.5),
+            "{start:?}"
+        );
         // Every stitch spans between the rails: at least the rail gap minus a little.
         let long = pts.windows(2).filter(|w| dist(w[0], w[1]) > 7.0).count();
-        assert!(long as f64 > pts.len() as f64 * 0.9, "{long} of {}", pts.len());
+        assert!(
+            long as f64 > pts.len() as f64 * 0.9,
+            "{long} of {}",
+            pts.len()
+        );
         // Both ends are reached.
         assert!(pts.iter().any(|p| p[0] > 19.9) && pts.iter().any(|p| p[0] < 0.1));
     }
 
     #[test]
     fn two_rail_pull_widens_each_stitch_and_underlay_runs_between_rails() {
-        let plain = two_rail_satin(&[[0.0, 0.0], [10.0, 0.0]], &[[0.0, 4.0], [10.0, 4.0]], 0.4, 0.0);
-        let pulled = two_rail_satin(&[[0.0, 0.0], [10.0, 0.0]], &[[0.0, 4.0], [10.0, 4.0]], 0.4, 0.5);
+        let plain = two_rail_satin(
+            &[[0.0, 0.0], [10.0, 0.0]],
+            &[[0.0, 4.0], [10.0, 4.0]],
+            0.4,
+            0.0,
+        );
+        let pulled = two_rail_satin(
+            &[[0.0, 0.0], [10.0, 0.0]],
+            &[[0.0, 4.0], [10.0, 4.0]],
+            0.4,
+            0.5,
+        );
         assert!((dist(plain[0], plain[1]) - 4.0).abs() < 0.05);
         assert!((dist(pulled[0], pulled[1]) - 5.0).abs() < 0.05);
         let with = runs_of(RAILS, r#"{"type":"satin","underlay":true}"#);
         assert_eq!(with.len(), 2);
-        assert!(with[0].iter().all(|p| p[1] > -0.1 && p[1] < 16.1), "underlay is between the rails");
+        assert!(
+            with[0].iter().all(|p| p[1] > -0.1 && p[1] < 16.1),
+            "underlay is between the rails"
+        );
     }
 
     #[test]
@@ -3014,24 +3094,45 @@ mod tests {
 
     #[test]
     fn edge_run_underlay_runs_just_inside_both_edges() {
-        let runs = runs_of(BAR, r#"{"type":"satin","width_mm":6,"underlay":true,"underlay_kind":"edge_run"}"#);
+        let runs = runs_of(
+            BAR,
+            r#"{"type":"satin","width_mm":6,"underlay":true,"underlay_kind":"edge_run"}"#,
+        );
         // Underlay first (one run: out along one edge and back along the other), then the column.
         assert_eq!(runs.len(), 2);
         let ys: Vec<f64> = runs[0].iter().map(|p| p[1]).collect();
-        assert!(ys.iter().all(|y| (y.abs() - 2.6).abs() < 1e-6), "inset 0.4 from the 3 mm edge");
+        assert!(
+            ys.iter().all(|y| (y.abs() - 2.6).abs() < 1e-6),
+            "inset 0.4 from the 3 mm edge"
+        );
         assert!(ys.iter().any(|y| *y > 0.0) && ys.iter().any(|y| *y < 0.0));
-        assert!(dist(*runs[0].last().unwrap(), runs[1][0]) < 6.5, "chained back at the start, not 30 mm away");
+        assert!(
+            dist(*runs[0].last().unwrap(), runs[1][0]) < 6.5,
+            "chained back at the start, not 30 mm away"
+        );
     }
 
     #[test]
     fn zigzag_and_combined_underlay_and_per_object_spacing() {
-        let zig = runs_of(BAR, r#"{"type":"satin","width_mm":6,"underlay":true,"underlay_kind":"zigzag","underlay_mm":3}"#);
+        let zig = runs_of(
+            BAR,
+            r#"{"type":"satin","width_mm":6,"underlay":true,"underlay_kind":"zigzag","underlay_mm":3}"#,
+        );
         assert_eq!(zig.len(), 2);
         let coarse = zig[0].len();
         let fine = runs_of(BAR, r#"{"type":"satin","width_mm":6,"underlay":true,"underlay_kind":"zigzag","underlay_mm":1}"#)[0].len();
-        assert!(fine > coarse * 2, "{fine} vs {coarse}: spacing is per object");
-        assert!(zig[0].iter().all(|p| p[1].abs() <= 2.6 + 1e-6), "stays inside the column");
-        let both = runs_of(BAR, r#"{"type":"satin","width_mm":6,"underlay":true,"underlay_kind":"edge_and_zigzag"}"#);
+        assert!(
+            fine > coarse * 2,
+            "{fine} vs {coarse}: spacing is per object"
+        );
+        assert!(
+            zig[0].iter().all(|p| p[1].abs() <= 2.6 + 1e-6),
+            "stays inside the column"
+        );
+        let both = runs_of(
+            BAR,
+            r#"{"type":"satin","width_mm":6,"underlay":true,"underlay_kind":"edge_and_zigzag"}"#,
+        );
         assert_eq!(both.len(), 3);
     }
 
@@ -3045,19 +3146,38 @@ mod tests {
             p.settings.auto_underlay_mm = auto;
             plan(&p).unwrap().into_iter().flat_map(|b| b.runs).count()
         };
-        assert_eq!(make(0.0, r#"{"type":"satin","width_mm":6}"#), 1, "off by default");
-        assert_eq!(make(3.5, r#"{"type":"satin","width_mm":6}"#), 3, "wide: edge runs + zig-zag");
-        assert_eq!(make(3.5, r#"{"type":"satin","width_mm":4}"#), 2, "medium: center run");
-        assert_eq!(make(3.5, r#"{"type":"satin","width_mm":2.5}"#), 1, "narrow: none");
+        assert_eq!(
+            make(0.0, r#"{"type":"satin","width_mm":6}"#),
+            1,
+            "off by default"
+        );
+        assert_eq!(
+            make(3.5, r#"{"type":"satin","width_mm":6}"#),
+            3,
+            "wide: edge runs + zig-zag"
+        );
+        assert_eq!(
+            make(3.5, r#"{"type":"satin","width_mm":4}"#),
+            2,
+            "medium: center run"
+        );
+        assert_eq!(
+            make(3.5, r#"{"type":"satin","width_mm":2.5}"#),
+            1,
+            "narrow: none"
+        );
     }
 
     #[test]
     fn fill_underlay_spacing_can_be_set_per_object() {
         let n = |extra: &str| -> usize {
-            runs_of(BOX30, &format!(r#"{{"type":"fill","underlay":true{extra}}}"#))
-                .iter()
-                .map(|r| r.len())
-                .sum()
+            runs_of(
+                BOX30,
+                &format!(r#"{{"type":"fill","underlay":true{extra}}}"#),
+            )
+            .iter()
+            .map(|r| r.len())
+            .sum()
         };
         assert!(n(r#","underlay_mm":1"#) > n(r#","underlay_mm":4"#) + 50);
     }
@@ -3080,14 +3200,21 @@ mod tests {
     fn fill_stops_where_its_satin_border_starts_when_knockout_is_on() {
         let stitch = r#"{"type":"fill","border_mm":4}"#;
         let min_x = |runs: &[Vec<Pt>]| runs[0].iter().map(|p| p[0]).fold(f64::INFINITY, f64::min);
-        assert!(min_x(&plan_with(false, stitch)) < 0.1, "without knockout the fill reaches the edge");
+        assert!(
+            min_x(&plan_with(false, stitch)) < 0.1,
+            "without knockout the fill reaches the edge"
+        );
         let cut = plan_with(true, stitch);
         // Half the border (2 mm) less the 0.3 mm overlap.
         assert!((min_x(&cut) - 1.7).abs() < 0.1, "{}", min_x(&cut));
         let top_y = runs_y_range(&cut[0]);
         assert!(top_y.0 > 1.6 && top_y.1 < 18.4, "{top_y:?}");
         // The border itself still reaches the real edge.
-        let all_min = cut.iter().flatten().map(|p| p[0]).fold(f64::INFINITY, f64::min);
+        let all_min = cut
+            .iter()
+            .flatten()
+            .map(|p| p[0])
+            .fold(f64::INFINITY, f64::min);
         assert!(all_min < -1.5);
         // A border wider than the shape leaves nothing to fill but still sews the border.
         let thin = plan_with(true, r#"{"type":"fill","border_mm":40}"#);
@@ -3095,23 +3222,33 @@ mod tests {
     }
 
     fn runs_y_range(run: &[Pt]) -> (f64, f64) {
-        run.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| (lo.min(p[1]), hi.max(p[1])))
+        run.iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
+                (lo.min(p[1]), hi.max(p[1]))
+            })
     }
 
     #[test]
     fn satin_border_has_its_own_density_and_optional_underlay() {
         let count = |s: &str| plan_with(false, s).iter().map(|r| r.len()).sum::<usize>();
         let base = count(r#"{"type":"fill","border_mm":3,"density_mm":0.4}"#);
-        let sparse = count(r#"{"type":"fill","border_mm":3,"density_mm":0.4,"border_density_mm":0.8}"#);
+        let sparse =
+            count(r#"{"type":"fill","border_mm":3,"density_mm":0.4,"border_density_mm":0.8}"#);
         assert!(sparse + 200 < base, "{sparse} vs {base}");
         // The fill itself is unchanged by the border's density.
         let no_border = count(r#"{"type":"fill","density_mm":0.4}"#);
         assert!(sparse > no_border);
         let with = count(r#"{"type":"fill","border_mm":3,"border_underlay":true}"#);
         assert!(with > base);
-        let runs_with = plan_with(false, r#"{"type":"fill","border_mm":8,"border_underlay":true}"#);
+        let runs_with = plan_with(
+            false,
+            r#"{"type":"fill","border_mm":8,"border_underlay":true}"#,
+        );
         let runs_without = plan_with(false, r#"{"type":"fill","border_mm":8}"#);
-        assert!(runs_with.len() >= runs_without.len() + 2, "wide border: edge runs and zig-zag");
+        assert!(
+            runs_with.len() >= runs_without.len() + 2,
+            "wide border: edge runs and zig-zag"
+        );
     }
 
     const U_SHAPE: &str = r#"{"type":"polyline","closed":true,"points":[[0,0],[10,0],[10,10],[20,10],[20,0],[30,0],[30,16],[0,16]]}"#;
@@ -3135,8 +3272,17 @@ mod tests {
         let stitch = r#"{"type":"fill","angle_deg":0}"#;
         let plain = u_runs(false, stitch);
         let smart = u_runs(true, stitch);
-        assert!(plain.len() >= 2, "the U's arms need a jump without it: {}", plain.len());
-        assert!(smart.len() < plain.len(), "{} vs {}", smart.len(), plain.len());
+        assert!(
+            plain.len() >= 2,
+            "the U's arms need a jump without it: {}",
+            plain.len()
+        );
+        assert!(
+            smart.len() < plain.len(),
+            "{} vs {}",
+            smart.len(),
+            plain.len()
+        );
         // The travel keeps to the shape: nothing strays into the notch between the arms.
         for p in smart.iter().flatten() {
             let in_notch = p[0] > 10.0 + 0.3 && p[0] < 20.0 - 0.3 && p[1] < 10.0 - 0.3;
@@ -3297,11 +3443,19 @@ mod tests {
         assert_eq!(p.first(), Some(&[5.0, 0.0]));
         assert_eq!(p.last(), Some(&[10.0, 5.0]));
         assert!(p.contains(&[10.0, 0.0]) && !p.contains(&[0.0, 10.0]));
-        assert!(edge_path(&rings, [5.0, 0.0], [10.0, 5.0], 5.0).is_none(), "too long");
+        assert!(
+            edge_path(&rings, [5.0, 0.0], [10.0, 5.0], 5.0).is_none(),
+            "too long"
+        );
         // A point in the middle of the square isn't on the outline.
         assert!(edge_path(&rings, [5.0, 5.0], [10.0, 5.0], 20.0).is_none());
         // Both on the same edge: straight along it.
-        assert_eq!(edge_path(&rings, [2.0, 0.0], [8.0, 0.0], 20.0).unwrap().len(), 2);
+        assert_eq!(
+            edge_path(&rings, [2.0, 0.0], [8.0, 0.0], 20.0)
+                .unwrap()
+                .len(),
+            2
+        );
     }
 
     #[test]
@@ -3316,7 +3470,10 @@ mod tests {
             pts: vec![[0.0, 0.0], [10.0, 0.0]],
             closed: false,
         };
-        assert_eq!(orient(&open, [12.0, 0.0]).pts, vec![[10.0, 0.0], [0.0, 0.0]]);
+        assert_eq!(
+            orient(&open, [12.0, 0.0]).pts,
+            vec![[10.0, 0.0], [0.0, 0.0]]
+        );
         assert_eq!(orient(&open, [-1.0, 0.0]).pts, open.pts);
     }
 
@@ -3334,7 +3491,12 @@ mod tests {
             let runs: Vec<Run> = plan(&p).unwrap().into_iter().flat_map(|b| b.runs).collect();
             // Distance from the end of the first object to the start of the second.
             let first_end = runs[0].pts.last().copied().unwrap();
-            let second_start = runs.iter().skip(1).find(|r| r.pts[0][1] > 11.0).unwrap().pts[0];
+            let second_start = runs
+                .iter()
+                .skip(1)
+                .find(|r| r.pts[0][1] > 11.0)
+                .unwrap()
+                .pts[0];
             dist(first_end, second_start)
         };
         assert!(mk(true) < mk(false), "{} vs {}", mk(true), mk(false));
@@ -3353,12 +3515,20 @@ mod tests {
         let diagonals = runs
             .iter()
             .flat_map(|r| r.windows(2))
-            .filter(|w| ((w[1][0] - w[0][0]).abs() - 2.0).abs() < 1e-6 && ((w[1][1] - w[0][1]).abs() - 2.0).abs() < 1e-6)
+            .filter(|w| {
+                ((w[1][0] - w[0][0]).abs() - 2.0).abs() < 1e-6
+                    && ((w[1][1] - w[0][1]).abs() - 2.0).abs() < 1e-6
+            })
             .count();
         assert_eq!(diagonals, 15 * 10 * 2);
         // Holes stay empty: the donut's middle has no crosses.
         let donut = runs_of(RING30, r#"{"type":"cross","size_mm":2}"#);
-        assert!(donut.iter().flatten().all(|p| !(p[0] > 10.5 && p[0] < 19.5 && p[1] > 10.5 && p[1] < 19.5)));
+        assert!(
+            donut
+                .iter()
+                .flatten()
+                .all(|p| !(p[0] > 10.5 && p[0] < 19.5 && p[1] > 10.5 && p[1] < 19.5))
+        );
     }
 
     #[test]
@@ -3366,7 +3536,10 @@ mod tests {
         let runs = runs_of(BOX30, r#"{"type":"sequins","diameter_mm":4}"#);
         let pts: Vec<Pt> = runs.iter().flatten().copied().collect();
         assert!(pts.len() > 30, "{}", pts.len());
-        assert!(pts.iter().all(|p| p[0] > 0.0 && p[0] < 30.0 && p[1] > 0.0 && p[1] < 20.0));
+        assert!(
+            pts.iter()
+                .all(|p| p[0] > 0.0 && p[0] < 30.0 && p[1] > 0.0 && p[1] < 20.0)
+        );
         // No two placements are closer than a sequin is wide.
         for (i, a) in pts.iter().enumerate() {
             for b in &pts[i + 1..] {
@@ -3389,7 +3562,10 @@ mod tests {
         .unwrap();
         let blocks = plan(&p).unwrap();
         assert_eq!(blocks.len(), 3, "each step is a stop");
-        assert!(blocks.iter().all(|b| b.color == 10), "same thread unless guide_color is set");
+        assert!(
+            blocks.iter().all(|b| b.color == 10),
+            "same thread unless guide_color is set"
+        );
         // The cover is the dense satin; the first two are sparse single lines.
         let n = |b: &Block| b.runs.iter().map(|r| r.pts.len()).sum::<usize>();
         assert!(n(&blocks[2]) > n(&blocks[0]) * 5 && n(&blocks[1]) > n(&blocks[0]));
@@ -3402,7 +3578,12 @@ mod tests {
             }));
         }
         // The cover reaches half its width beyond the edge.
-        let min_x = blocks[2].runs.iter().flat_map(|r| &r.pts).map(|p| p[0]).fold(f64::INFINITY, f64::min);
+        let min_x = blocks[2]
+            .runs
+            .iter()
+            .flat_map(|r| &r.pts)
+            .map(|p| p[0])
+            .fold(f64::INFINITY, f64::min);
         assert!((min_x + 1.25).abs() < 0.05, "{min_x}");
         // A different guide thread colors the first two blocks only.
         let p2 = Project::from_json(
@@ -3420,7 +3601,12 @@ mod tests {
         let outline = runs_of(text, r#"{"type":"running"}"#);
         let centers = runs_of(text, r#"{"type":"running","centerline":true}"#);
         let n = |r: &[Vec<Pt>]| r.iter().map(|x| x.len()).sum::<usize>();
-        assert!(!centers.is_empty() && n(&centers) < n(&outline), "{} vs {}", n(&centers), n(&outline));
+        assert!(
+            !centers.is_empty() && n(&centers) < n(&outline),
+            "{} vs {}",
+            n(&centers),
+            n(&outline)
+        );
         // Halfway up its lower half, the H's left stem (1.6 to 3.2 mm) has a line down its middle.
         let near = centers
             .iter()
@@ -3441,12 +3627,7 @@ mod tests {
     #[test]
     fn partial_cross_stitches_fill_in_the_edges() {
         let circle = r#"{"type":"ellipse","cx":0,"cy":0,"rx":10,"ry":10}"#;
-        let count = |s: &str| {
-            runs_of(circle, s)
-                .iter()
-                .map(|r| r.len())
-                .sum::<usize>()
-        };
+        let count = |s: &str| runs_of(circle, s).iter().map(|r| r.len()).sum::<usize>();
         assert!(
             count(r#"{"type":"cross","size_mm":2,"partial":true}"#)
                 > count(r#"{"type":"cross","size_mm":2}"#)
@@ -3545,7 +3726,11 @@ mod tests {
         let text = r##"{"geometry":{"type":"text","text":"HEAR","x":-30,"y":0,"height_mm":14},"stitch":{"type":"satin"},"color":"#000000"}"##;
         let runs = |on: bool| {
             let p = project(text, &format!(r#""optimize_order":{on}"#));
-            plan(&p).unwrap().iter().map(|b| b.runs.len()).sum::<usize>()
+            plan(&p)
+                .unwrap()
+                .iter()
+                .map(|b| b.runs.len())
+                .sum::<usize>()
         };
         let (on, off) = (runs(true), runs(false));
         assert!(on <= 6 && on < off, "{on} vs {off}");

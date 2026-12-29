@@ -231,7 +231,10 @@ fn build_giga(project: &Project, output: &Path, warnings: &[String]) -> Result<(
             }
         );
     }
-    for w in warnings.iter().chain(notes.iter().filter(|n| !warnings.contains(n))) {
+    for w in warnings
+        .iter()
+        .chain(notes.iter().filter(|n| !warnings.contains(n)))
+    {
         eprintln!("warning: {w}");
     }
     Ok(())

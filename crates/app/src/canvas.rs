@@ -223,8 +223,9 @@ impl App {
                 })
                 .flatten();
             let grabbed = grabbed.or(scale_grab.map(|s| s.0));
-            self.grab_offset = scale_grab
-                .map_or([0.0; 2], |(_, _, corner)| [corner[0] - w[0], corner[1] - w[1]]);
+            self.grab_offset = scale_grab.map_or([0.0; 2], |(_, _, corner)| {
+                [corner[0] - w[0], corner[1] - w[1]]
+            });
             let rotate_grab = (self.tool == Tool::Select && grabbed.is_none())
                 .then(|| self.rotate_handle_screen(rect))
                 .flatten()
@@ -320,9 +321,7 @@ impl App {
                 | Drag::Handle
                 | Drag::Create { .. }
                 | Drag::RefMove { .. }
-                | Drag::Measure { .. } => {
-                    edit::snap_targets(&self.project, &exclude)
-                }
+                | Drag::Measure { .. } => edit::snap_targets(&self.project, &exclude),
                 _ => Vec::new(),
             };
             self.snap_boxes = match self.drag {
@@ -565,8 +564,8 @@ impl App {
                 Tool::Select => {
                     if let Some(p) = response.interact_pointer_pos() {
                         let w = world_at(self, p);
-                        let entered = edit::hit(&self.project, w, tol)
-                            .is_some_and(|i| self.enter_group(i));
+                        let entered =
+                            edit::hit(&self.project, w, tol).is_some_and(|i| self.enter_group(i));
                         if !entered {
                             self.insert_point_at(w, tol);
                         }
@@ -591,13 +590,14 @@ impl App {
             .iter()
             .enumerate()
             .filter(|(_, o)| {
-                !o.hidden && o.geometry.bounds().is_some_and(|(l, h)| {
-                    if contain {
-                        l[0] >= lo[0] && h[0] <= hi[0] && l[1] >= lo[1] && h[1] <= hi[1]
-                    } else {
-                        l[0] <= hi[0] && h[0] >= lo[0] && l[1] <= hi[1] && h[1] >= lo[1]
-                    }
-                })
+                !o.hidden
+                    && o.geometry.bounds().is_some_and(|(l, h)| {
+                        if contain {
+                            l[0] >= lo[0] && h[0] <= hi[0] && l[1] >= lo[1] && h[1] <= hi[1]
+                        } else {
+                            l[0] <= hi[0] && h[0] >= lo[0] && l[1] <= hi[1] && h[1] >= lo[1]
+                        }
+                    })
             })
             .map(|(i, _)| i)
             .collect();
@@ -1159,10 +1159,7 @@ impl App {
                 {
                     continue;
                 }
-                let (a, b) = (
-                    origin + w[0].to_vec2() * px,
-                    origin + w[1].to_vec2() * px,
-                );
+                let (a, b) = (origin + w[0].to_vec2() * px, origin + w[1].to_vec2() * px);
                 push_stitch(&mut mesh, a, b, half, path.color, shaded, depth);
             }
         }
@@ -1213,7 +1210,12 @@ impl App {
         for (_, p, _) in self.scale_handles(rect) {
             let r = Rect::from_center_size(p, Vec2::splat(8.0));
             painter.rect_filled(r, 1.0, ACCENT);
-            painter.rect_stroke(r, 1.0, Stroke::new(1.0, Color32::WHITE), StrokeKind::Outside);
+            painter.rect_stroke(
+                r,
+                1.0,
+                Stroke::new(1.0, Color32::WHITE),
+                StrokeKind::Outside,
+            );
         }
     }
 
@@ -1241,7 +1243,10 @@ impl App {
                 for n in p.nodes.iter().filter(|_| handles) {
                     for h in [n.handle_in, n.handle_out].into_iter().flatten() {
                         painter.line_segment(
-                            [self.view.to_screen(rect, n.at), self.view.to_screen(rect, h)],
+                            [
+                                self.view.to_screen(rect, n.at),
+                                self.view.to_screen(rect, h),
+                            ],
                             Stroke::new(1.0, ACCENT),
                         );
                     }

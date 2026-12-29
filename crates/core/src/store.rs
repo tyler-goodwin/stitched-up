@@ -78,7 +78,10 @@ fn hash128(bytes: &[u8]) -> (u64, u64) {
         a = (a ^ u64::from(x)).wrapping_mul(0x0000_0100_0000_01b3);
         b = (b ^ u64::from(x).rotate_left(5)).wrapping_mul(0x0000_0100_0000_01b3);
     }
-    (a, b ^ (bytes.len() as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15))
+    (
+        a,
+        b ^ (bytes.len() as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15),
+    )
 }
 
 fn crc32(data: &[u8]) -> u32 {
@@ -88,7 +91,11 @@ fn crc32(data: &[u8]) -> u32 {
         for (i, slot) in t.iter_mut().enumerate() {
             let mut c = i as u32;
             for _ in 0..8 {
-                c = if c & 1 == 1 { 0xedb8_8320 ^ (c >> 1) } else { c >> 1 };
+                c = if c & 1 == 1 {
+                    0xedb8_8320 ^ (c >> 1)
+                } else {
+                    c >> 1
+                };
             }
             *slot = c;
         }

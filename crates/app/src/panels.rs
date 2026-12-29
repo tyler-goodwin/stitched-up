@@ -7,11 +7,11 @@ use eframe::egui::{
     self, Color32, DragValue, Grid, Panel, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui,
     vec2,
 };
+use stitched_up_core::Combine;
 use stitched_up_core::model::{
     ColorSpec, FillStyle, Geometry, HoopSpec, Motif, RunStyle, Stagger, StitchSpec, TackStyle,
     UnderlayKind,
 };
-use stitched_up_core::Combine;
 use stitched_up_core::text::{Align, Font};
 
 fn mm(ui: &mut Ui, label: &str, value: &mut f64) {
@@ -783,7 +783,10 @@ impl App {
         Panel::bottom("player").show(ui, |ui| {
             ui.add_space(3.0);
             ui.horizontal(|ui| {
-                if ui.button(if p.playing { "Pause" } else { "Play" }).clicked() {
+                if ui
+                    .button(if p.playing { "Pause" } else { "Play" })
+                    .clicked()
+                {
                     toggle = true;
                 }
                 for (label, by) in [("-10", -10.0), ("-1", -1.0), ("+1", 1.0), ("+10", 10.0)] {
@@ -828,7 +831,8 @@ impl App {
                     } else {
                         Stroke::new(1.0, Color32::from_gray(100))
                     };
-                    ui.painter().rect_stroke(r, 2.0, stroke, StrokeKind::Outside);
+                    ui.painter()
+                        .rect_stroke(r, 2.0, stroke, StrokeKind::Outside);
                     if resp
                         .on_hover_text(format!("Thread {}: go to its first stitch", k + 1))
                         .clicked()
@@ -838,7 +842,14 @@ impl App {
                     }
                 }
                 let step = current
-                    .and_then(|k| self.preview.compiled.as_ref()?.steps.get(blocks[k].0).copied())
+                    .and_then(|k| {
+                        self.preview
+                            .compiled
+                            .as_ref()?
+                            .steps
+                            .get(blocks[k].0)
+                            .copied()
+                    })
                     .flatten();
                 if let Some(step) = step {
                     ui.label(RichText::new(step).strong());
@@ -1670,7 +1681,14 @@ impl App {
             StitchSpec::Sequins { .. } => 4,
             StitchSpec::Applique { .. } => 5,
         };
-        let names = ["Running", "Satin", "Fill", "Cross-stitch", "Sequins", "Appliqué"];
+        let names = [
+            "Running",
+            "Satin",
+            "Fill",
+            "Cross-stitch",
+            "Sequins",
+            "Appliqué",
+        ];
         let mut k = kind(&obj.stitch);
         egui::ComboBox::from_id_salt("stitch-type")
             .selected_text(names[k])
@@ -1719,8 +1737,9 @@ impl App {
                     }
                     if is_text {
                         ui.label("Text");
-                        ui.checkbox(centerline, "Single line")
-                            .on_hover_text("Sew down the middle of each stroke, not around the letters.");
+                        ui.checkbox(centerline, "Single line").on_hover_text(
+                            "Sew down the middle of each stroke, not around the letters.",
+                        );
                         ui.end_row();
                     }
                 }
@@ -1744,11 +1763,9 @@ impl App {
                 StitchSpec::Sequins { diameter_mm } => {
                     mm_range(ui, "Sequin size", diameter_mm, 1.0, 12.0);
                     ui.label(
-                        RichText::new(
-                            "Writes placement points only: JEF has no sequin commands.",
-                        )
-                        .small()
-                        .weak(),
+                        RichText::new("Writes placement points only: JEF has no sequin commands.")
+                            .small()
+                            .weak(),
                     );
                     ui.end_row();
                 }
@@ -1767,7 +1784,10 @@ impl App {
                         "Tack-down",
                         "tack",
                         tack,
-                        &[(TackStyle::Run, "Running line"), (TackStyle::Zigzag, "Zig-zag")],
+                        &[
+                            (TackStyle::Run, "Running line"),
+                            (TackStyle::Zigzag, "Zig-zag"),
+                        ],
                     );
                     own_color(ui, "Guide thread", guide_color);
                     ui.label(
@@ -1862,7 +1882,14 @@ impl App {
                         mm_range(ui, "Row spacing", density_mm, 0.15, 5.0);
                     }
                     if *style == FillStyle::Tatami {
-                        opt_mm(ui, "Spacing fades to", density_end_mm, *density_mm, 0.15, 5.0);
+                        opt_mm(
+                            ui,
+                            "Spacing fades to",
+                            density_end_mm,
+                            *density_mm,
+                            0.15,
+                            5.0,
+                        );
                         ui.label("Angle");
                         ui.add(
                             DragValue::new(angle_deg)
@@ -1928,7 +1955,14 @@ impl App {
                     mm_range(ui, "Edge inset", inset_mm, -2.0, 10.0);
                     mm_range(ui, "Satin border", border_mm, 0.0, 6.0);
                     if *border_mm > 0.0 {
-                        opt_mm(ui, "Border spacing", border_density_mm, *density_mm, 0.15, 2.0);
+                        opt_mm(
+                            ui,
+                            "Border spacing",
+                            border_density_mm,
+                            *density_mm,
+                            0.15,
+                            2.0,
+                        );
                         ui.label("Border underlay");
                         ui.checkbox(border_underlay, "Sew underlay");
                         ui.end_row();

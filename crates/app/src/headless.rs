@@ -88,7 +88,8 @@ impl Runner {
             ..Default::default()
         };
         for path in std::mem::take(&mut self.dropped) {
-            raw.dropped_files.push(std::sync::Arc::new(DroppedPath(path)));
+            raw.dropped_files
+                .push(std::sync::Arc::new(DroppedPath(path)));
         }
         if std::mem::take(&mut self.close_next) {
             raw.viewports.insert(
