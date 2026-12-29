@@ -248,6 +248,11 @@ pub struct Settings {
     /// end and widen satin columns (and satin borders) by this much on each side. Negative values
     /// inset fills instead. Does not apply to running stitch or satin lettering.
     pub pull_compensation_mm: f64,
+    /// Push compensation: stitches push the fabric out at the ends of their rows, so a fill comes
+    /// out longer across its rows than drawn. This pulls the first and last rows of every
+    /// tatami fill in by this much (mm), along the whole edge that runs with the rows.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub push_compensation_mm: f64,
     /// Satin (and satin borders) wider than this are sewn as several equal columns side by side,
     /// none wider than this. 0 means never split.
     pub satin_split_mm: f64,
@@ -327,6 +332,7 @@ impl Default for Settings {
             knockout_overlap_mm: 0.3,
             group_colors: false,
             pull_compensation_mm: 0.0,
+            push_compensation_mm: 0.0,
             satin_split_mm: 0.0,
             auto_underlay_mm: 0.0,
             smart_travel: false,

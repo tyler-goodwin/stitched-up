@@ -26,8 +26,9 @@ Entries are roughly ordered by importance within each section.
   inside-corner handling or splitting, and can't be turned back into two lines.
 - **Underlay.** Missing: underlay that follows a satin border, and an inset that depends on
   fabric or width (a fill's edge run is always 0.6 mm in).
-- **Pull compensation.** Fills are lengthened along their rows only, not across them. Contour,
-  spiral and motif fills ignore it. Nothing is tuned to any fabric.
+- **Pull compensation.** Push compensation (across rows) is one project setting with no
+  per-object value, and contour, spiral and motif fills grow by the pull evenly all round rather
+  than along any stitch direction. Nothing is tuned to any fabric.
 - **Travel and order.** Breaks between rows that don't touch one outline still jump, as do detours
   over 30 mm. Object order is a greedy nearest-first pass that keeps the order of anything whose
   bounding boxes could overlap, so it is not the shortest possible. Without `smart_travel` the

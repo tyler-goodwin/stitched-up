@@ -123,6 +123,11 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
             "settings.pull_compensation_mm must be between -3 and 3".into(),
         ));
     }
+    if !(0.0..=2.0).contains(&st.push_compensation_mm) {
+        return Err(Error::Invalid(
+            "settings.push_compensation_mm must be between 0 and 2".into(),
+        ));
+    }
     if let Some(i) = project
         .objects
         .iter()
@@ -639,17 +644,25 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
                 } else {
                     at
                 };
+                // Loops and motifs have no row ends to lengthen: grow the shape they fill instead.
+                let grown;
+                let looped = if pull != 0.0 && style != FillStyle::Tatami {
+                    grown = offset_rings(target, pull);
+                    &grown[..]
+                } else {
+                    target
+                };
                 let top = match style {
-                    FillStyle::Contour => contour_runs(target, density_mm, stitch_length_mm),
+                    FillStyle::Contour => contour_runs(looped, density_mm, stitch_length_mm),
                     FillStyle::Spiral => {
-                        let pts: Vec<Vec<Pt>> = target.iter().map(|r| r.pts.clone()).collect();
+                        let pts: Vec<Vec<Pt>> = looped.iter().map(|r| r.pts.clone()).collect();
                         let levels = crate::knockout::insets(&pts, density_mm);
                         crate::patterns::spirals(&levels, density_mm)
                             .into_iter()
                             .map(|pts| running(&Ring { pts, closed: false }, stitch_length_mm))
                             .collect()
                     }
-                    FillStyle::Motif => motif_fill(target, angle_deg, motif, motif_mm),
+                    FillStyle::Motif => motif_fill(looped, angle_deg, motif, motif_mm),
                     FillStyle::Tatami => {
                         let end = angle_end_deg.unwrap_or(angle_deg);
                         if !end.is_finite() {
@@ -663,7 +676,7 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
                                 if turn == 0.0 { fade } else { (fade.1, fade.0) },
                                 (angle_deg + turn, end + turn),
                                 stitch_length_mm,
-                                pull,
+                                (pull, st.push_compensation_mm),
                                 stagger,
                             ))
                         };
@@ -1930,7 +1943,7 @@ fn fill(rings: &[Ring], density: f64, angle_deg: f64, stitch_len: f64) -> Vec<Ve
         (density, density),
         angle_deg,
         stitch_len,
-        0.0,
+        (0.0, 0.0),
         Stagger::Thirds,
     )
 }
@@ -1946,7 +1959,7 @@ fn fill_varying(
     density: (f64, f64),
     angles: (f64, f64),
     stitch_len: f64,
-    pull: f64,
+    pull: (f64, f64),
     stagger: Stagger,
 ) -> Vec<Vec<Pt>> {
     if (angles.1 - angles.0).abs() < 1e-9 {
@@ -2003,6 +2016,23 @@ fn fill_varying(
     out
 }
 
+/// Where two sorted lists of disjoint spans overlap.
+fn intersect_spans(a: &[(f64, f64)], b: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let (mut i, mut j, mut out) = (0, 0, Vec::new());
+    while i < a.len() && j < b.len() {
+        let (lo, hi) = (a[i].0.max(b[j].0), a[i].1.min(b[j].1));
+        if lo < hi {
+            out.push((lo, hi));
+        }
+        if a[i].1 < b[j].1 {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    out
+}
+
 /// Concentric loops inward from the outline, `density` apart. Each loop starts where the previous
 /// one ended (the nearest point of the nearest remaining loop), so the thread winds inward.
 fn contour_runs(rings: &[Ring], density: f64, length: f64) -> Vec<Vec<Pt>> {
@@ -2035,14 +2065,17 @@ fn contour_runs(rings: &[Ring], density: f64, length: f64) -> Vec<Vec<Pt>> {
 
 /// [`fill`] with pull compensation: every row is lengthened by `pull` mm at each end (shortened
 /// if negative; rows that would vanish are dropped).
+/// `pull` is (along the rows, across them): rows are lengthened by `.0` at each end, and the
+/// shape is eroded by `.1` across the rows (push compensation).
 fn fill_pulled(
     rings: &[Ring],
     density: (f64, f64),
     angle_deg: f64,
     stitch_len: f64,
-    pull: f64,
+    pull: (f64, f64),
     stagger: Stagger,
 ) -> Vec<Vec<Pt>> {
+    let (pull, push) = pull;
     let angle = angle_deg.to_radians();
     let polys: Vec<Vec<Pt>> = rings
         .iter()
@@ -2071,25 +2104,37 @@ fn fill_pulled(
             break;
         }
         next = y + spacing(y);
-        let mut xs = Vec::new();
-        for poly in &polys {
-            for i in 0..poly.len() {
-                let (p, q) = (poly[i], poly[(i + 1) % poly.len()]);
-                // Half-open rule so a vertex exactly on the row is counted once.
-                if (p[1] <= y && q[1] > y) || (q[1] <= y && p[1] > y) {
-                    xs.push(p[0] + (y - p[1]) * (q[0] - p[0]) / (q[1] - p[1]));
+        let spans = |y: f64| {
+            let mut xs = Vec::new();
+            for poly in &polys {
+                for i in 0..poly.len() {
+                    let (p, q) = (poly[i], poly[(i + 1) % poly.len()]);
+                    // Half-open rule so a vertex exactly on the row is counted once.
+                    if (p[1] <= y && q[1] > y) || (q[1] <= y && p[1] > y) {
+                        xs.push(p[0] + (y - p[1]) * (q[0] - p[0]) / (q[1] - p[1]));
+                    }
                 }
             }
+            xs.sort_by(f64::total_cmp);
+            xs.as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| (c[0], c[1]))
+                .collect::<Vec<_>>()
+        };
+        // Pushed in across the rows: what is inside at every height within `push` of this row.
+        let mut row = spans(y);
+        if push > 0.0 {
+            for k in [-1.0, -0.5, 0.5, 1.0] {
+                row = intersect_spans(&row, &spans(y + k * push));
+            }
         }
-        xs.sort_by(f64::total_cmp);
-        let ivs = xs
-            .as_chunks::<2>()
-            .0
+        let ivs = row
             .iter()
-            .filter(|c| c[1] - c[0] + 2.0 * pull > 0.05)
+            .filter(|c| c.1 - c.0 + 2.0 * pull > 0.05)
             .map(|c| Interval {
-                a: c[0] - pull,
-                b: c[1] + pull,
+                a: c.0 - pull,
+                b: c.1 + pull,
                 used: false,
             })
             .collect();
@@ -2713,6 +2758,63 @@ mod tests {
         (0..pts.len().saturating_sub(2))
             .map(|i| dist(pts[i], pts[i + 2]))
             .fold(f64::INFINITY, f64::min)
+    }
+
+    fn fill_extent(stitch: &str, settings: &str) -> (f64, f64, f64, f64) {
+        let p = Project::from_json(&format!(
+            r##"{{"settings":{{{settings}}},"objects":[{{"geometry":{{"type":"rect","x":-10,"y":-10,"width":20,"height":20}},
+            "stitch":{stitch},"color":"#000000"}}]}}"##
+        ))
+        .unwrap();
+        let pts: Vec<Pt> = plan(&p)
+            .unwrap()
+            .iter()
+            .flat_map(|b| &b.runs)
+            .flat_map(|r| r.pts.clone())
+            .collect();
+        pts.iter().fold(
+            (f64::MAX, f64::MIN, f64::MAX, f64::MIN),
+            |(a, b, c, d), p| (a.min(p[0]), b.max(p[0]), c.min(p[1]), d.max(p[1])),
+        )
+    }
+
+    #[test]
+    fn push_compensation_pulls_in_the_first_and_last_rows_only() {
+        let rows = r#"{"type":"fill","angle_deg":0}"#;
+        let plain = fill_extent(rows, r#""lock_stitches":false"#);
+        let pushed = fill_extent(rows, r#""lock_stitches":false,"push_compensation_mm":0.8"#);
+        // Rows run along x: their ends stay put, the top and bottom rows move in.
+        assert!(
+            (pushed.0 - plain.0).abs() < 0.05 && (pushed.1 - plain.1).abs() < 0.05,
+            "{plain:?} {pushed:?}"
+        );
+        assert!(
+            pushed.2 > plain.2 + 0.5 && pushed.3 < plain.3 - 0.5,
+            "{plain:?} {pushed:?}"
+        );
+        let bad =
+            Project::from_json(r#"{"settings":{"push_compensation_mm":5},"objects":[]}"#).unwrap();
+        assert!(plan(&bad).is_err());
+    }
+
+    #[test]
+    fn pull_compensation_grows_contour_and_spiral_fills() {
+        for style in ["contour", "spiral"] {
+            let stitch = format!(r#"{{"type":"fill","style":"{style}"}}"#);
+            let plain = fill_extent(&stitch, r#""lock_stitches":false"#);
+            let pulled = fill_extent(
+                &stitch,
+                r#""lock_stitches":false,"pull_compensation_mm":0.5"#,
+            );
+            assert!(
+                pulled.0 < plain.0 - 0.3 && pulled.1 > plain.1 + 0.3,
+                "{style}: {plain:?} {pulled:?}"
+            );
+            assert!(
+                pulled.2 < plain.2 - 0.3 && pulled.3 > plain.3 + 0.3,
+                "{style}: {plain:?} {pulled:?}"
+            );
+        }
     }
 
     #[test]

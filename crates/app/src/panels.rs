@@ -1163,13 +1163,24 @@ impl App {
                             .suffix(" mm"),
                     );
                     ui.end_row();
-                    mm_range(
-                        ui,
-                        "Pull compensation",
-                        &mut self.project.settings.pull_compensation_mm,
-                        -1.0,
-                        2.0,
-                    );
+                    ui.label("Pull / push")
+                        .on_hover_text("Pull: lengthen fill rows and widen satin. Push: pull a row fill's first and last rows in.");
+                    ui.horizontal(|ui| {
+                        let st = &mut self.project.settings;
+                        ui.add(
+                            DragValue::new(&mut st.pull_compensation_mm)
+                                .speed(0.05)
+                                .range(-1.0..=2.0)
+                                .suffix(" mm"),
+                        );
+                        ui.add(
+                            DragValue::new(&mut st.push_compensation_mm)
+                                .speed(0.05)
+                                .range(0.0..=2.0)
+                                .suffix(" mm"),
+                        );
+                    });
+                    ui.end_row();
                     ui.label("Auto underlay");
                     ui.add(
                         DragValue::new(&mut self.project.settings.auto_underlay_mm)
