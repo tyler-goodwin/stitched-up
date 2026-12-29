@@ -54,6 +54,35 @@ const MAX_SATIN_TEXT_MM: f64 = 30.0;
 /// Stitch count above which we warn.
 const MAX_STITCHES: usize = 100_000;
 
+/// More needle holes than this within `CROWD_RADIUS_MM` of each other is a pile-up worth a warning.
+const CROWD_MAX: usize = 6;
+const CROWD_RADIUS_MM: f64 = 0.3;
+
+/// Places where needle holes pile up, across the whole design. Holes of one thread block only:
+/// different threads in the same spot are usually meant (a border over a fill). A hole pierced
+/// again (as lock stitches do) counts once.
+fn crowded_spots(design: &Design) -> usize {
+    let mut count = 0;
+    let mut seen = std::collections::HashSet::new();
+    let mut points = Vec::new();
+    for op in design.ops.iter().chain([&Op::ColorChange]) {
+        match *op {
+            Op::Stitch { x, y } => {
+                if seen.insert((x, y)) {
+                    points.push([f64::from(x) / UNITS, f64::from(y) / UNITS]);
+                }
+            }
+            Op::ColorChange => {
+                count += crate::crowd::crowded_spots(&points, CROWD_RADIUS_MM, CROWD_MAX);
+                points.clear();
+                seen.clear();
+            }
+            _ => {}
+        }
+    }
+    count
+}
+
 /// Machine units per millimetre.
 const UNITS: f64 = 10.0;
 
@@ -356,6 +385,13 @@ pub fn compile(project: &Project) -> Result<Compiled, Error> {
             "{loose} long jump{} leave{} loose thread to cut by hand; turn on trimming long jumps",
             if loose == 1 { "" } else { "s" },
             if loose == 1 { "s" } else { "" },
+        ));
+    }
+    let crowded = crowded_spots(&design);
+    if crowded > 0 {
+        warnings.push(format!(
+            "{crowded} spot{} where more than {CROWD_MAX} needle holes land within {CROWD_RADIUS_MM} mm, which can cut the fabric and break thread",
+            if crowded == 1 { "" } else { "s" },
         ));
     }
     if design.stitch_count() > MAX_STITCHES {
@@ -1056,7 +1092,8 @@ mod tests {
         // With splitting on, a wide satin is sewn as narrower columns and needs no warning.
         let mut split = mk(r#"{"type":"satin","width_mm":9}"#);
         split.settings.satin_split_mm = 7.0;
-        assert!(compile(&split).unwrap().warnings.is_empty());
+        let w = compile(&split).unwrap().warnings;
+        assert!(w.is_empty(), "{w:?}");
         let plain = compile(&mk(r#"{"type":"satin","width_mm":9}"#)).unwrap();
         let cut = compile(&split).unwrap();
         assert!(cut.stats.stitches > 0 && cut.stats.jumps >= plain.stats.jumps);
@@ -1154,6 +1191,44 @@ mod tests {
             r##"{{"settings":{{"trim_jumps":true}},"objects":[{{"geometry":{{"type":"text","text":{text:?},"x":-20,"y":5,"height_mm":{height}}},"stitch":{stitch},"color":"#000000"}}]}}"##
         ))
         .unwrap()
+    }
+
+    #[test]
+    fn satin_lettering_does_not_pile_needle_holes_where_strokes_meet() {
+        for text in ["W", "S", "AWESOME", "Hex"] {
+            let c = compile(&text_project(text, 15.0, r#"{"type":"satin"}"#)).unwrap();
+            let spots = crowded_spots(&c.design);
+            assert_eq!(spots, 0, "{text}: {spots} crowded spots");
+            assert!(
+                !c.warnings.iter().any(|w| w.contains("needle holes")),
+                "{:?}",
+                c.warnings
+            );
+        }
+    }
+
+    #[test]
+    fn piled_up_needle_holes_are_reported() {
+        let mut d = Design::default();
+        for i in 0..20 {
+            // Close together but each a new hole.
+            d.ops.push(Op::Stitch { x: i % 5, y: i / 5 });
+            d.ops.push(Op::Stitch {
+                x: 30 + 10 * i,
+                y: 0,
+            });
+        }
+        assert_eq!(crowded_spots(&d), 1);
+        // The same hole pierced again and again (lock stitches) is not a pile-up.
+        let mut d = Design::default();
+        for i in 0..20 {
+            d.ops.push(Op::Stitch { x: 0, y: 0 });
+            d.ops.push(Op::Stitch {
+                x: 30 + 10 * i,
+                y: 0,
+            });
+        }
+        assert_eq!(crowded_spots(&d), 0);
     }
 
     #[test]

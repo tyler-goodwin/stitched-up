@@ -9,9 +9,9 @@ Entries are roughly ordered by importance within each section.
 
 - **Satin lettering.** Strokes are found by thinning a rasterized glyph, a heuristic tuned for
   strokes of roughly 1.5 to 7 mm (warnings below 4 mm and above 30 mm tall). Strokes are pulled
-  back where they meet, but some overlap remains at junctions, and where several strokes meet at a
-  point (the middle of W, the spine of S) the stitches fan from one spot. Serif fonts below
-  about 8 mm come out ragged. Strokes inside a letter are joined
+  back where they meet and cut at sharp turns (mitred at the point), but some overlap remains at
+  junctions, and where needle holes would still pile up some are simply left out. Serif fonts
+  below about 8 mm come out ragged. Strokes inside a letter are joined
   by travel stitches with `settings.optimize_order`; separate letters are still joined by jumps
   unless `settings.join_gap_mm` covers the gap. Underlay is a center run only, and `width_mm` is
   ignored.
@@ -20,8 +20,9 @@ Entries are roughly ordered by importance within each section.
   only the first line's path, can't be flipped, opens gaps on tight bends, and the path can't be
   edited as a curve afterwards. The single-line style is the thinned skeleton of an outline font,
   not a true single-stroke font. No underline or outline effects.
-- **Satin.** The column direction is smoothed over a fixed window, so corners fan out. Wide satin
-  is split into side-by-side columns with a visible seam. Two-rail satin (`rails`) has no
+- **Satin.** The column direction is smoothed over a window as wide as the column, so a sharp
+  corner of a satin line comes out rounded on the outside (with short stitches inside) rather
+  than mitred. Wide satin is split into side-by-side columns with a visible seam. Two-rail satin (`rails`) has no
   inside-corner handling or splitting, and can't be turned back into two lines.
 - **Underlay.** Missing: underlay that follows a satin border, and an inset that depends on
   fabric or width (a fill's edge run is always 0.6 mm in).
@@ -37,9 +38,8 @@ Entries are roughly ordered by importance within each section.
 - **Overlap knockout.** Only dense fills cover, and only fills are cut: not satin, borders or
   underlay edges. There is no per-object control.
 - **Stitch-density safety.** Warnings use fixed guesses (satin under 1 mm, dense fills over
-  900 mm² without underlay among them), and nothing checks stitch length, many short stitches, needle
-  holes piled in one spot (satin lettering puts up to 8 in a 0.5 mm square where strokes meet)
-  or several objects piled on each other. The warnings only describe the problem: there is no
+  900 mm² without underlay, more than 6 needle holes within 0.3 mm among them), and nothing checks
+  stitch length, many short stitches or several objects piled on each other. The warnings only describe the problem: there is no
   button to fix it.
 - **Cross-stitch and sequins.** Cross-stitch can't be filled from a picture. Sequins are only
   placement points joined by ordinary thread: no known JEF command feeds a sequin attachment.

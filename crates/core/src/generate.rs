@@ -507,7 +507,8 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
                     }
                     let columns = strokes.into_iter().map(|s| s.zigzag).collect();
                     runs.extend(link(order_runs(columns)));
-                    runs
+                    // Where strokes meet, their columns fan into one spot: leave some drops out.
+                    crate::crowd::thin(runs, CROWD_RADIUS_MM, CROWD_MAX)
                 } else {
                     let mut runs = Vec::new();
                     let mut here = at.filter(|_| smart);
@@ -539,7 +540,7 @@ pub fn plan_with_notes(project: &Project) -> Result<(Vec<Block>, Vec<String>), E
                         here = own.last().and_then(|p| p.last()).copied().filter(|_| smart);
                         runs.extend(own);
                     }
-                    runs
+                    crate::crowd::thin(runs, CROWD_RADIUS_MM, CROWD_MAX)
                 }
             }
             StitchSpec::Fill {
@@ -1333,6 +1334,10 @@ const APPLIQUE_TACK_MM: f64 = 1.5;
 /// Width of a zig-zag tack-down.
 const APPLIQUE_ZIGZAG_MM: f64 = 2.0;
 
+/// No more than `CROWD_MAX` needle drops of one satin object land within this of each other (mm).
+pub(crate) const CROWD_RADIUS_MM: f64 = 0.3;
+pub(crate) const CROWD_MAX: usize = 3;
+
 /// Longest hidden link sewn between two strokes of a letter (mm).
 const LINK_MAX_MM: f64 = 25.0;
 
@@ -1594,30 +1599,108 @@ fn curvature(tangents: &[Pt], step: f64, closed: bool) -> Vec<f64> {
 /// On the inside of a turn the needle holes of a column would crowd together (and cross when the
 /// turn is tighter than the column is wide), so an inside end is pulled in to at most half the
 /// local radius of the turn. That keeps the spacing there at no less than half the density.
+///
+/// Around a turn the outside edge is longer than the path, so stitches are placed by whichever
+/// edge moves further: the outside of a corner gets holes `density` apart like a straight
+/// column, instead of fanning out with gaps between them.
 fn satin_offset(r: &Ring, width: f64, offset: f64, density: f64) -> Vec<Pt> {
+    satin_sides(r, width, offset, density, true, None)
+}
+
+/// [`satin_offset`] that starts on the left edge (`start_left`) or the right one, and if `end_left`
+/// is given, ends on that edge, with one more stitch across if needed.
+fn satin_sides(
+    r: &Ring,
+    width: f64,
+    offset: f64,
+    density: f64,
+    start_left: bool,
+    end_left: Option<bool>,
+) -> Vec<Pt> {
     let mut pts = r.pts.clone();
     if r.closed {
         pts.push(pts[0]);
     }
     let step = density / 2.0;
-    let samples = sample(&pts, step);
-    let half = ((width / 2.0) / step).round() as usize;
+    const FINE: usize = 4;
+    let fine = step / FINE as f64;
+    let samples = sample(&pts, fine);
+    if samples.is_empty() {
+        return Vec::new();
+    }
+    let half = ((width / 2.0) / fine).round() as usize;
     let tangents = smooth_tangents(&samples, half, r.closed);
-    let kappa = curvature(&tangents, step, r.closed);
-    samples
+    let kappa = curvature(&tangents, fine, r.closed);
+    let end = |p: Pt, t: Pt, k: f64, u: f64| {
+        let mut u = u;
+        // Inside of the turn: same sign as the curvature. Limit by the radius.
+        if u * k > 0.0 && k.abs() > 1e-9 {
+            u = u.signum() * u.abs().min(0.5 / k.abs());
+        }
+        [p[0] - t[1] * u, p[1] + t[0] * u]
+    };
+    let (ul, ur) = (offset + 0.5 * width, offset - 0.5 * width);
+    let edges: Vec<(Pt, Pt)> = samples
         .iter()
         .zip(&tangents)
         .zip(&kappa)
-        .enumerate()
-        .map(|(i, ((&(p, _), t), &k))| {
-            let mut u = offset + if i % 2 == 0 { 0.5 } else { -0.5 } * width;
-            // Inside of the turn: same sign as the curvature. Limit by the radius.
-            if u * k > 0.0 && k.abs() > 1e-9 {
-                u = u.signum() * u.abs().min(0.5 / k.abs());
+        .map(|((&(p, _), &t), &k)| (end(p, t, k, ul), end(p, t, k, ur)))
+        .collect();
+    let mut out = Vec::with_capacity(edges.len() / FINE + 2);
+    // The last hole on each edge (left, right).
+    let mut last: [Option<Pt>; 2] = [None, None];
+    let min_gap = 0.45 * density;
+    let lerp = |a: Pt, b: Pt, t: f64| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+    // Stitch places: where the edge that moves faster has gone another `step`.
+    let mut places = vec![edges[0]];
+    let mut moved = 0.0;
+    for w in edges.windows(2) {
+        let delta = dist(w[0].0, w[1].0).max(dist(w[0].1, w[1].1));
+        let mut from = 0.0; // fraction of this piece already used
+        while delta > 1e-12 && moved + delta * (1.0 - from) >= step {
+            from += (step - moved) / delta;
+            places.push((lerp(w[0].0, w[1].0, from), lerp(w[0].1, w[1].1, from)));
+            moved = 0.0;
+        }
+        moved += delta * (1.0 - from);
+    }
+    // Always end on the path's last sample.
+    if moved > 0.25 * step
+        && let Some(&e) = edges.last()
+    {
+        places.push(e);
+    }
+    for e in &places {
+        {
+            let left = (out.len() % 2 == 0) == start_left;
+            let (here, there) = if left { (e.0, e.1) } else { (e.1, e.0) };
+            // A short stitch: where this edge has barely moved (the inside of a turn), stop
+            // short of it rather than piercing next to the last hole.
+            let side = usize::from(!left);
+            let mut p = here;
+            if let Some(q) = last[side] {
+                for t in 1..=6 {
+                    if dist(p, q) >= min_gap {
+                        break;
+                    }
+                    let t = t as f64 * 0.1;
+                    p = [
+                        here[0] + (there[0] - here[0]) * t,
+                        here[1] + (there[1] - here[1]) * t,
+                    ];
+                }
             }
-            [p[0] - t[1] * u, p[1] + t[0] * u]
-        })
-        .collect()
+            last[side] = Some(p);
+            out.push(p);
+        }
+    }
+    let on_left = (out.len() % 2 == 1) == start_left;
+    if let (Some(want), Some(e)) = (end_left, places.last())
+        && want != on_left
+    {
+        out.push(if want { e.0 } else { e.1 });
+    }
+    out
 }
 
 /// Satin wider than this gets edge runs and a zig-zag when underlay is chosen automatically.
@@ -1811,7 +1894,9 @@ fn satin_columns(r: &Ring, width: f64, density: f64, split: f64) -> Vec<Vec<Pt>>
     (0..n)
         .map(|j| {
             let offset = -width / 2.0 + w * (j as f64 + 0.5);
-            satin_offset(r, w, offset, density)
+            // Each column ends next to the one sewn after it (every other one is sewn backwards).
+            let even = j % 2 == 0;
+            satin_sides(r, w, offset, density, !even, Some(even))
         })
         .collect()
 }
@@ -2628,6 +2713,27 @@ mod tests {
         (0..pts.len().saturating_sub(2))
             .map(|i| dist(pts[i], pts[i + 2]))
             .fold(f64::INFINITY, f64::min)
+    }
+
+    #[test]
+    fn the_outside_of_a_corner_keeps_its_density() {
+        let corner = Ring {
+            pts: vec![[0.0, 0.0], [20.0, 0.0], [20.0, 20.0]],
+            closed: false,
+        };
+        let pts = satin(&corner, 6.0, 0.4);
+        // The outside edge: holes about 6 mm from the inside corner (17, 3).
+        let outside = |p: Pt| dist(p, [17.0, 3.0]) > 5.5;
+        let widest = (0..pts.len() - 2)
+            .filter(|&i| outside(pts[i]) && outside(pts[i + 2]))
+            .map(|i| dist(pts[i], pts[i + 2]))
+            .fold(0.0, f64::max);
+        assert!(
+            widest < 0.4 * 1.3,
+            "holes on the outside spread to {widest} mm"
+        );
+        // Every stitch still crosses the column: no two holes in a row on one edge.
+        assert!(pts.windows(2).all(|w| dist(w[0], w[1]) > 1.0));
     }
 
     #[test]

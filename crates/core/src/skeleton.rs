@@ -510,22 +510,106 @@ pub fn satin_strokes(rings: &[Vec<Pt>], density: f64, pull: f64) -> Vec<SatinStr
         } else {
             raw
         };
-        if let Some(s) = stroke(&grid, &dist, center, density, pull, ends.map(|e| e.is_some())) {
-            strokes.push(s);
+        let joined = ends.map(|e| if e.is_some() { End::Joined } else { End::Free });
+        // A sharp turn (the point of a V or W) sews as two columns that each run into the tip,
+        // rather than one that fans around it.
+        let cuts = corners(&center, density / 2.0);
+        let m = ((1.0 / (density / 2.0)).round() as usize).max(1);
+        // The mitre at a cut: the corner and the direction across the line that splits it,
+        // pointing into the piece after it.
+        let mitre = |cut: usize| {
+            let c = center[cut];
+            let u = unit([c[0] - center[cut - m][0], c[1] - center[cut - m][1]]);
+            let v = unit([center[cut + m][0] - c[0], center[cut + m][1] - c[1]]);
+            (c, unit([u[0] + v[0], u[1] + v[1]]))
+        };
+        let mut from = 0;
+        for (n, &cut) in cuts.iter().chain([&(center.len() - 1)]).enumerate() {
+            let piece = center[from..=cut].to_vec();
+            let kinds = [
+                if n == 0 {
+                    joined[0]
+                } else {
+                    let (c, d) = mitre(from);
+                    End::Corner(c, [-d[0], -d[1]])
+                },
+                if n == cuts.len() {
+                    joined[1]
+                } else {
+                    let (c, d) = mitre(cut);
+                    End::Corner(c, d)
+                },
+            ];
+            if let Some(s) = stroke(&grid, &dist, piece, density, pull, kinds) {
+                strokes.push(s);
+            }
+            from = cut;
         }
     }
     strokes
 }
 
-/// `joined` says which ends (first, last) meet another stroke; those are not padded out.
+/// How a stroke's end meets the rest of the letter.
+#[derive(Clone, Copy, PartialEq)]
+enum End {
+    /// The end of the letter's stroke: padded out to its edge.
+    Free,
+    /// Runs into another stroke: left where it is.
+    Joined,
+    /// A sharp turn of the stroke: carried on straight into the tip, up to the line through the
+    /// corner (`.0`) across `.1`, which points away from this piece.
+    Corner(Pt, Pt),
+}
+
+/// How far a column runs past the mitre line of a sharp turn, so the two meet without a gap.
+const MITRE_OVERLAP_MM: f64 = 0.2;
+
+/// Turn (radians) above which a stroke is cut in two.
+const CORNER_TURN: f64 = 1.0;
+
+/// Indexes of `center` (spaced `step` apart) where it turns sharply. Pieces shorter than 1.5 mm
+/// are not cut off.
+fn corners(center: &[Pt], step: f64) -> Vec<usize> {
+    let m = ((1.0 / step).round() as usize).max(1);
+    let min_piece = (1.5 / step).round() as usize;
+    if center.len() < 2 * min_piece + 1 {
+        return Vec::new();
+    }
+    let turn = |i: usize| {
+        let (a, b, c) = (center[i - m], center[i], center[i + m]);
+        let (u, v) = (unit([b[0] - a[0], b[1] - a[1]]), unit([c[0] - b[0], c[1] - b[1]]));
+        (u[0] * v[0] + u[1] * v[1]).clamp(-1.0, 1.0).acos()
+    };
+    let lo = m.max(min_piece);
+    let hi = center.len().saturating_sub(m.max(min_piece) + 1);
+    let mut cuts: Vec<usize> = Vec::new();
+    let mut i = lo;
+    while i <= hi {
+        if turn(i) > CORNER_TURN {
+            // The sharpest point of this bend.
+            let end = (i..=hi).take_while(|&j| turn(j) > CORNER_TURN).last().unwrap_or(i);
+            let best = (i..=end).max_by(|&a, &b| turn(a).total_cmp(&turn(b))).unwrap();
+            if cuts.last().is_none_or(|&c| best >= c + min_piece) {
+                cuts.push(best);
+            }
+            i = end + 1;
+        } else {
+            i += 1;
+        }
+    }
+    cuts
+}
+
+/// `ends` says how each end (first, last) meets the rest of the letter.
 fn stroke(
     grid: &Grid,
     dist: &[f64],
     mut center: Vec<Pt>,
     density: f64,
     pull: f64,
-    joined: [bool; 2],
+    ends: [End; 2],
 ) -> Option<SatinStroke> {
+    let joined = ends.map(|e| !matches!(e, End::Free));
     let over = OVERSHOOT_MM + pull;
     let step = density / 2.0;
     // A blob with no length (a dot): one short column across it, top to bottom.
@@ -558,9 +642,15 @@ fn stroke(
     sorted.sort_by(f64::total_cmp);
     let median = sorted[sorted.len() / 2].max(grid.cell);
     let pad = median / 2.0;
-    let (t0, t1) = (tangent(0), tangent(center.len() - 1));
+    // Near an end that runs into another stroke or a sharp turn the skeleton bends, which would
+    // fan the stitches out: there, keep the direction the stroke has a width further in.
+    let held = ((median / step).round() as usize).min(center.len() / 3);
+    let (t0, t1) = (
+        tangent(if joined[0] { held } else { 0 }),
+        tangent(center.len() - 1 - if joined[1] { held } else { 0 }),
+    );
     let (first, last) = (center[0], *center.last().unwrap());
-    let extend = |from: Pt, t: Pt, sign: f64| {
+    let extend = |from: Pt, t: Pt, sign: f64, pad: f64| {
         // March outward while the stroke goes on at something like its usual width, so the pad
         // stops at the stroke's end instead of running out of a curve or a pointed tip.
         let n = [-t[1], t[0]];
@@ -581,20 +671,28 @@ fn stroke(
     // A loop has no ends to pad.
     let looped = (first[0] - last[0]).hypot(first[1] - last[1]) < 3.0 * grid.cell;
     let mut padded = Vec::with_capacity(center.len() + 2);
-    if !joined[0]
+    // Into a sharp tip: as far as the shape goes, up to twice the stroke's width.
+    let reach_for = |e: End| match e {
+        End::Corner(..) => 2.0 * median,
+        _ => pad,
+    };
+    if ends[0] != End::Joined
         && !looped
-        && let Some(q) = extend(first, t0, -1.0)
+        && let Some(q) = extend(first, t0, -1.0, reach_for(ends[0]))
     {
         padded.extend(resample(&[q, first], step));
         padded.pop();
     }
+    let head = padded.len();
     padded.extend(center.iter().copied());
-    if !joined[1]
+    let before_tail = padded.len();
+    if ends[1] != End::Joined
         && !looped
-        && let Some(q) = extend(last, t1, 1.0)
+        && let Some(q) = extend(last, t1, 1.0, reach_for(ends[1]))
     {
         padded.extend(resample(&[last, q], step).into_iter().skip(1));
     }
+    let tail = padded.len() - before_tail;
     center = padded;
 
     // Local half-width limit: the largest inscribed radius within a short window along the path
@@ -614,8 +712,14 @@ fn stroke(
         .collect();
     let mut zig = Vec::with_capacity(center.len());
     let n_pts = center.len();
+    // The padding moved the ends: hold the direction over the same stretch of the old ones.
+    let (lo, hi) = (
+        if joined[0] { held + head } else { 0 },
+        if joined[1] { n_pts - 1 - (held + tail).min(n_pts - 1) } else { n_pts - 1 },
+    );
     for (i, &p) in center.iter().enumerate() {
         let t = {
+            let i = i.clamp(lo, hi.max(lo));
             let (a, b) = (i.saturating_sub(k), (i + k).min(n_pts - 1));
             unit([center[b][0] - center[a][0], center[b][1] - center[a][1]])
         };
@@ -628,6 +732,32 @@ fn stroke(
             ([-n[0], -n[1]], left)
         };
         zig.push([p[0] + s[0] * e, p[1] + s[1] * e]);
+    }
+    // At a sharp turn, stop each stitch at the mitre line; leave out those past it.
+    let mut keep = vec![true; zig.len()];
+    for end in ends {
+        let End::Corner(c, d) = end else { continue };
+        let side = |q: Pt| (q[0] - c[0]) * d[0] + (q[1] - c[1]) * d[1] - MITRE_OVERLAP_MM;
+        for (i, z) in zig.iter_mut().enumerate() {
+            let p = center[i];
+            let (sp, sz) = (side(p), side(*z));
+            if sp >= 0.0 {
+                keep[i] = false;
+            } else if sz > 0.0 {
+                let t = sp / (sp - sz);
+                *z = [p[0] + (z[0] - p[0]) * t, p[1] + (z[1] - p[1]) * t];
+            }
+        }
+    }
+    let center: Vec<Pt> = center
+        .iter()
+        .zip(&keep)
+        .filter(|(_, k)| **k)
+        .map(|(p, _)| *p)
+        .collect();
+    let zig: Vec<Pt> = zig.iter().zip(&keep).filter(|(_, k)| **k).map(|(z, _)| *z).collect();
+    if zig.is_empty() {
+        return None;
     }
     Some(SatinStroke {
         center,
@@ -758,6 +888,37 @@ mod tests {
                 assert!(!in_hole, "stitch in the hole at {p:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_sharp_turn_is_found_once_at_its_point() {
+        // A V's center line, 0.2 mm steps: down 10 mm, then up again.
+        let mut line: Vec<Pt> = (0..=50).map(|i| [i as f64 * 0.1, i as f64 * 0.2]).collect();
+        line.extend((1..=50).map(|i| [5.0 + i as f64 * 0.1, 10.0 - i as f64 * 0.2]));
+        assert_eq!(corners(&line, 0.2236), vec![50]);
+        // A gentle curve has none.
+        let arc: Vec<Pt> = (0..100)
+            .map(|i| {
+                let a = i as f64 * 0.01;
+                [20.0 * a.cos(), 20.0 * a.sin()]
+            })
+            .collect();
+        assert!(corners(&arc, 0.2).is_empty());
+    }
+
+    #[test]
+    fn the_points_of_a_w_are_mitred_not_fanned() {
+        let p = crate::Project::from_json(
+            r##"{"objects":[{"geometry":{"type":"text","text":"W","x":0,"y":0,"height_mm":15},
+            "stitch":{"type":"satin"},"color":"#000000"}]}"##,
+        )
+        .unwrap();
+        let w: Vec<Vec<Pt>> = p.objects[0].geometry.rings().into_iter().map(|(r, _)| r).collect();
+        let strokes = satin_strokes(&w, 0.4, 0.0);
+        let all: Vec<Pt> = strokes.iter().flat_map(|s| s.zigzag.clone()).collect();
+        assert_eq!(crate::crowd::crowded_spots(&all, 0.3, 5), 0);
+        assert!(strokes.len() >= 4, "each arm is its own column: {}", strokes.len());
+        assert_within(&w, &strokes, 0.4);
     }
 
     #[test]
