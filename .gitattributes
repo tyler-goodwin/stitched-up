@@ -1,0 +1,14 @@
+# Store and check out text files with LF line endings on every platform.
+* text=auto eol=lf
+
+# Never touch these.
+*.ttf binary
+*.otf binary
+*.ico binary
+*.png binary
+*.jpg binary
+*.jef binary
+*.dst binary
+*.pes binary
+*.stitched binary
+*.zip binary
