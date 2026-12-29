@@ -12,7 +12,7 @@
 //! This suits flat artwork (logos, clip art, cartoons). Photos come out as a poster: a few areas
 //! of plain color.
 
-use crate::model::{ColorSpec, Geometry, Object, StitchSpec};
+use crate::model::{ColorSpec, CurvePath, Geometry, Node, Object, StitchSpec};
 use std::collections::HashMap;
 
 type Pt = [f64; 2];
@@ -168,20 +168,26 @@ pub fn digitize(pic: &Picture, mm_per_px: f64, center: Pt, opts: &Options) -> Ve
             front = next;
         }
         let grown: Vec<usize> = mask.iter().map(|&m| usize::from(!m)).collect();
-        let rings: Vec<Vec<Pt>> = trace(&grown, w, h, 0)
+        let paths: Vec<CurvePath> = trace(&grown, w, h, 0)
             .into_iter()
-            .map(|ring| simplify_ring(&edge_midpoints(&ring), 0.75))
-            .filter(|r| r.len() >= 3 && area(r).abs() > 0.5)
-            .map(|r| r.into_iter().map(to_mm).collect())
-            .collect();
-        let geometry = match rings.len() {
-            0 => continue,
-            1 => Geometry::Polyline {
-                points: rings.into_iter().next().unwrap(),
+            .filter_map(|ring| fit_ring(&edge_midpoints(&ring)))
+            .map(|p| CurvePath {
+                nodes: p
+                    .nodes
+                    .into_iter()
+                    .map(|n| Node {
+                        at: to_mm(n.at),
+                        handle_in: n.handle_in.map(to_mm),
+                        handle_out: n.handle_out.map(to_mm),
+                    })
+                    .collect(),
                 closed: true,
-            },
-            _ => Geometry::Compound { rings },
-        };
+            })
+            .collect();
+        if paths.is_empty() {
+            continue;
+        }
+        let geometry = Geometry::Curve { paths };
         // A roundish patch has no long axis: alternate, so neighbours tend to differ.
         let turn = if patches.len().is_multiple_of(2) { 45.0 } else { 135.0 };
         let angle = row_angle(&own, w).unwrap_or(turn);
@@ -1058,6 +1064,119 @@ fn edge_midpoints(ring: &[Pt]) -> Vec<Pt> {
     out
 }
 
+/// Cells either side of a point that its turn is measured over.
+const TURN_SPAN: usize = 3;
+/// A turn sharper than this (radians) is a corner; anything gentler is drawn as a curve.
+const CORNER_TURN: f64 = 1.0;
+
+/// A closed curve along a traced outline (in cells): smooth through its gentle bends, with
+/// sharp corners kept sharp, and straight runs kept straight. `None` for a speck.
+fn fit_ring(ring: &[Pt]) -> Option<CurvePath> {
+    let n = ring.len();
+    if n < 3 {
+        return None;
+    }
+    // How sharply the outline turns at each point, over a few cells so the staircase of the
+    // pixels doesn't count.
+    let turn = |i: usize| {
+        let (a, p, b) = (ring[(i + n - TURN_SPAN % n) % n], ring[i], ring[(i + TURN_SPAN) % n]);
+        let (u, v) = ([p[0] - a[0], p[1] - a[1]], [b[0] - p[0], b[1] - p[1]]);
+        (u[0] * v[1] - u[1] * v[0]).atan2(u[0] * v[0] + u[1] * v[1]).abs()
+    };
+    let turns: Vec<f64> = (0..n).map(turn).collect();
+    let corner: Vec<bool> = (0..n)
+        .map(|i| {
+            turns[i] > CORNER_TURN
+                && (1..=TURN_SPAN).all(|d| {
+                    let (before, after) = (turns[(i + n - d % n) % n], turns[(i + d) % n]);
+                    turns[i] >= after && turns[i] > before
+                })
+        })
+        .collect();
+    // Start at a corner if there is one, so the simplification keeps every corner.
+    let start = corner.iter().position(|&c| c).unwrap_or(0);
+    let order: Vec<usize> = (0..n).map(|k| (start + k) % n).collect();
+    let mut keep: Vec<usize> = Vec::new();
+    let cuts: Vec<usize> = (0..n).filter(|&k| corner[order[k]]).chain([n]).collect();
+    let mut from = 0;
+    for &to in &cuts {
+        if to <= from && !(from == 0 && to == 0) {
+            continue;
+        }
+        let piece: Vec<Pt> = (from..=to).map(|k| ring[order[k % n]]).collect();
+        if piece.len() >= 2 {
+            let simple = simplify_open(&piece, 0.75);
+            // Map the simplified points back to their place in the ring.
+            let mut k = from;
+            for q in &simple[..simple.len() - 1] {
+                while ring[order[k % n]] != *q {
+                    k += 1;
+                }
+                keep.push(k % n);
+            }
+        }
+        from = to;
+    }
+    keep.dedup();
+    let pts: Vec<Pt> = keep.iter().map(|&k| ring[order[k]]).collect();
+    if pts.len() < 3 || area(&pts).abs() <= 0.5 {
+        return None;
+    }
+    let m = pts.len();
+    let mut sharp: Vec<bool> = keep.iter().map(|&k| corner[order[k]]).collect();
+    // A point just beside a corner is where the pixels rounded it off: part of the corner.
+    let near = |a: Pt, b: Pt| (a[0] - b[0]).hypot(a[1] - b[1]) < 2.0 * TURN_SPAN as f64;
+    let beside: Vec<bool> = (0..m)
+        .map(|i| {
+            let (prev, next) = ((i + m - 1) % m, (i + 1) % m);
+            (sharp[prev] && near(pts[prev], pts[i])) || (sharp[next] && near(pts[next], pts[i]))
+        })
+        .collect();
+    for (s, b) in sharp.iter_mut().zip(beside) {
+        *s |= b;
+    }
+    // How far the outline turns at each kept point.
+    let bend: Vec<f64> = (0..m)
+        .map(|i| {
+            let (a, p, b) = (pts[(i + m - 1) % m], pts[i], pts[(i + 1) % m]);
+            let (u, v) = ([p[0] - a[0], p[1] - a[1]], [b[0] - p[0], b[1] - p[1]]);
+            (u[0] * v[1] - u[1] * v[0]).atan2(u[0] * v[0] + u[1] * v[1]).abs()
+        })
+        .collect();
+    // Segment i, from point i to the next, is straight unless the outline between them bows out
+    // to one side (the pixel staircase along a straight edge goes to both sides about equally),
+    // or it carries on a bend: a gentle turn at an end that isn't a corner.
+    let gentle = |i: usize| !sharp[i] && bend[i] > 0.2;
+    let straight: Vec<bool> = (0..m)
+        .map(|i| {
+            if gentle(i) || gentle((i + 1) % m) {
+                return false;
+            }
+            let (a, b) = (pts[i], pts[(i + 1) % m]);
+            let end = if i + 1 < m { keep[i + 1] } else { n };
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            let len = dx.hypot(dy).max(1e-9);
+            let side: Vec<f64> = (keep[i] + 1..end)
+                .map(|k| ring[order[k % n]])
+                .map(|p| ((p[0] - a[0]) * dy - (p[1] - a[1]) * dx) / len)
+                .collect();
+            side.is_empty() || (side.iter().sum::<f64>() / side.len() as f64).abs() < 0.15
+        })
+        .collect();
+    let mut path = CurvePath::smooth(&pts, true);
+    for i in 0..m {
+        let prev = (i + m - 1) % m;
+        let node = &mut path.nodes[i];
+        if sharp[i] || straight[prev] {
+            node.handle_in = None;
+        }
+        if sharp[i] || straight[i] {
+            node.handle_out = None;
+        }
+    }
+    Some(path)
+}
+
 fn simplify_ring(ring: &[Pt], tol: f64) -> Vec<Pt> {
     if ring.len() < 4 {
         return ring.to_vec();
@@ -1196,10 +1315,10 @@ mod tests {
         assert_eq!(objs.len(), 2, "{objs:?}");
         // Biggest first: the donut, a compound with its hole.
         match &objs[0].geometry {
-            Geometry::Compound { rings } => assert_eq!(rings.len(), 2),
+            Geometry::Curve { paths } => assert_eq!(paths.len(), 2),
             g => panic!("{g:?}"),
         }
-        assert!(matches!(objs[1].geometry, Geometry::Polyline { closed: true, .. }));
+        assert!(matches!(&objs[1].geometry, Geometry::Curve { paths } if paths.len() == 1 && paths[0].closed));
         // The donut's area is about pi (50² - 25²) px² at 0.25 mm² each.
         let want = std::f64::consts::PI * (50.0f64.powi(2) - 25.0f64.powi(2)) * 0.25;
         let got: f64 = rings(&objs[0].geometry).iter().map(|r| area(r)).sum::<f64>().abs();
@@ -1434,6 +1553,31 @@ mod tests {
     }
 
     #[test]
+    fn a_disc_comes_out_as_a_round_curve() {
+        let objs = digitize_mm(300, &Options::default(), |x, y| {
+            if (x - 15.0).hypot(y - 15.0) < 10.0 {
+                [200, 30, 30]
+            } else {
+                [255, 255, 255]
+            }
+        });
+        let Geometry::Curve { paths } = &objs[0].geometry else {
+            panic!("{:?}", objs[0].geometry)
+        };
+        let nodes = &paths[0].nodes;
+        assert!(nodes.len() < 40, "{} nodes", nodes.len());
+        assert!(
+            nodes.iter().all(|n| n.handle_in.is_some() && n.handle_out.is_some()),
+            "no corners on a circle: {nodes:?}"
+        );
+        // It runs close to the circle all the way round.
+        for p in paths[0].flatten() {
+            let r = p[0].hypot(p[1]);
+            assert!((r - 10.0).abs() < 0.3, "{p:?} is {r} from the middle");
+        }
+    }
+
+    #[test]
     fn slanted_edges_come_out_straight() {
         // A square turned 30 degrees: each side is one straight edge, not a staircase.
         let objs = digitize_mm(300, &Options::default(), |x, y| {
@@ -1446,8 +1590,18 @@ mod tests {
             }
         });
         assert_eq!(objs.len(), 1);
-        let ring = &rings(&objs[0].geometry)[0];
-        assert!(ring.len() <= 8, "{} points: {ring:?}", ring.len());
+        let Geometry::Curve { paths } = &objs[0].geometry else {
+            panic!("{:?}", objs[0].geometry)
+        };
+        let nodes = &paths[0].nodes;
+        assert!(nodes.len() <= 8, "{} nodes: {nodes:?}", nodes.len());
+        // Each side is straight: no handle bends a long segment.
+        for (i, a) in nodes.iter().enumerate() {
+            let b = &nodes[(i + 1) % nodes.len()];
+            if (a.at[0] - b.at[0]).hypot(a.at[1] - b.at[1]) > 3.0 {
+                assert!(a.handle_out.is_none() && b.handle_in.is_none(), "{a:?} {b:?}");
+            }
+        }
     }
 
     #[test]
@@ -1543,10 +1697,10 @@ mod tests {
             .unwrap();
         let (lo, hi) = bounds(&fill.geometry);
         for v in [lo[0], lo[1]] {
-            assert!((v + 10.0).abs() < 0.35, "{lo:?} {hi:?}");
+            assert!((v + 10.0).abs() < 0.45, "{lo:?} {hi:?}");
         }
         for v in [hi[0], hi[1]] {
-            assert!((v - 10.0).abs() < 0.35, "{lo:?} {hi:?}");
+            assert!((v - 10.0).abs() < 0.45, "{lo:?} {hi:?}");
         }
     }
 

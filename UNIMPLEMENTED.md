@@ -106,8 +106,8 @@ Entries are roughly ordered by importance within each section.
 
 ## Images
 
-- **Auto-digitizing.** Outlines are straight segments within about a quarter of a 0.3 mm cell of
-  the picture, so round shapes come out slightly faceted; no curves are fitted. Outlines of a
+- **Auto-digitizing.** Filled areas get curves fitted to their outlines, but drawn lines (sewn as
+  running or satin lines) are still straight segments. Outlines of a
   drawing come out as several strokes, broken at junctions. Photos become plain areas of color with
   no shading or dithering. Fill angles follow each patch's long axis, without regard to its
   neighbours. The background is skipped only when one color covers at least half of the picture's
