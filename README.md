@@ -116,7 +116,7 @@ cargo test --workspace
 | `tools` | Cross-check of output against pyembroidery |
 
 [AGENTS.md](AGENTS.md) covers the architecture and conventions, and
-[UNIMPLEMENTED.md](UNIMPLEMENTED.md) lists what is missing or unverified.
+[UNIMPLEMENTED.md](UNIMPLEMENTED.md) lists what is missing.
 
 ## License
 

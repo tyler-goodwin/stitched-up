@@ -5,35 +5,6 @@ feature lands, **delete its entry** (see AGENTS.md). Git history is the record o
 
 Entries are roughly ordered by importance within each section.
 
-## Unverified
-
-- **Real-machine sew-out.** One JEF has been sewn: a 50 x 33 mm filled oval with a
-  0.3 mm satin border and running lap, and 6 mm serif filled lettering, with no underlay or
-  trims, from an editor build that predated smart travel. The machine read the file, but the
-  fill looked rough and the thread broke a few times. Likely causes (not yet confirmed by a
-  second sew-out): no underlay, a border too narrow to cover that put about 1000 needle holes
-  of 0.6 mm or less along the edge, and untrimmed jumps. The editor now warns about all three.
-  Stitch quality (density, pull, trims, every stitch type) is otherwise unjudged.
-- **DST and PES.** Written from the format descriptions and read back by pyembroidery, never by a
-  machine. PES files hold only the PEC section (no outline data for editing software), their
-  hoop is not recorded, and trims in DST are the usual three small jumps.
-- **Hoop codes.** Header codes are known for 50x50, 110x110, 126x110, 140x200 and 200x200. Larger
-  hoops are written with code 0 (110x110), as pyembroidery does for designs that fit no hoop it
-  knows; whether a machine accepts that is untested. libembroidery's table disagrees on the codes.
-- **Giga Hoop split.** The two-file layout (right side first, left side turned by 180 degrees, each
-  centered on its own hoop B field, 50 mm shared) comes from Embird's tutorial and users' accounts,
-  not from a Janome specification. It has not been sewn, so neither the side order nor the
-  alignment is confirmed.
-- **Fourth hoop-clearance slot in the JEF header.** We copy the 140x200 values, as other
-  writers do. Its real meaning is unknown.
-- **Lock stitch pattern.** Tie-in/tie-off stitches are a 0.8 mm forward-and-back stroke at the
-  start and end of each object and around trims (`settings.lock_stitches`, on by default). The
-  length and shape are a reasonable guess, and a machine that adds its own locks on trim may
-  double up.
-- **Trim encoding.** A JEF trim is written as three zero-length jumps (`80 02 00 00`). The count
-  may be machine-dependent. The loose-thread warning assumes the machine leaves untrimmed jumps
-  alone; a machine set to cut long jumps by itself would make it a false alarm.
-
 ## Stitch generation
 
 - **Satin lettering.** Strokes are found by thinning a rasterized glyph, a heuristic tuned for

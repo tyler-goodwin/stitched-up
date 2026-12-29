@@ -144,17 +144,16 @@ trademarks of their owners: don't name anything so it implies endorsement.
 
 ## Unimplemented features
 
-`UNIMPLEMENTED.md` is the single list of what is missing, partly done, or unverified.
+`UNIMPLEMENTED.md` is the single list of what is missing or partly done.
 
 - When you implement a feature (or fully fix a gap), **delete its entry** from
   `UNIMPLEMENTED.md` in the same commit. Do not leave it checked off or struck through; git
   history is the record of what was done.
 - If you implement part of an entry, edit it so it describes only what is still missing.
-- If you discover a new gap, limitation, or unverified assumption while working, add it.
+- If you discover a new gap or limitation while working, add it.
 - Keep `README.md` and this file consistent with the list (for example the README states the
   project's status and the supported geometry/stitch types).
-- Don't claim something works on a real machine unless it has been sewn; keep such items under
-  "Unverified" until then.
+- Don't claim something works on a real machine unless it has been sewn.
 
 ## Git
 
