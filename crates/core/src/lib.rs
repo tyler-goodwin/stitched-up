@@ -29,6 +29,21 @@ pub mod svg;
 pub mod text;
 pub mod threads;
 
+/// Version and the git commit this was built from, such as `0.1.0 (d23435d0 2026-12-29)`,
+/// with `, modified` when the build had uncommitted changes.
+pub const BUILD: &str = env!("STITCHED_UP_BUILD");
+
 pub use compile::{Compiled, Stats, compile};
 pub use error::Error;
 pub use model::Project;
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn build_names_the_version_and_commit() {
+        let rest = super::BUILD
+            .strip_prefix(env!("CARGO_PKG_VERSION"))
+            .expect("starts with the version");
+        assert!(rest.starts_with(" (") && rest.ends_with(')'), "{rest}");
+    }
+}

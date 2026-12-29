@@ -142,7 +142,7 @@ Set `type` to one of these.
 | `motif`, `motif_mm` | `diamond`, `5` | The pattern for `motif`, as for `running` |
 | `inset_mm` | `0` | Stop this far inside the edge, or past it if negative |
 | `stagger` | `thirds` | Needle-drop pattern: `thirds`, `halves`, `aligned` or `random` |
-| `underlay` | `false` | Sew a sparse crosswise layer first |
+| `underlay` | `false` | Sew a sparse crosswise layer first (on for new shapes in the editor and SVG imports; dense fills over 900 mm² without it get a warning) |
 | `underlay_mm` | from settings | Row spacing of the underlay |
 | `outline` | `false` | Sew a running lap around the edge afterwards |
 | `border_mm` | `0` (none) | Sew a satin border this wide around the edge |
@@ -199,7 +199,7 @@ out, so older files keep sewing the same way. Where the two differ, both default
 | `lock_length_mm` | `0.8` | | Lock stitch length |
 | `underlay_spacing_mm` | `2` | | Row spacing of fill underlay and zig-zag underlay |
 | `satin_underlay_length_mm` | `2.5` | | Stitch length of satin's running underlay |
-| `trim_jumps` | `false` | | Trim the thread before long jumps |
+| `trim_jumps` | `false` | `true` | Trim the thread before long jumps (otherwise a warning counts the jumps left to cut by hand) |
 | `trim_threshold_mm` | `3` | | Jumps longer than this count as long |
 | `max_stitch_mm` | `12` | | Split stitches longer than this |
 | `min_text_height_mm` | `4` | | Warn about filled text shorter than this |

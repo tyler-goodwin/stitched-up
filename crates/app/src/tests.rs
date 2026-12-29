@@ -1995,10 +1995,27 @@ fn new_projects_save_thread_by_default_but_old_files_keep_their_setting() {
         h.app.project.settings.knockout,
         "a new design skips hidden fill"
     );
+    assert!(h.app.project.settings.trim_jumps, "and trims long jumps");
     let old = stitched_up_core::Project::from_json(r#"{"objects":[]}"#).unwrap();
     assert!(
-        !old.settings.knockout,
-        "a file that never mentioned it is unchanged"
+        !old.settings.knockout && !old.settings.trim_jumps,
+        "a file that never mentioned them is unchanged"
+    );
+}
+
+#[test]
+fn a_new_shape_sews_cleanly_without_warnings() {
+    let mut h = Harness::new();
+    make_rect(&mut h, [-30.0, -20.0], [30.0, 20.0]);
+    let obj = h.app.project.objects.last().unwrap();
+    assert!(matches!(
+        obj.stitch,
+        StitchSpec::Fill { underlay: true, .. }
+    ));
+    assert!(
+        h.app.preview.warnings.is_empty(),
+        "{:?}",
+        h.app.preview.warnings
     );
 }
 

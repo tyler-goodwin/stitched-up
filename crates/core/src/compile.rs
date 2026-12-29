@@ -44,6 +44,11 @@ const MIN_DENSITY_MM: f64 = 0.25;
 const MAX_DENSITY_MM: f64 = 0.8;
 /// Satin columns wider than this tend to snag.
 const MAX_SATIN_WIDTH_MM: f64 = 7.0;
+/// Satin narrower than this barely covers anything: its needle holes line up so close that
+/// they perforate the fabric and fray the thread.
+const MIN_SATIN_WIDTH_MM: f64 = 1.0;
+/// Dense fills larger than this (mm²) pucker the fabric without underlay.
+const UNDERLAY_AREA_MM2: f64 = 900.0;
 /// Satin lettering taller than this has strokes wider than `MAX_SATIN_WIDTH_MM`.
 const MAX_SATIN_TEXT_MM: f64 = 30.0;
 /// Stitch count above which we warn.
@@ -186,6 +191,44 @@ pub(crate) fn measure(design: &Design) -> Option<Stats> {
     })
 }
 
+/// Area of a ring, positive or negative by its winding.
+fn signed_area(r: &[[f64; 2]]) -> f64 {
+    let n = r.len();
+    (0..n)
+        .map(|i| r[i][0] * r[(i + 1) % n][1] - r[(i + 1) % n][0] * r[i][1])
+        .sum::<f64>()
+        / 2.0
+}
+
+/// Jumps longer than `threshold` (0.1 mm) that end without a trim, so their thread stays on
+/// the fabric.
+fn loose_jumps(design: &Design, threshold: f64) -> usize {
+    // Moving to the first stitch, or after a color change, leaves no thread behind.
+    let (mut at, mut from, mut trimmed, mut count) = ((0, 0), None, true, 0);
+    for op in &design.ops {
+        match *op {
+            Op::Stitch { x, y } => {
+                if let Some((fx, fy)) = from.take() {
+                    let d = f64::from(x - fx).hypot(f64::from(y - fy));
+                    if !trimmed && d > threshold {
+                        count += 1;
+                    }
+                }
+                trimmed = false;
+                at = (x, y);
+            }
+            Op::Jump { .. } => {
+                from.get_or_insert(at);
+            }
+            Op::Trim | Op::ColorChange => trimmed = true,
+        }
+        if let Op::Jump { x, y } = *op {
+            at = (x, y);
+        }
+    }
+    count
+}
+
 pub fn compile(project: &Project) -> Result<Compiled, Error> {
     let (blocks, notes) = plan_with_notes(project)?;
     let design = assemble(&blocks, &project.settings);
@@ -267,6 +310,35 @@ pub fn compile(project: &Project) -> Result<Compiled, Error> {
             StitchSpec::Fill { border_mm, .. } if border_mm > 0.0 => Some(border_mm),
             _ => None,
         };
+        if let Some(width_mm) = satin_width
+            && width_mm < MIN_SATIN_WIDTH_MM
+        {
+            warnings.push(format!(
+                "object {}: satin {width_mm} mm wide is too narrow to cover; its needle holes can cut the fabric and break thread",
+                i + 1
+            ));
+        }
+        if let StitchSpec::Fill {
+            underlay: false,
+            density_mm,
+            ..
+        } = obj.stitch
+            && density_mm <= 0.5
+        {
+            let area = obj
+                .geometry
+                .rings()
+                .iter()
+                .map(|(r, _)| signed_area(r))
+                .sum::<f64>()
+                .abs();
+            if area > UNDERLAY_AREA_MM2 {
+                warnings.push(format!(
+                    "object {}: a fill this large ({area:.0} mm²) puckers the fabric without underlay",
+                    i + 1
+                ));
+            }
+        }
         let split = project.settings.satin_split_mm;
         if let Some(width_mm) = satin_width
             && width_mm > MAX_SATIN_WIDTH_MM
@@ -277,6 +349,14 @@ pub fn compile(project: &Project) -> Result<Compiled, Error> {
                 i + 1
             ));
         }
+    }
+    let loose = loose_jumps(&design, project.settings.trim_threshold_mm * UNITS);
+    if loose > 0 {
+        warnings.push(format!(
+            "{loose} long jump{} leave{} loose thread to cut by hand; turn on trimming long jumps",
+            if loose == 1 { "" } else { "s" },
+            if loose == 1 { "s" } else { "" },
+        ));
     }
     if design.stitch_count() > MAX_STITCHES {
         warnings.push(format!(
@@ -415,7 +495,7 @@ mod tests {
 
         let text = |min: f64| {
             Project::from_json(&format!(
-                r##"{{"settings":{{"min_text_height_mm":{min}}},"objects":[{{"geometry":{{"type":"text","text":"Hi","x":0,"y":0,"height_mm":5}},
+                r##"{{"settings":{{"min_text_height_mm":{min},"trim_jumps":true}},"objects":[{{"geometry":{{"type":"text","text":"Hi","x":0,"y":0,"height_mm":5}},
                 "stitch":{{"type":"fill"}},"color":"#000000"}}]}}"##
             ))
             .unwrap()
@@ -429,7 +509,7 @@ mod tests {
         let mk = |h: f64, stitch: &str| {
             compile(
                 &Project::from_json(&format!(
-                    r##"{{"hoop":"200x200","objects":[{{"geometry":{{"type":"text","text":"Hi","x":-20,"y":10,"height_mm":{h}}},
+                    r##"{{"hoop":"200x200","settings":{{"trim_jumps":true}},"objects":[{{"geometry":{{"type":"text","text":"Hi","x":-20,"y":10,"height_mm":{h}}},
                     "stitch":{stitch},"color":"#000000"}}]}}"##
                 ))
                 .unwrap(),
@@ -452,7 +532,7 @@ mod tests {
                 .any(|w| w.contains("use a fill"))
         );
         assert!(
-            mk(40.0, r#"{"type":"fill"}"#).is_empty(),
+            mk(40.0, r#"{"type":"fill","underlay":true}"#).is_empty(),
             "big filled text is fine"
         );
     }
@@ -987,6 +1067,69 @@ mod tests {
     }
 
     #[test]
+    fn narrow_satin_and_bare_large_fills_are_flagged() {
+        let warns = |geometry: &str, stitch: &str| {
+            compile(
+                &Project::from_json(&format!(
+                    r##"{{"settings":{{"trim_jumps":true}},"objects":[{{"geometry":{geometry},"stitch":{stitch},"color":"#000000"}}]}}"##
+                ))
+                .unwrap(),
+            )
+            .unwrap()
+            .warnings
+        };
+        let oval = r#"{"type":"ellipse","cx":0,"cy":0,"rx":25,"ry":16}"#;
+        let has = |w: Vec<String>, s: &str| w.iter().any(|w| w.contains(s));
+        assert!(has(
+            warns(oval, r#"{"type":"fill","underlay":true,"border_mm":0.3}"#),
+            "too narrow"
+        ));
+        assert!(has(
+            warns(oval, r#"{"type":"satin","width_mm":0.5}"#),
+            "too narrow"
+        ));
+        assert!(warns(oval, r#"{"type":"fill","underlay":true,"border_mm":2.5}"#).is_empty());
+        assert!(has(warns(oval, r#"{"type":"fill"}"#), "without underlay"));
+        // A small fill, or a sparse one, sews fine without.
+        let small = r#"{"type":"ellipse","cx":0,"cy":0,"rx":10,"ry":10}"#;
+        assert!(warns(small, r#"{"type":"fill"}"#).is_empty());
+        assert!(!has(
+            warns(oval, r#"{"type":"fill","density_mm":0.7}"#),
+            "without underlay"
+        ));
+    }
+
+    #[test]
+    fn untrimmed_long_jumps_are_counted() {
+        let mk = |trim: bool, gap: f64| {
+            Project::from_json(&format!(
+                r##"{{"settings":{{"trim_jumps":{trim}}},"objects":[
+                {{"geometry":{{"type":"polyline","points":[[0,0],[10,0]]}},"stitch":{{"type":"running"}},"color":"#000000"}},
+                {{"geometry":{{"type":"polyline","points":[[{a},0],[{b},0]]}},"stitch":{{"type":"running"}},"color":"#000000"}}]}}"##,
+                a = 10.0 + gap,
+                b = 20.0 + gap
+            ))
+            .unwrap()
+        };
+        let loose = |p: &Project| {
+            compile(p)
+                .unwrap()
+                .warnings
+                .iter()
+                .any(|w| w.contains("loose thread"))
+        };
+        assert!(loose(&mk(false, 20.0)));
+        assert!(!loose(&mk(true, 20.0)), "trimmed");
+        assert!(!loose(&mk(false, 2.0)), "shorter than the trim threshold");
+        // The move from the hoop center to the first stitch leaves no thread.
+        let far = Project::from_json(
+            r##"{"objects":[{"geometry":{"type":"polyline","points":[[40,40],[50,40]]},"stitch":{"type":"running"},"color":"#000000"}]}"##,
+        )
+        .unwrap();
+        assert!(!loose(&far));
+    }
+
+    #[test]
     fn locks_surround_a_trim() {
         let json = r##"{"settings":{"trim_jumps":true},"objects":[
           {"geometry":{"type":"polyline","points":[[0,0],[10,0]]},"stitch":{"type":"running"},"color":"#000000"},
@@ -1008,7 +1151,7 @@ mod tests {
 
     fn text_project(text: &str, height: f64, stitch: &str) -> Project {
         Project::from_json(&format!(
-            r##"{{"objects":[{{"geometry":{{"type":"text","text":{text:?},"x":-20,"y":5,"height_mm":{height}}},"stitch":{stitch},"color":"#000000"}}]}}"##
+            r##"{{"settings":{{"trim_jumps":true}},"objects":[{{"geometry":{{"type":"text","text":{text:?},"x":-20,"y":5,"height_mm":{height}}},"stitch":{stitch},"color":"#000000"}}]}}"##
         ))
         .unwrap()
     }

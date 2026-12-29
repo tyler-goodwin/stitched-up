@@ -6,7 +6,7 @@ use stitched_up_core::threads::Chart;
 use stitched_up_core::{Project, compile, preview};
 
 #[derive(Parser)]
-#[command(version, about = "Design JEF embroidery files for Janome machines")]
+#[command(version = stitched_up_core::BUILD, about = "Design JEF embroidery files for Janome machines")]
 struct Cli {
     #[command(subcommand)]
     command: Command,

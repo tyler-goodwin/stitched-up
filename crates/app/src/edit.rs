@@ -1238,7 +1238,7 @@ pub fn default_fill() -> StitchSpec {
         density_mm: 0.4,
         angle_deg: 0.0,
         stitch_length_mm: 3.5,
-        underlay: false,
+        underlay: true,
         underlay_mm: None,
         outline: false,
         border_mm: 0.0,

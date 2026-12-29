@@ -455,6 +455,10 @@ impl App {
                         ui.close();
                     }
                 });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(RichText::new(stitched_up_core::BUILD).weak())
+                        .on_hover_text("Version and the git commit it was built from");
+                });
             });
         });
     }

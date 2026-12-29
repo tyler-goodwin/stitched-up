@@ -5,9 +5,9 @@ export a `.jef` file to copy to a USB stick. It also writes `.dst` and `.pes` fo
 
 ![The editor showing a star badge as stitches, with tools on the left and stitch settings on the right](docs/editor.png)
 
-> **Early days:** nothing made with stitched-up has been sewn on a real machine yet. The files
-> are only checked against [pyembroidery](https://github.com/EmbroidePy/pyembroidery), so try
-> scrap fabric first.
+> **Early days:** only one test patch made with stitched-up has been sewn so far, and it came out
+> rough. The files are otherwise only checked against
+> [pyembroidery](https://github.com/EmbroidePy/pyembroidery), so try scrap fabric first.
 
 ## Quick start
 

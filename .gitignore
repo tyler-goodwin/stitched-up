@@ -2,3 +2,4 @@
 *.jef
 *.svg
 !examples/*.svg
+/temp

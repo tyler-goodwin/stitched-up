@@ -7,9 +7,13 @@ Entries are roughly ordered by importance within each section.
 
 ## Unverified
 
-- **Real-machine sew-out.** No output has been sewn on any machine. Format correctness is checked
-  only against pyembroidery, and stitch quality (density, pull, trims, every stitch type) is
-  unjudged. Findings from the first sew-out should become entries below.
+- **Real-machine sew-out.** One JEF has been sewn: a 50 x 33 mm filled oval with a
+  0.3 mm satin border and running lap, and 6 mm serif filled lettering, with no underlay or
+  trims, from an editor build that predated smart travel. The machine read the file, but the
+  fill looked rough and the thread broke a few times. Likely causes (not yet confirmed by a
+  second sew-out): no underlay, a border too narrow to cover that put about 1000 needle holes
+  of 0.6 mm or less along the edge, and untrimmed jumps. The editor now warns about all three.
+  Stitch quality (density, pull, trims, every stitch type) is otherwise unjudged.
 - **DST and PES.** Written from the format descriptions and read back by pyembroidery, never by a
   machine. PES files hold only the PEC section (no outline data for editing software), their
   hoop is not recorded, and trims in DST are the usual three small jumps.
@@ -33,7 +37,9 @@ Entries are roughly ordered by importance within each section.
 
 - **Satin lettering.** Strokes are found by thinning a rasterized glyph, a heuristic tuned for
   strokes of roughly 1.5 to 7 mm (warnings below 4 mm and above 30 mm tall). Strokes are pulled
-  back where they meet, but some overlap remains at junctions. Strokes inside a letter are joined
+  back where they meet, but some overlap remains at junctions, and where several strokes meet at a
+  point (the middle of W, the spine of S) the stitches fan from one spot. Serif fonts below
+  about 8 mm come out ragged. Strokes inside a letter are joined
   by travel stitches with `settings.optimize_order`; separate letters are still joined by jumps
   unless `settings.join_gap_mm` covers the gap. Underlay is a center run only, and `width_mm` is
   ignored.

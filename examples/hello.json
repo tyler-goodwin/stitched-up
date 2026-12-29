@@ -2,12 +2,12 @@
   "version": 1,
   "name": "hello",
   "hoop": "110x110",
-  "settings": { "trim_jumps": false },
+  "settings": { "trim_jumps": true },
   "objects": [
     {
       "id": "badge",
       "geometry": { "type": "ellipse", "cx": 0, "cy": 0, "rx": 30, "ry": 22 },
-      "stitch": { "type": "fill", "density_mm": 0.4, "angle_deg": 45, "stitch_length_mm": 3.5 },
+      "stitch": { "type": "fill", "density_mm": 0.4, "angle_deg": 45, "stitch_length_mm": 3.5, "underlay": true },
       "color": "#1e77ac"
     },
     {

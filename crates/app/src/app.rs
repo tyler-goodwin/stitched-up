@@ -313,6 +313,7 @@ pub fn blank_project() -> Project {
             auto_underlay_mm: 3.5,
             smart_travel: true,
             optimize_order: true,
+            trim_jumps: true,
             ..Settings::default()
         },
         guides: Vec::new(),

@@ -2241,7 +2241,7 @@ fn crate_default_fill() -> StitchSpec {
         density_mm: 0.4,
         angle_deg: 0.0,
         stitch_length_mm: 3.5,
-        underlay: false,
+        underlay: true,
         underlay_mm: None,
         outline: false,
         border_mm: 0.0,
@@ -2777,7 +2777,8 @@ mod tests {
         );
         let project = crate::model::Project {
             objects: r.objects,
-            ..crate::model::Project::from_json(r#"{"objects":[]}"#).unwrap()
+            ..crate::model::Project::from_json(r#"{"settings":{"trim_jumps":true},"objects":[]}"#)
+                .unwrap()
         };
         let c = crate::compile::compile(&project).unwrap();
         assert!(c.stats.stitches > 1000, "{} stitches", c.stats.stitches);
