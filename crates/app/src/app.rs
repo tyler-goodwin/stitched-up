@@ -227,6 +227,8 @@ pub struct App {
     pub drag: Drag,
     /// The handle being dragged and the geometry as it was when the drag began.
     pub handle_drag: Option<(crate::edit::Handle, stitched_up_core::model::Geometry)>,
+    /// The node of the selected curve last clicked or dragged (counted through all its paths).
+    pub node: Option<usize>,
     /// A group-box handle being dragged: the handle and each selected object's original shape.
     pub group_resize: Option<(
         crate::edit::Handle,
@@ -444,6 +446,7 @@ impl App {
             need_fit: true,
             drag: Drag::None,
             handle_drag: None,
+            node: None,
             group_resize: None,
             assets: Default::default(),
             ref_cache: Default::default(),
@@ -1111,6 +1114,7 @@ impl App {
             None => {
                 self.selected = None;
                 self.extra.clear();
+                self.node = None;
             }
         }
     }
@@ -1130,6 +1134,9 @@ impl App {
 
     /// Select exactly these objects (the last becomes the primary one).
     pub fn select_set(&mut self, mut indices: Vec<usize>) {
+        if indices.last().copied() != self.selected {
+            self.node = None;
+        }
         let n = self.project.objects.len();
         indices.retain(|&i| i < n);
         let mut indices = edit::expand_groups(&self.project, &indices, self.entered_group);
@@ -1552,15 +1559,21 @@ impl App {
     }
 
     pub fn finish_polyline(&mut self) {
+        self.finish_line(false);
+    }
+
+    /// End the line being drawn; `closed` joins its last point back to the first.
+    pub fn finish_line(&mut self, closed: bool) {
         let mut pts = std::mem::take(&mut self.pending);
         pts.dedup_by(|a, b| (a[0] - b[0]).hypot(a[1] - b[1]) < 0.05);
+        let closed = closed && pts.len() >= 3;
         if self.tool == Tool::Curve && pts.len() >= 2 {
-            let path = stitched_up_core::model::CurvePath::smooth(&pts, false);
+            let path = stitched_up_core::model::CurvePath::smooth(&pts, closed);
             self.add_object(Geometry::Curve { paths: vec![path] });
         } else if self.tool == Tool::Polyline && pts.len() >= 2 {
             self.add_object(stitched_up_core::model::Geometry::Polyline {
                 points: pts,
-                closed: false,
+                closed,
             });
         }
     }

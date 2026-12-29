@@ -54,8 +54,8 @@ Entries are roughly ordered by importance within each section.
   so curves lose their handles and only undo brings the parts back.
 - **Two-color borders.** Color grouping ignores a border's own thread, so several such objects
   change thread more often than they need to.
-- **Curves.** A curve's paths can't be joined, split or drawn closed by clicking the first node
-  (tick "Closed" in the inspector), and there is no button to make a node smooth or a corner.
+- **Curves.** Joining always takes the two nearest open ends (you can't pick which paths), and
+  only one node can be selected at a time.
 - **Transforms and structure.** Rotation and flipping are applied to the geometry, so there is no
   stored transform, and there are no reusable components.
 - **Thread brands.** Objects always use a Janome color. A chart (Brother's, or one loaded from a

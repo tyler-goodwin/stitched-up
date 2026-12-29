@@ -48,6 +48,8 @@ back into an editable design.
 | Fit the view | Home |
 | Finish a polyline or curve | Enter |
 | Add / delete a point | Double-click a segment / Ctrl+click a point |
+| Close a line while drawing | Click its first point |
+| Smooth, corner or split a curve node | Click the node, then use the buttons in the inspector |
 | Add to the selection | Shift+click, or Shift+drag a box |
 | Group / ungroup | Ctrl+G / Ctrl+Shift+G |
 | Edit inside a group / leave it | Double-click it / Esc |

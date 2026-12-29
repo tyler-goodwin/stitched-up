@@ -270,6 +270,12 @@ impl App {
                 }
                 Tool::Select if grabbed.is_some() => {
                     let handle = grabbed.unwrap();
+                    if let edit::Handle::Point(n) | edit::Handle::In(n) | edit::Handle::Out(n) =
+                        handle
+                        && matches!(self.selected_geometry(), Some(Geometry::Curve { .. }))
+                    {
+                        self.node = Some(n);
+                    }
                     if self.extra.is_empty() && scale_grab.is_none() {
                         let original = self.selected_geometry().cloned();
                         self.handle_drag = original.map(|g| (handle, g));
@@ -492,7 +498,19 @@ impl App {
                 self.ref_adjust = None;
             }
             let ctrl = ui.input(|i| i.modifiers.command);
-            let removed = self.tool == Tool::Select && ctrl && self.remove_point_at(rect, p);
+            // A click on a node of the selected curve picks that node.
+            let mut picked = false;
+            if self.tool == Tool::Select
+                && !ctrl
+                && matches!(self.selected_geometry(), Some(Geometry::Curve { .. }))
+                && let Some(edit::Handle::Point(n) | edit::Handle::In(n) | edit::Handle::Out(n)) =
+                    self.handle_at(rect, p)
+            {
+                self.node = Some(n);
+                picked = true;
+            }
+            let removed =
+                picked || self.tool == Tool::Select && ctrl && self.remove_point_at(rect, p);
             if !removed {
                 match self.tool {
                     Tool::Select => match (
@@ -516,8 +534,16 @@ impl App {
                         }
                     },
                     Tool::Polyline | Tool::Curve => {
-                        let p = self.snapped(w, alt_now);
-                        self.pending.push(p)
+                        // Clicking the first point again closes the line.
+                        let first = self.pending.first().map(|&f| self.view.to_screen(rect, f));
+                        if self.pending.len() >= 3
+                            && first.is_some_and(|f| f.distance(p) <= HANDLE_PX)
+                        {
+                            self.finish_line(true);
+                        } else {
+                            let p = self.snapped(w, alt_now);
+                            self.pending.push(p)
+                        }
                     }
                     Tool::Text => self.add_text_at(w),
                     _ => {}

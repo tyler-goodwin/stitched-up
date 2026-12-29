@@ -3154,3 +3154,45 @@ fn a_custom_hoop_sets_the_sewing_area_and_the_file_hoop() {
         h.app.preview.warnings
     );
 }
+
+#[test]
+fn clicking_the_first_point_closes_a_line_being_drawn() {
+    for tool in [Tool::Polyline, Tool::Curve] {
+        let mut h = Harness::new();
+        h.app.tool = tool;
+        for p in [[-20.0, -20.0], [20.0, -20.0], [20.0, 20.0], [-20.0, 20.0]] {
+            h.click(h.at(p));
+        }
+        h.click(h.at([-20.0, -20.0]));
+        assert_eq!(h.app.project.objects.len(), 1, "{tool:?}");
+        match &h.app.project.objects[0].geometry {
+            Geometry::Polyline { points, closed } => assert!(*closed && points.len() == 4),
+            Geometry::Curve { paths } => assert!(paths[0].closed && paths[0].nodes.len() == 4),
+            g => panic!("{g:?}"),
+        }
+        assert!(h.app.pending.is_empty());
+    }
+}
+
+#[test]
+fn a_clicked_curve_node_can_be_made_a_corner() {
+    let mut h = Harness::new();
+    h.app.tool = Tool::Curve;
+    for p in [[-20.0, 0.0], [0.0, -15.0], [20.0, 0.0]] {
+        h.click(h.at(p));
+    }
+    h.app.finish_polyline();
+    h.frame(vec![]);
+    assert_eq!(h.app.selected, Some(0));
+    h.click(h.at([0.0, -15.0]));
+    assert_eq!(h.app.node, Some(1), "the middle node is picked");
+    assert_eq!(h.app.selected, Some(0), "and the curve stays selected");
+    if let Geometry::Curve { paths } = &mut h.app.project.objects[0].geometry {
+        assert!(crate::edit::is_smooth(paths, 1));
+        crate::edit::make_corner(paths, 1);
+        assert!(!crate::edit::is_smooth(paths, 1));
+    }
+    // Selecting something else forgets the node.
+    h.click(h.at([55.0, 50.0]));
+    assert_eq!(h.app.node, None);
+}

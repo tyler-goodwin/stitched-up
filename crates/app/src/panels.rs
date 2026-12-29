@@ -494,7 +494,7 @@ impl App {
                         .into(),
                 ),
                 Some(Geometry::Curve { .. }) => Some(
-                    "Drag nodes and handles. Double-click the line to add a node. Ctrl+click a node or handle to delete it."
+                    "Drag nodes and handles. Click a node to make it smooth, a corner, or split there. Double-click the line to add a node. Ctrl+click a node or handle to delete it."
                         .into(),
                 ),
                 Some(Geometry::Text { .. }) => Some("Drag to move. Drag a corner to scale the text.".into()),
@@ -523,7 +523,7 @@ impl App {
                 "Text: click where the text should start (its baseline). Esc to cancel.".into(),
             ),
             Tool::Curve if !self.pending.is_empty() => Some(format!(
-                "Curve: {} points placed. Double-click or Enter to finish, Esc to cancel.",
+                "Curve: {} points placed. Double-click or Enter to finish, click the first point to close it, Esc to cancel.",
                 self.pending.len()
             )),
             Tool::Curve => Some("Curve: click points for a smooth line to run through. Esc to cancel.".into()),
@@ -534,7 +534,7 @@ impl App {
                         .into()
                 }
                 n => format!(
-                    "Polyline: {n} points placed. Click to add more, double-click or Enter to finish, Esc to cancel."
+                    "Polyline: {n} points placed. Click to add more, double-click or Enter to finish, click the first point to close it, Esc to cancel."
                 ),
             }),
         }
@@ -1560,6 +1560,42 @@ impl App {
                     if let [path] = paths.as_mut_slice() {
                         ui.label("Closed");
                         ui.checkbox(&mut path.closed, "");
+                        ui.end_row();
+                    }
+                    let total: usize = paths.iter().map(|p| p.nodes.len()).sum();
+                    if let Some(n) = self.node.filter(|&n| n < total) {
+                        ui.label(format!("Node {}", n + 1));
+                        ui.horizontal(|ui| {
+                            let smooth = edit::is_smooth(paths, n);
+                            if ui.selectable_label(smooth, "Smooth").clicked() {
+                                edit::make_smooth(paths, n);
+                            }
+                            if ui.selectable_label(!smooth, "Corner").clicked() {
+                                edit::make_corner(paths, n);
+                            }
+                            if ui
+                                .button("Split here")
+                                .on_hover_text("Open a closed path at this node, or cut an open one in two")
+                                .clicked()
+                                && edit::split_at(paths, n)
+                            {
+                                self.node = None;
+                            }
+                        });
+                        ui.end_row();
+                    }
+                    if paths.iter().any(|p| !p.closed) {
+                        ui.label("");
+                        let open = paths.iter().filter(|p| !p.closed).count();
+                        let label = if open >= 2 { "Join nearest ends" } else { "Close path" };
+                        if ui
+                            .button(label)
+                            .on_hover_text("Join the two open paths whose ends are nearest, or close the only open one")
+                            .clicked()
+                        {
+                            edit::join_paths(paths);
+                            self.node = None;
+                        }
                         ui.end_row();
                     }
                 }

@@ -1180,6 +1180,188 @@ pub fn insert_node(paths: &mut [CurvePath], p: [f64; 2], tol: f64) -> bool {
     true
 }
 
+/// Which path node `i` (counted through all paths) is in, and its place there.
+pub fn node_place(paths: &[CurvePath], mut i: usize) -> Option<(usize, usize)> {
+    for (k, p) in paths.iter().enumerate() {
+        if i < p.nodes.len() {
+            return Some((k, i));
+        }
+        i -= p.nodes.len();
+    }
+    None
+}
+
+/// Whether node `i` has both handles in one straight line through it.
+pub fn is_smooth(paths: &[CurvePath], i: usize) -> bool {
+    let Some((k, j)) = node_place(paths, i) else {
+        return false;
+    };
+    let n = paths[k].nodes[j];
+    match (n.handle_in, n.handle_out) {
+        (Some(a), Some(b)) => {
+            let (u, v) = (
+                [a[0] - n.at[0], a[1] - n.at[1]],
+                [b[0] - n.at[0], b[1] - n.at[1]],
+            );
+            let (lu, lv) = (u[0].hypot(u[1]), v[0].hypot(v[1]));
+            lu > 1e-6 && lv > 1e-6 && (u[0] * v[0] + u[1] * v[1]) / (lu * lv) < -0.999
+        }
+        _ => false,
+    }
+}
+
+/// Make node `i` smooth: handles in line, along the direction from the node before it to the one
+/// after, each a third of the way to its neighbour.
+pub fn make_smooth(paths: &mut [CurvePath], i: usize) {
+    let Some((k, j)) = node_place(paths, i) else {
+        return;
+    };
+    let path = &mut paths[k];
+    let n = path.nodes.len();
+    let at = path.nodes[j].at;
+    let neighbour = |d: isize| -> Option<[f64; 2]> {
+        let m = j as isize + d;
+        if path.closed {
+            Some(path.nodes[m.rem_euclid(n as isize) as usize].at)
+        } else {
+            (0..n as isize)
+                .contains(&m)
+                .then(|| path.nodes[m as usize].at)
+        }
+    };
+    let (prev, next) = (neighbour(-1), neighbour(1));
+    let dir = match (prev, next) {
+        (Some(a), Some(b)) => [b[0] - a[0], b[1] - a[1]],
+        (Some(a), None) => [at[0] - a[0], at[1] - a[1]],
+        (None, Some(b)) => [b[0] - at[0], b[1] - at[1]],
+        (None, None) => return,
+    };
+    let len = dir[0].hypot(dir[1]);
+    if len < 1e-9 {
+        return;
+    }
+    let u = [dir[0] / len, dir[1] / len];
+    let reach = |p: Option<[f64; 2]>| p.map(|p| (p[0] - at[0]).hypot(p[1] - at[1]) / 3.0);
+    let node = &mut path.nodes[j];
+    node.handle_in = reach(prev).map(|r| [at[0] - u[0] * r, at[1] - u[1] * r]);
+    node.handle_out = reach(next).map(|r| [at[0] + u[0] * r, at[1] + u[1] * r]);
+}
+
+/// Make node `i` a sharp corner: no handles, so the segments on both sides of it run straight
+/// into it.
+pub fn make_corner(paths: &mut [CurvePath], i: usize) {
+    if let Some(n) = node_mut(paths, i) {
+        n.handle_in = None;
+        n.handle_out = None;
+    }
+}
+
+/// Cut the curve at node `i`: a closed path opens there, an open one becomes two (the node is
+/// kept at the end of one and the start of the other). False if there is nothing to cut.
+pub fn split_at(paths: &mut Vec<CurvePath>, i: usize) -> bool {
+    let Some((k, j)) = node_place(paths, i) else {
+        return false;
+    };
+    let path = &mut paths[k];
+    if path.closed {
+        path.nodes.rotate_left(j);
+        let first = path.nodes[0];
+        path.nodes.push(first);
+        // The ends have no segment beyond them.
+        path.nodes[0].handle_in = None;
+        if let Some(last) = path.nodes.last_mut() {
+            last.handle_out = None;
+        }
+        path.closed = false;
+        return true;
+    }
+    if j == 0 || j + 1 >= path.nodes.len() {
+        return false;
+    }
+    let mut rest: Vec<Node> = path.nodes.split_off(j);
+    let mut end = rest[0];
+    end.handle_out = None;
+    path.nodes.push(end);
+    rest[0].handle_in = None;
+    paths.insert(
+        k + 1,
+        CurvePath {
+            nodes: rest,
+            closed: false,
+        },
+    );
+    true
+}
+
+/// Join the two open paths whose ends are nearest each other into one, with a straight segment
+/// between them (or merging the ends where they touch). With a single open path left, close it.
+/// False if there are no open paths.
+pub fn join_paths(paths: &mut Vec<CurvePath>) -> bool {
+    let open: Vec<usize> = (0..paths.len())
+        .filter(|&k| !paths[k].closed && paths[k].nodes.len() >= 2)
+        .collect();
+    if open.len() < 2 {
+        return match open.first() {
+            Some(&k) if paths[k].nodes.len() >= 3 => {
+                paths[k].closed = true;
+                true
+            }
+            _ => false,
+        };
+    }
+    let ends = |k: usize| {
+        let n = &paths[k].nodes;
+        (n[0].at, n[n.len() - 1].at)
+    };
+    let d = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+    // (distance, a, b, reverse a, reverse b): a's end meets b's start after the reversals.
+    let mut best: Option<(f64, usize, usize, bool, bool)> = None;
+    for &a in &open {
+        for &b in &open {
+            if a >= b {
+                continue;
+            }
+            let ((a0, a1), (b0, b1)) = (ends(a), ends(b));
+            for (dist, ra, rb) in [
+                (d(a1, b0), false, false),
+                (d(a1, b1), false, true),
+                (d(a0, b0), true, false),
+                (d(a0, b1), true, true),
+            ] {
+                if best.is_none_or(|bb| dist < bb.0) {
+                    best = Some((dist, a, b, ra, rb));
+                }
+            }
+        }
+    }
+    let Some((gap, a, b, ra, rb)) = best else {
+        return false;
+    };
+    let reverse = |p: &mut CurvePath| {
+        p.nodes.reverse();
+        for n in &mut p.nodes {
+            std::mem::swap(&mut n.handle_in, &mut n.handle_out);
+        }
+    };
+    let mut second = paths.remove(b);
+    let first = &mut paths[a];
+    if ra {
+        reverse(first);
+    }
+    if rb {
+        reverse(&mut second);
+    }
+    if gap < 0.05 {
+        // The ends touch: one node, with the handle from each side.
+        let joint = second.nodes.remove(0);
+        if let Some(last) = first.nodes.last_mut() {
+            last.handle_out = joint.handle_out;
+        }
+    }
+    first.nodes.extend(second.nodes);
+    true
+}
+
 /// Remove node `i` (a path keeps at least two).
 pub fn remove_node(paths: &mut [CurvePath], mut i: usize) {
     for p in paths {
@@ -1825,6 +2007,85 @@ mod tests {
         assert!((lo[1] - 10.0).abs() < 1e-9 && (hi[1] - 12.0).abs() < 1e-9);
         let (lo, hi) = out[1].1.bounds().unwrap();
         assert!((lo[1] + 12.0).abs() < 1e-9 && (hi[1] + 10.0).abs() < 1e-9);
+    }
+
+    fn line(pts: &[[f64; 2]], closed: bool) -> CurvePath {
+        CurvePath {
+            nodes: pts.iter().map(|&p| Node::corner(p)).collect(),
+            closed,
+        }
+    }
+
+    #[test]
+    fn a_node_turns_smooth_and_back_to_a_corner() {
+        let mut paths = vec![line(&[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]], false)];
+        assert!(!is_smooth(&paths, 1));
+        make_smooth(&mut paths, 1);
+        assert!(is_smooth(&paths, 1));
+        let n = paths[0].nodes[1];
+        // In line with the neighbours' direction, (10, 10) - (0, 0).
+        let (a, b) = (n.handle_in.unwrap(), n.handle_out.unwrap());
+        assert!(((b[1] - a[1]) - (b[0] - a[0])).abs() < 1e-9, "{a:?} {b:?}");
+        make_corner(&mut paths, 1);
+        assert_eq!(paths[0].nodes[1].handle_in, None);
+        assert!(!is_smooth(&paths, 1));
+        // An end node gets one handle and is still not a "smooth" pair.
+        make_smooth(&mut paths, 0);
+        assert!(paths[0].nodes[0].handle_in.is_none() && paths[0].nodes[0].handle_out.is_some());
+    }
+
+    #[test]
+    fn splitting_opens_a_closed_path_or_cuts_an_open_one() {
+        let mut closed = vec![line(
+            &[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
+            true,
+        )];
+        assert!(split_at(&mut closed, 2));
+        assert!(!closed[0].closed);
+        let at: Vec<_> = closed[0].nodes.iter().map(|n| n.at).collect();
+        assert_eq!(
+            at,
+            vec![
+                [10.0, 10.0],
+                [0.0, 10.0],
+                [0.0, 0.0],
+                [10.0, 0.0],
+                [10.0, 10.0]
+            ]
+        );
+        let mut open = vec![line(&[[0.0, 0.0], [5.0, 0.0], [10.0, 0.0]], false)];
+        assert!(!split_at(&mut open, 0), "nothing to cut at an end");
+        assert!(split_at(&mut open, 1));
+        assert_eq!(open.len(), 2);
+        assert_eq!(open[0].nodes.last().unwrap().at, [5.0, 0.0]);
+        assert_eq!(open[1].nodes[0].at, [5.0, 0.0]);
+    }
+
+    #[test]
+    fn joining_links_the_nearest_ends_and_then_closes() {
+        let mut paths = vec![
+            line(&[[0.0, 0.0], [10.0, 0.0]], false),
+            // Drawn the other way: its far end is the near one.
+            line(&[[10.0, 10.0], [10.0, 0.0]], false),
+        ];
+        assert!(join_paths(&mut paths));
+        assert_eq!(paths.len(), 1);
+        let at: Vec<_> = paths[0].nodes.iter().map(|n| n.at).collect();
+        assert_eq!(
+            at,
+            vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]],
+            "touching ends merge"
+        );
+        assert!(join_paths(&mut paths));
+        assert!(paths[0].closed);
+        assert!(!join_paths(&mut paths), "nothing left to join");
+        // Two ends apart are joined by a straight segment, keeping every node.
+        let mut apart = vec![
+            line(&[[0.0, 0.0], [5.0, 0.0]], false),
+            line(&[[8.0, 0.0], [12.0, 0.0]], false),
+        ];
+        assert!(join_paths(&mut apart));
+        assert_eq!(apart[0].nodes.len(), 4);
     }
 
     #[test]
