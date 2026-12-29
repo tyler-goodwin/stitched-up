@@ -85,8 +85,8 @@ Entries are roughly ordered by importance within each section.
 - **Other formats.** Nothing but JEF can be read, and only JEF, DST and PES are written.
 - **Giga Hoop.** Only JEF exports are split into the two positions, and the place of the cut can't be
   chosen. No alignment marks are added. The stitch player shows the design before it is split.
-- **Machine-specific hoops.** Every hoop is offered whatever the machine, and custom sizes can't be
-  entered.
+- **Machine-specific hoops.** Every hoop is offered whatever the machine. A custom sewing area is
+  marked in the file as the smallest listed hoop that holds it, so the machine shows that hoop.
 
 ## Application
 

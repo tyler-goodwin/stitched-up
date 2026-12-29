@@ -338,8 +338,8 @@ pub fn compile(project: &Project) -> Result<Compiled, Error> {
     let stats = measure(&design).ok_or(Error::Empty)?;
     let (min_x, min_y, max_x, max_y) = design.bounds().ok_or(Error::Empty)?;
 
-    let hoop: jef::Hoop = project.hoop.into();
-    let (hw, hh) = hoop.size_mm();
+    let hoop: jef::Hoop = project.file_hoop().into();
+    let (hw, hh) = project.hoop_size();
     let mut warnings = notes;
     let mut fixes: Vec<(usize, Fix)> = Vec::new();
     let (w, h) = (
@@ -355,7 +355,7 @@ pub fn compile(project: &Project) -> Result<Compiled, Error> {
     if outside {
         warnings.push(format!(
             "design ({w:.1} x {h:.1} mm, spanning x {:.1}..{:.1}, y {:.1}..{:.1}) does not fit {} centered on the origin",
-            min_x as f64 / UNITS, max_x as f64 / UNITS, min_y as f64 / UNITS, max_y as f64 / UNITS, hoop.label()
+            min_x as f64 / UNITS, max_x as f64 / UNITS, min_y as f64 / UNITS, max_y as f64 / UNITS, project.hoop_label()
         ));
     }
     for (i, obj) in project.objects.iter().enumerate().filter(|(_, o)| !o.hidden) {
@@ -1375,6 +1375,21 @@ mod tests {
         assert!(s.has_recommended());
         assert_eq!(s.satin_split_mm, 5.0, "a chosen split stays");
         assert!(Settings::recommended().has_recommended());
+    }
+
+    #[test]
+    fn a_custom_area_is_labelled_with_the_smallest_hoop_that_holds_it() {
+        use crate::model::HoopSpec;
+        assert_eq!(HoopSpec::holding(100.0, 60.0), HoopSpec::H110x110);
+        assert_eq!(HoopSpec::holding(120.0, 100.0), HoopSpec::H126x110);
+        assert_eq!(HoopSpec::holding(130.0, 190.0), HoopSpec::H140x200);
+        assert_eq!(HoopSpec::holding(900.0, 900.0), HoopSpec::H280x460);
+        let p = Project::from_json(
+            r##"{"custom_hoop_mm":[130,190],"objects":[{"geometry":{"type":"rect","x":-5,"y":-5,"width":10,"height":10},
+            "stitch":{"type":"running"},"color":"#000000"}]}"##,
+        )
+        .unwrap();
+        assert_eq!(compile(&p).unwrap().hoop, jef::Hoop::H140x200);
     }
 
     #[test]

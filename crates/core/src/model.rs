@@ -15,6 +15,11 @@ pub struct Project {
     pub name: String,
     #[serde(default)]
     pub hoop: HoopSpec,
+    /// A sewing area not in the list of hoops: width and height (mm), centered on the origin.
+    /// It replaces `hoop`'s size for drawing and the fit check; the file is labelled with the
+    /// smallest listed hoop that holds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_hoop_mm: Option<[f64; 2]>,
     #[serde(default)]
     pub settings: Settings,
     /// Alignment guides for the editor. They never affect the stitches.
@@ -212,6 +217,54 @@ impl HoopSpec {
     /// Name and size, such as `Hoop A/F (126x110 mm)`.
     pub fn label(self) -> String {
         jef::Hoop::from(self).label()
+    }
+
+    pub fn size_mm(self) -> (f64, f64) {
+        jef::Hoop::from(self).size_mm()
+    }
+
+    /// The smallest hoop that holds an area of `w` x `h` mm, else the largest one.
+    pub fn holding(w: f64, h: f64) -> HoopSpec {
+        HoopSpec::ALL
+            .iter()
+            .copied()
+            .filter(|s| {
+                let (sw, sh) = s.size_mm();
+                sw >= w - 1e-9 && sh >= h - 1e-9
+            })
+            .min_by(|a, b| {
+                let (aw, ah) = a.size_mm();
+                let (bw, bh) = b.size_mm();
+                (aw * ah).total_cmp(&(bw * bh))
+            })
+            .unwrap_or(HoopSpec::H280x460)
+    }
+}
+
+impl Project {
+    /// The size of the sewing area (mm): the custom one if set, else the hoop's.
+    pub fn hoop_size(&self) -> (f64, f64) {
+        match self.custom_hoop_mm {
+            Some([w, h]) => (w, h),
+            None => self.hoop.size_mm(),
+        }
+    }
+
+    /// The hoop the file is written for: the chosen one, or for a custom area the smallest that
+    /// holds it.
+    pub fn file_hoop(&self) -> HoopSpec {
+        match self.custom_hoop_mm {
+            Some([w, h]) => HoopSpec::holding(w, h),
+            None => self.hoop,
+        }
+    }
+
+    /// What to call the sewing area: the hoop's label, or `Custom (100x80 mm)`.
+    pub fn hoop_label(&self) -> String {
+        match self.custom_hoop_mm {
+            Some([w, h]) => format!("Custom ({w}x{h} mm)"),
+            None => self.hoop.label(),
+        }
     }
 }
 

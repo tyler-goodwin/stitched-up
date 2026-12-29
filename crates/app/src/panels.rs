@@ -1100,21 +1100,48 @@ impl App {
                     ui.end_row();
                     ui.label("Hoop");
                     egui::ComboBox::from_id_salt("hoop")
-                        .selected_text(self.project.hoop.label())
+                        .selected_text(self.project.hoop_label())
                         .width(178.0)
                         .truncate()
                         .height(360.0)
                         .show_ui(ui, |ui| {
+                            let custom = self.project.custom_hoop_mm.is_some();
                             for spec in HoopSpec::ALL {
                                 if ui
-                                    .selectable_value(&mut self.project.hoop, spec, spec.label())
+                                    .selectable_label(!custom && self.project.hoop == spec, spec.label())
                                     .clicked()
                                 {
+                                    self.project.hoop = spec;
+                                    self.project.custom_hoop_mm = None;
                                     self.need_fit = true;
                                 }
                             }
+                            if ui.selectable_label(custom, "Custom size").clicked() && !custom {
+                                let (w, h) = self.project.hoop_size();
+                                self.project.custom_hoop_mm = Some([w, h]);
+                            }
                         });
                     ui.end_row();
+                    if let Some([w, h]) = &mut self.project.custom_hoop_mm {
+                        ui.label("Custom size");
+                        let mut changed = false;
+                        ui.horizontal(|ui| {
+                            for (k, v) in [w, h].into_iter().enumerate() {
+                                if k == 1 {
+                                    ui.label("x");
+                                }
+                                changed |= ui
+                                    .add(DragValue::new(v).speed(1.0).range(10.0..=500.0).suffix(" mm"))
+                                    .changed();
+                            }
+                        })
+                        .response
+                        .on_hover_text("Width x height of the sewing area. The file is marked for the smallest listed hoop that holds it.");
+                        if changed {
+                            self.need_fit = true;
+                        }
+                        ui.end_row();
+                    }
                     ui.label("Lock stitches");
                     ui.checkbox(&mut self.project.settings.lock_stitches, "");
                     ui.end_row();

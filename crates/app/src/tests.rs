@@ -3125,3 +3125,32 @@ fn the_preview_offers_fixes_for_its_warnings() {
         h.app.preview.warnings
     );
 }
+
+#[test]
+fn a_custom_hoop_sets_the_sewing_area_and_the_file_hoop() {
+    let mut h = Harness::new();
+    h.app.project.custom_hoop_mm = Some([100.0, 60.0]);
+    h.frame(vec![]);
+    let (lo, hi) = h.app.hoop_box();
+    assert_eq!((lo, hi), ([-50.0, -30.0], [50.0, 30.0]));
+    assert_eq!(
+        h.app.project.file_hoop(),
+        stitched_up_core::model::HoopSpec::H110x110
+    );
+    // A design that fits the 110 mm hoop but not the custom area is reported as not fitting.
+    h.app.project = stitched_up_core::Project::from_json(
+        r##"{"custom_hoop_mm":[100,60],"objects":[{"geometry":{"type":"rect","x":-20,"y":-40,"width":40,"height":80},
+        "stitch":{"type":"running"},"color":"#000000"}]}"##,
+    )
+    .unwrap();
+    h.app.recompile();
+    assert!(
+        h.app
+            .preview
+            .warnings
+            .iter()
+            .any(|w| w.contains("Custom (100x60 mm)")),
+        "{:?}",
+        h.app.preview.warnings
+    );
+}

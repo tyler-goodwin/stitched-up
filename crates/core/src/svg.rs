@@ -1044,7 +1044,7 @@ pub fn import_into(
     project: &mut crate::model::Project,
     svg: &str,
 ) -> Result<(usize, Vec<String>), Error> {
-    let (w, h) = jef::Hoop::from(project.hoop).size_mm();
+    let (w, h) = project.hoop_size();
     let fit = Some([w * 0.9, h * 0.9]);
     let mut imported = import(svg, &SvgOptions { fit_within: fit })?;
     let n = imported.objects.len();

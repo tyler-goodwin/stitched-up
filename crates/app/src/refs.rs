@@ -468,7 +468,7 @@ impl App {
                     self.say(format!("{} is not a readable picture", path.display()), true);
                     return;
                 };
-                let (hw, hh) = jef::Hoop::from(self.project.hoop).size_mm();
+                let (hw, hh) = self.project.hoop_size();
                 (0.8 * hw / size[0] as f64).min(0.8 * hh / size[1] as f64)
             }
         };

@@ -15,6 +15,7 @@ is the easy way to write one by hand.
 | `version` | `1` | Format version; only 1 exists |
 | `name` | empty | Design name |
 | `hoop` | `"110x110"` | A size from the [hoop list](#hoops) |
+| `custom_hoop_mm` | none | A sewing area not in the list, `[width, height]` in mm. Replaces the hoop's size for drawing and the fit check; the file is marked for the smallest listed hoop that holds it, and the Giga Hoop split doesn't apply |
 | `settings` | see [Settings](#settings) | Design-wide stitch settings |
 | `objects` | required | What to sew, in order |
 | `group_parents` | empty | For nested groups: which group each inner one is in, e.g. `{"2": 1}` |

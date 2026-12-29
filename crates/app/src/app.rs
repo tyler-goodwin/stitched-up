@@ -321,6 +321,7 @@ pub fn blank_project() -> Project {
         references: Vec::new(),
         group_parents: Default::default(),
         thread_chart: None,
+        custom_hoop_mm: None,
         objects: Vec::new(),
     }
 }
@@ -882,7 +883,10 @@ impl App {
             self.say("Export to a .jef, .dst or .pes file name", true);
             return;
         };
-        if format == Format::Jef && self.project.hoop == HoopSpec::H230x200 {
+        if format == Format::Jef
+            && self.project.custom_hoop_mm.is_none()
+            && self.project.hoop == HoopSpec::H230x200
+        {
             self.export_giga(path);
             return;
         }

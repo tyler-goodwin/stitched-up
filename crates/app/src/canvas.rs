@@ -164,7 +164,7 @@ fn with_alpha(c: Color32, a: u8) -> Color32 {
 
 impl App {
     pub fn hoop_box(&self) -> ([f64; 2], [f64; 2]) {
-        let (w, h) = jef::Hoop::from(self.project.hoop).size_mm();
+        let (w, h) = self.project.hoop_size();
         ([-w / 2.0, -h / 2.0], [w / 2.0, h / 2.0])
     }
 
@@ -838,7 +838,7 @@ impl App {
             Stroke::new(1.5, Color32::from_gray(110)),
             StrokeKind::Middle,
         );
-        if self.project.hoop == HoopSpec::H230x200 {
+        if self.project.custom_hoop_mm.is_none() && self.project.hoop == HoopSpec::H230x200 {
             self.paint_giga_fields(painter, rect, hoop);
         }
         if self.show_center {

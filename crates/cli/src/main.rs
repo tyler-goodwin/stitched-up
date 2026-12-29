@@ -181,7 +181,10 @@ fn build(input: &Path, output: Option<PathBuf>, svg: Option<PathBuf>) -> Result<
         std::fs::write(path, preview::svg(&compiled.design))
             .with_context(|| format!("writing {}", path.display()))?;
     }
-    if format == Format::Jef && jef::Hoop::from(project.hoop) == jef::Hoop::H230x200 {
+    if format == Format::Jef
+        && project.custom_hoop_mm.is_none()
+        && jef::Hoop::from(project.hoop) == jef::Hoop::H230x200
+    {
         return build_giga(&project, &output, &compiled.warnings);
     }
     let bytes = compiled.to_bytes(format, &name)?;
